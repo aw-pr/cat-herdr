@@ -20,6 +20,17 @@ optional.
 
 ## Install
 
+### From the repository
+
+This works today, with [uv](https://docs.astral.sh/uv/) and tmux installed:
+
+```
+uv tool install git+https://github.com/aw-pr/cat-herdr &&
+cat-herdr install-shortcut --existing "$(command -v ch || true)"
+```
+
+The second line is optional; the Homebrew section below explains it.
+
 ### Homebrew (macOS)
 
 ```
