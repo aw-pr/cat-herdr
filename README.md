@@ -209,11 +209,9 @@ provider. To switch cctop or Autometta off, see the configuration guide below.
 
 - **State comes from the screen.** Without a status feed, Cat Herdr knows
   working and idle only, and an unfamiliar prompt reads `?`.
-- **Pi on Linux.** Pi running under Node needs a matching cctop record to be
-  discovered, so the Linux tmux path may omit it.
-- **Model column.** The plain table's MODEL column reads `-` unless a
-  launcher table, `_tc-core.sh`, sits beside the installed CLI. Cat Herdr does
-  not ship one.
+- **Pi on Linux.** When Pi runs under Node, Cat Herdr finds it only through
+  cctop, which is macOS-only, so on Linux it may be missing from the list.
+- **Model column.** The plain table's MODEL column reads `-` in this release.
 - **Installers.** Homebrew and uv are the tested routes. pipx and pip are not
   yet verified.
 
