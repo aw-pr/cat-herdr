@@ -80,7 +80,11 @@ conflict handling. This only ever touches the local `publish` branch; it is
    Upload the wheel and source archive whose digests step 2 recorded to the
    package index with `uv publish`. Use a trusted publisher or a
    project-scoped token from your secret manager, never one written into the
-   repository. An index version number cannot be reused, so upload only the
+   repository. The `Publish to PyPI` workflow uploads the files attached to
+   a release through a trusted publisher: a maintainer starts it by hand
+   with the release tag, it prints the files' digests, and the `pypi`
+   environment holds the upload for approval.
+   An index version number cannot be reused, so upload only the
    approved artifacts, then verify the public index install below.
    Final release sign-off requires a passing result for every row. A failed
    or missing result keeps the release open. The Autometta README link
