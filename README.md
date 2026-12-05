@@ -6,6 +6,11 @@
 Claude Code and Codex sessions running in tmux.** It grew out of the `als`
 helper for working with several agents at once. This is a beta release.
 
+![Runtime](https://img.shields.io/badge/python-3.9%2B-blue)
+![License](https://img.shields.io/badge/license-MIT-green)
+![Tests](https://img.shields.io/badge/tests-138%20passed-brightgreen)
+![Status](https://img.shields.io/badge/status-beta-orange)
+
 ![The dashboard listing three agent sessions, with a live preview of the selected one](https://raw.githubusercontent.com/aw-pr/cat-herdr/main/assets/screenshots/agents.png)
 
 *The screenshots show demo sessions and a demo run.*
