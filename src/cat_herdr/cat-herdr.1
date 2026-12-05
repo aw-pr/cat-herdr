@@ -35,9 +35,7 @@ When piped, it prints one row per agent session: its name, the agent and model
 behind it, what it is currently doing, and its working directory. It is the
 at-a-glance view of a fleet of Claude Code and Codex agents running in tmux.
 .PP
-The model column is filled from an optional launcher table,
-.IR _tc-core.sh ,
-beside the installed CLI. Without one the column reads \-.
+The model column reads \- in this release.
 .PP
 Autometta and cctop are optional. With neither installed the dashboard lists
 the agents it finds in tmux and stays quiet about the rest.
@@ -285,9 +283,5 @@ Optional settings. See CONFIGURATION.
 Native status events and recorded Claude context percentages, under
 .I $XDG_STATE_HOME
 when that is set.
-.TP
-.I _tc-core.sh
-An optional launcher table: suffix to agent, model and colour, read from the
-directory the installed CLI launches from. Cat Herdr does not ship one.
 .SH SEE ALSO
 .BR tmux (1)
