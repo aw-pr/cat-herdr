@@ -199,11 +199,11 @@ sources add detail, and the dashboard stays quiet about any that are absent.
 
 | Source | Adds | Set up |
 | --- | --- | --- |
-| Native adapters | Working and idle from the provider's own events for Claude Code, Codex, OpenCode and Pi, and reply and approve for Claude Code and OpenCode. | `cat-herdr hook-adapter PROVIDER` prints the adapter. See [docs/hooks.md](docs/hooks.md). |
+| Native adapters | Working and idle from the provider's own events for Claude Code, Codex, OpenCode and Pi, and reply and approve for Claude Code and OpenCode. | `cat-herdr hook-adapter PROVIDER` prints the adapter. See [docs/hooks.md](https://github.com/aw-pr/cat-herdr/blob/main/docs/hooks.md). |
 | [cctop](https://github.com/st0012/cctop) | Session status from its maintained hooks for the same four providers, on macOS. | Install cctop, then press `?` and `s` in the dashboard. |
 | [Autometta](https://github.com/aw-pr/autometta-public) | Runs, stage cards, alerts and notices for card runs that pair a worker with a verifier. | Nothing to configure: the views appear when Autometta's home directory exists. Reading its state needs [`yq`](https://github.com/mikefarah/yq) version 4 on your PATH, not the Debian and Ubuntu package of the same name. |
 
-[docs/hooks.md](docs/hooks.md) has setup, confirmation and repair steps per
+[docs/hooks.md](https://github.com/aw-pr/cat-herdr/blob/main/docs/hooks.md) has setup, confirmation and repair steps per
 provider. To switch cctop or Autometta off, see the configuration guide below.
 
 ## Known limitations
@@ -220,11 +220,11 @@ provider. To switch cctop or Autometta off, see the configuration guide below.
 
 ## Configure or contribute
 
-Use [the configuration guide](docs/ai-configuration.md) to change dashboard
+Use [the configuration guide](https://github.com/aw-pr/cat-herdr/blob/main/docs/ai-configuration.md) to change dashboard
 settings or ask an assistant to configure your install. Run
 `cat-herdr config --help` for the file location and validation command.
 
-Use [the contributor guide](CONTRIBUTING.md) to change the source, work in a
+Use [the contributor guide](https://github.com/aw-pr/cat-herdr/blob/main/CONTRIBUTING.md) to change the source, work in a
 fork, or optionally submit a pull request upstream.
 
 ## Uninstall
@@ -250,4 +250,4 @@ line from your shell startup file.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/aw-pr/cat-herdr/blob/main/LICENSE).
