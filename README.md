@@ -20,17 +20,6 @@ optional.
 
 ## Install
 
-### From the repository
-
-This works today, with [uv](https://docs.astral.sh/uv/) and tmux installed:
-
-```
-uv tool install git+https://github.com/aw-pr/cat-herdr &&
-cat-herdr install-shortcut --existing "$(command -v ch || true)"
-```
-
-The second line is optional; the Homebrew section below explains it.
-
 ### Homebrew (macOS)
 
 ```
@@ -38,12 +27,10 @@ brew install aw-pr/cat-herdr/cat-herdr &&
 cat-herdr install-shortcut --existing "$(command -v ch || true)"
 ```
 
-The tap, the package index entry, the release URL and the checksum are
-pending first publication; see `Formula/cat-herdr.rb`. Homebrew installs tmux
-for you. The second line is optional and safe to repeat: it sets up the short
-`ch` command next to `cat-herdr` when the name is free on your PATH, and
-otherwise warns once, leaves whatever is already using `ch` untouched, and
-leaves `cat-herdr` working either way.
+Homebrew installs tmux for you. The second line is optional and safe to
+repeat: it sets up the short `ch` command next to `cat-herdr` when the name
+is free on your PATH, and otherwise warns once, leaves whatever is already
+using `ch` untouched, and leaves `cat-herdr` working either way.
 
 ### uv (verified on Linux)
 
@@ -54,6 +41,9 @@ cat-herdr install-shortcut --existing "$(command -v ch || true)"
 
 Install tmux through your system package manager. If your shell cannot find
 `cat-herdr` afterwards, run `uv tool update-shell` and start a new shell.
+
+To install from the repository instead of the package index, make the first
+line `uv tool install git+https://github.com/aw-pr/cat-herdr &&`.
 
 Other installers (pipx, pip) are not yet verified.
 
