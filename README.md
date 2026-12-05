@@ -3,8 +3,7 @@
 <img src="https://raw.githubusercontent.com/aw-pr/cat-herdr/main/assets/lion-badge.png" width="96" height="96" alt="A gold lion on a midnight blue tile">
 
 **Cat Herdr is a terminal dashboard that finds, watches and switches between
-Claude Code and Codex sessions running in tmux.** It grew out of the `als`
-helper for working with several agents at once. This is a beta release.
+Claude Code and Codex sessions running in tmux.** This is a beta release.
 
 ![Runtime](https://img.shields.io/badge/python-3.9%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
