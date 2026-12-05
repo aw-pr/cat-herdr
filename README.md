@@ -1,12 +1,12 @@
 # Cat Herdr
 
-<img src="assets/lion-badge.png" width="96" height="96" alt="A gold lion on a midnight blue tile">
+<img src="https://raw.githubusercontent.com/aw-pr/cat-herdr/main/assets/lion-badge.png" width="96" height="96" alt="A gold lion on a midnight blue tile">
 
 **Cat Herdr is a terminal dashboard that finds, watches and switches between
 Claude Code and Codex sessions running in tmux.** It grew out of the `als`
 helper for working with several agents at once. This is a beta release.
 
-![The dashboard listing three agent sessions, with a live preview of the selected one](assets/screenshots/agents.png)
+![The dashboard listing three agent sessions, with a live preview of the selected one](https://raw.githubusercontent.com/aw-pr/cat-herdr/main/assets/screenshots/agents.png)
 
 *The screenshots show demo sessions and a demo run.*
 
@@ -150,7 +150,7 @@ its Help leave them out.
 | `v` on a card | Open the card read-only in nvim or vim, when either is installed. |
 | `Enter`, `→` on a failure or alert | Show its detail below the list. `PgUp` and `PgDn` scroll it. `Esc` or `b` closes it and keeps the selection. |
 
-![The main list with an Autometta run unfolded into its stage cards](assets/screenshots/runs.png)
+![The main list with an Autometta run unfolded into its stage cards](https://raw.githubusercontent.com/aw-pr/cat-herdr/main/assets/screenshots/runs.png)
 
 - A run row ends with its stage's worker and verifier models. The one at
   work is blue, with the percentage of its own token estimate spent so far.
