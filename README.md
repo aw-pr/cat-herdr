@@ -3,8 +3,7 @@
 <img src="https://raw.githubusercontent.com/aw-pr/cat-herdr/main/assets/lion-badge.png" width="96" height="96" alt="A gold lion on a midnight blue tile">
 
 **Cat Herdr is a terminal dashboard that finds, watches and switches between
-Claude Code and Codex sessions running in tmux.** It grew out of the `als`
-helper for working with several agents at once. This is a beta release.
+Claude Code and Codex sessions running in tmux.** This is a beta release.
 
 ![Runtime](https://img.shields.io/badge/python-3.9%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -210,11 +209,9 @@ provider. To switch cctop or Autometta off, see the configuration guide below.
 
 - **State comes from the screen.** Without a status feed, Cat Herdr knows
   working and idle only, and an unfamiliar prompt reads `?`.
-- **Pi on Linux.** Pi running under Node needs a matching cctop record to be
-  discovered, so the Linux tmux path may omit it.
-- **Model column.** The plain table's MODEL column reads `-` unless a
-  launcher table, `_tc-core.sh`, sits beside the installed CLI. Cat Herdr does
-  not ship one.
+- **Pi on Linux.** When Pi runs under Node, Cat Herdr finds it only through
+  cctop, which is macOS-only, so on Linux it may be missing from the list.
+- **Model column.** The plain table's MODEL column reads `-` in this release.
 - **Installers.** Homebrew and uv are the tested routes. pipx and pip are not
   yet verified.
 
