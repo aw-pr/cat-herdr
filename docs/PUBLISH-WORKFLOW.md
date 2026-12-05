@@ -76,6 +76,9 @@ conflict handling. This only ever touches the local `publish` branch; it is
 5. **Verify public installation and sign off.** Once the release archive
    is publicly accessible, verify its URL and SHA-256 and test the first
    public install. Submit the formula through the tap's own review process.
+   Homebrew reads the copy in the `aw-pr/homebrew-cat-herdr` tap, where each
+   push runs a hosted install test; change it there first, then copy it to
+   `Formula/cat-herdr.rb`.
    When that formula is available, verify the public Homebrew install below.
    Upload the wheel and source archive whose digests step 2 recorded to the
    package index with `uv publish`. Use a trusted publisher or a

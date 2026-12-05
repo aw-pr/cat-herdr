@@ -3,10 +3,12 @@ class CatHerdr < Formula
 
   desc "Terminal dashboard for Claude Code and Codex agents in tmux"
   homepage "https://github.com/aw-pr/cat-herdr"
-  # The URL is proposed and the checksum is for the local rehearsal archive.
-  # Confirm both against the uploaded archive at first publication.
-  url "https://github.com/aw-pr/cat-herdr/releases/download/v0.1.0/cat_herdr-0.1.0.tar.gz"
-  sha256 "5d2bc4960cc31f98d618b60c0cd86a4dccc0ba7333c566ceb737a5f47191eeb1"
+  # Homebrew reads the copy in the aw-pr/homebrew-cat-herdr tap, so change
+  # that one first. Both pin the first public commit until the v0.1.0
+  # release archive exists.
+  url "https://github.com/aw-pr/cat-herdr/archive/885c370ee2d977c8dcd216f083c95bc61e26eb9f.tar.gz"
+  version "0.1.0"
+  sha256 "40488d80cc523393d258113b242ebb949a8f9fcbaa89040ad950e5da32d78e6e"
   license "MIT"
 
   depends_on "python@3.12"
@@ -14,7 +16,6 @@ class CatHerdr < Formula
 
   def install
     virtualenv_install_with_resources
-    man1.install_symlink libexec/"share/man/man1/cat-herdr.1"
   end
 
   test do
