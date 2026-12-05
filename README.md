@@ -1,12 +1,17 @@
 # Cat Herdr
 
-<img src="assets/lion-badge.png" width="96" height="96" alt="A gold lion on a midnight blue tile">
+<img src="https://raw.githubusercontent.com/aw-pr/cat-herdr/main/assets/lion-badge.png" width="96" height="96" alt="A gold lion on a midnight blue tile">
 
 **Cat Herdr is a terminal dashboard that finds, watches and switches between
 Claude Code and Codex sessions running in tmux.** It grew out of the `als`
 helper for working with several agents at once. This is a beta release.
 
-![The dashboard listing three agent sessions, with a live preview of the selected one](assets/screenshots/agents.png)
+![Runtime](https://img.shields.io/badge/python-3.9%2B-blue)
+![License](https://img.shields.io/badge/license-MIT-green)
+![Tests](https://img.shields.io/badge/tests-138%20passed-brightgreen)
+![Status](https://img.shields.io/badge/status-beta-orange)
+
+![The dashboard listing three agent sessions, with a live preview of the selected one](https://raw.githubusercontent.com/aw-pr/cat-herdr/main/assets/screenshots/agents.png)
 
 *The screenshots show demo sessions and a demo run.*
 
@@ -22,12 +27,10 @@ brew install aw-pr/cat-herdr/cat-herdr &&
 cat-herdr install-shortcut --existing "$(command -v ch || true)"
 ```
 
-The tap, the package index entry, the release URL and the checksum are
-pending first publication; see `Formula/cat-herdr.rb`. Homebrew installs tmux
-for you. The second line is optional and safe to repeat: it sets up the short
-`ch` command next to `cat-herdr` when the name is free on your PATH, and
-otherwise warns once, leaves whatever is already using `ch` untouched, and
-leaves `cat-herdr` working either way.
+Homebrew installs tmux for you. The second line is optional and safe to
+repeat: it sets up the short `ch` command next to `cat-herdr` when the name
+is free on your PATH, and otherwise warns once, leaves whatever is already
+using `ch` untouched, and leaves `cat-herdr` working either way.
 
 ### uv (verified on Linux)
 
@@ -38,6 +41,9 @@ cat-herdr install-shortcut --existing "$(command -v ch || true)"
 
 Install tmux through your system package manager. If your shell cannot find
 `cat-herdr` afterwards, run `uv tool update-shell` and start a new shell.
+
+To install from the repository instead of the package index, make the first
+line `uv tool install git+https://github.com/aw-pr/cat-herdr &&`.
 
 Other installers (pipx, pip) are not yet verified.
 
@@ -150,7 +156,7 @@ its Help leave them out.
 | `v` on a card | Open the card read-only in nvim or vim, when either is installed. |
 | `Enter`, `→` on a failure or alert | Show its detail below the list. `PgUp` and `PgDn` scroll it. `Esc` or `b` closes it and keeps the selection. |
 
-![The main list with an Autometta run unfolded into its stage cards](assets/screenshots/runs.png)
+![The main list with an Autometta run unfolded into its stage cards](https://raw.githubusercontent.com/aw-pr/cat-herdr/main/assets/screenshots/runs.png)
 
 - A run row ends with its stage's worker and verifier models. The one at
   work is blue, with the percentage of its own token estimate spent so far.
@@ -193,11 +199,11 @@ sources add detail, and the dashboard stays quiet about any that are absent.
 
 | Source | Adds | Set up |
 | --- | --- | --- |
-| Native adapters | Working and idle from the provider's own events for Claude Code, Codex, OpenCode and Pi, and reply and approve for Claude Code and OpenCode. | `cat-herdr hook-adapter PROVIDER` prints the adapter. See [docs/hooks.md](docs/hooks.md). |
+| Native adapters | Working and idle from the provider's own events for Claude Code, Codex, OpenCode and Pi, and reply and approve for Claude Code and OpenCode. | `cat-herdr hook-adapter PROVIDER` prints the adapter. See [docs/hooks.md](https://github.com/aw-pr/cat-herdr/blob/main/docs/hooks.md). |
 | [cctop](https://github.com/st0012/cctop) | Session status from its maintained hooks for the same four providers, on macOS. | Install cctop, then press `?` and `s` in the dashboard. |
 | [Autometta](https://github.com/aw-pr/autometta-public) | Runs, stage cards, alerts and notices for card runs that pair a worker with a verifier. | Nothing to configure: the views appear when Autometta's home directory exists. Reading its state needs [`yq`](https://github.com/mikefarah/yq) version 4 on your PATH, not the Debian and Ubuntu package of the same name. |
 
-[docs/hooks.md](docs/hooks.md) has setup, confirmation and repair steps per
+[docs/hooks.md](https://github.com/aw-pr/cat-herdr/blob/main/docs/hooks.md) has setup, confirmation and repair steps per
 provider. To switch cctop or Autometta off, see the configuration guide below.
 
 ## Known limitations
@@ -214,11 +220,11 @@ provider. To switch cctop or Autometta off, see the configuration guide below.
 
 ## Configure or contribute
 
-Use [the configuration guide](docs/ai-configuration.md) to change dashboard
+Use [the configuration guide](https://github.com/aw-pr/cat-herdr/blob/main/docs/ai-configuration.md) to change dashboard
 settings or ask an assistant to configure your install. Run
 `cat-herdr config --help` for the file location and validation command.
 
-Use [the contributor guide](CONTRIBUTING.md) to change the source, work in a
+Use [the contributor guide](https://github.com/aw-pr/cat-herdr/blob/main/CONTRIBUTING.md) to change the source, work in a
 fork, or optionally submit a pull request upstream.
 
 ## Uninstall
@@ -244,4 +250,4 @@ line from your shell startup file.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/aw-pr/cat-herdr/blob/main/LICENSE).
