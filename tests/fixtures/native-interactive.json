@@ -1,0 +1,66 @@
+{
+  "codex": {
+    "version": "0.172.0",
+    "surface": "Local TUI, synchronous command hooks, disposable offline model endpoint",
+    "events": [
+      {
+        "hook_event_name": "SessionStart",
+        "session_id": "01a22944-8fe4-7b50-a04a-dd75d339411d",
+        "source": "startup"
+      },
+      {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "01a22944-8fe4-7b50-a04a-dd75d339411d"
+      },
+      {
+        "hook_event_name": "Interrupt",
+        "session_id": "01a22944-8fe4-7b50-a04a-dd75d339411d"
+      },
+      {
+        "hook_event_name": "SessionEnd",
+        "session_id": "01a22944-8fe4-7b50-a04a-dd75d339411d",
+        "reason": "other"
+      }
+    ]
+  },
+  "pi": {
+    "version": "0.73.1",
+    "surface": "Interactive extension callbacks, disposable local model provider",
+    "events": [
+      {
+        "type": "session_start",
+        "reason": "startup",
+        "hasUI": true,
+        "session": "01a2294a-67a6-75d8-94fd-ff72d0b609f3"
+      },
+      {
+        "probe": "select open"
+      },
+      {
+        "probe": "select closed"
+      },
+      {
+        "probe": "confirm open"
+      },
+      {
+        "probe": "confirm closed"
+      },
+      {
+        "type": "agent_start",
+        "hasUI": true,
+        "session": "01a2294a-67a6-75d8-94fd-ff72d0b609f3"
+      },
+      {
+        "type": "agent_end",
+        "hasUI": true,
+        "session": "01a2294a-67a6-75d8-94fd-ff72d0b609f3"
+      },
+      {
+        "type": "session_shutdown",
+        "reason": "quit",
+        "hasUI": true,
+        "session": "01a2294a-67a6-75d8-94fd-ff72d0b609f3"
+      }
+    ]
+  }
+}

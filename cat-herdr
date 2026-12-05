@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Cat Herdr shows the foreground Claude Code and Codex agents in tmux.
+
+USAGE
+  cat-herdr [-w] [-a] [-b]
+  cat-herdr -d | --dash | --pane
+  cat-herdr --session-state <name> [claude|codex]
+  cat-herdr hook-event PROVIDER
+  cat-herdr hook-adapter PROVIDER
+  cat-herdr statusline claude
+  cat-herdr config --check
+
+With no options, open the dashboard in a terminal or print a table when piped.
+The als command accepts the same options.
+
+OPTIONS
+  -w, --watch   refresh the table every 2s (q or Ctrl+C to quit in a terminal)
+  -a, --all     include tmux sessions without a foreground agent
+  -b, --brief   print working/total for a status bar, or nothing if empty
+  -d, --dash    open the interactive dashboard (also --pane)
+  --session-state <name> [claude|codex]
+                print the state of the named session's active pane
+  config --check
+                validate dashboard settings (see config --help)
+  -h, --help    show this help
+
+To show Claude's remaining context, use the shipped claude-statusline.sh
+(requires jq and git). In a custom script with the input JSON in $input, add:
+  printf '%s\\n' "$input" | cat-herdr statusline claude >/dev/null 2>&1 || true
+
+The where column identifies the session, window and pane. A trailing * on
+the directory means a client is attached. Model names are shown when supplied
+by a matching launcher entry. An unrecognised state is displayed as ?.
+"""
+
+import hashlib
+import os
+import shutil
+import sys
+import tempfile
+import time
+
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+
+from als_tmux import agent_panes, fallback_state, output, state_of
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+TC_CORE = os.path.join(HERE, "_tc-core.sh")
+
+# How long a --brief answer may be reused. Below the status interval, so the
+# count is never more stale than the bar itself.
+BRIEF_CACHE_SECONDS = 4
+
+STATE_COLOUR = {"working": "\033[33m", "idle": "\033[32m", "?": "\033[90m"}
+RESET = "\033[0m"
+TTY = sys.stdout.isatty()
+
+
+def suffix_table():
+    """suffix -> (agent, model), read from _tc-core.sh so it cannot drift."""
+    out = {}
+    if not os.access(TC_CORE, os.X_OK):
+        return out
+    for line in output(TC_CORE, "table").splitlines():
+        parts = line.split("|")
+        if len(parts) == 5:
+            out[parts[0]] = (parts[1], parts[2] or "default")
+    return out
+
+
+def tidy(path):
+    return path.replace(os.path.expanduser("~"), "~")
+
+
+def tmux_rows(show_all):
+    panes = agent_panes()
+    table = suffix_table() if panes else {}
+    fmt = "#{session_name}\t#{pane_current_path}\t#{session_attached}"
+    sessions = {}
+    for line in output("tmux", "list-sessions", "-F", fmt).splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3:
+            sessions[parts[0]] = parts[1:]
+    rows = []
+    occupied = set()
+    for pane in panes:
+        session = pane["session"]
+        occupied.add(session)
+        agent = "claude" if pane["source"] == "cc" else pane["source"]
+        name = pane["tag"] or session
+        suffix = name.rsplit("-", 1)[-1] if "-" in name else ""
+        launcher, model = table.get(suffix, (None, "-"))
+        path = tidy(pane["cwd"])
+        if sessions.get(session, ("", "0"))[1] != "0":
+            path += " *"
+        rows.append([pane["name"], agent, model if launcher == agent else "-",
+                     fallback_state(pane), pane["address"], path])
+    if show_all:
+        for name, (path, _) in sessions.items():
+            if name not in occupied:
+                rows.append([name, "", "", "-", "session", tidy(path)])
+    rows.sort(key=lambda row: row[0])
+    return ["name", "agent", "model", "state", "where", "dir"], rows
+
+
+def table_lines(headers, rows):
+    if not rows:
+        yield "  no agents running", "", ""
+        return
+    widths = [max(len(h), *(len(str(r[i])) for r in rows)) for i, h in enumerate(headers)]
+    yield ("  " + "  ".join(h.upper().ljust(w) for h, w in zip(headers, widths))).rstrip(), "", ""
+    state_col = headers.index("state")
+    for r in rows:
+        cells = [str(v).ljust(w) for v, w in zip(r, widths)]
+        state = str(r[state_col])
+        prefix = "  " + "  ".join(cells[:state_col]) + "  "
+        suffix = cells[state_col][len(state):] + "  " + "  ".join(cells[state_col + 1:])
+        yield prefix, state, suffix.rstrip()
+
+
+def watch_table(screen, show_all):
+    import curses
+
+    try:
+        curses.curs_set(0)
+    except curses.error:
+        pass
+    styles = {}
+    if curses.has_colors():
+        curses.use_default_colors()
+        for index, (state, colour) in enumerate((("working", curses.COLOR_YELLOW), ("idle", curses.COLOR_GREEN)), 1):
+            curses.init_pair(index, colour, -1)
+            styles[state] = curses.color_pair(index)
+        styles["?"] = curses.A_DIM
+
+    while True:
+        headers, rows = tmux_rows(show_all)
+        # Keep the physical screen intact until curses can diff the complete frame.
+        screen.erase()
+        try:
+            screen.addstr(f"  agents · q quit · tmux · {time.strftime('%H:%M:%S')}\n\n")
+            for prefix, state, suffix in table_lines(headers, rows):
+                screen.addstr(prefix)
+                screen.addstr(state, styles.get(state, 0))
+                screen.addstr(suffix + "\n")
+        except curses.error:
+            pass  # The table reached the bottom of the pane.
+        screen.refresh()
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            screen.timeout(max(1, int((deadline - time.monotonic()) * 1000)))
+            key = screen.getch()
+            if key in (ord("q"), 3):
+                return
+            if key in (curses.ERR, curses.KEY_RESIZE):
+                break
+
+
+def main():
+    args = sys.argv[1:]
+    if args[:1] == ["statusline"]:
+        if args != ["statusline", "claude"]:
+            sys.exit("usage: cat-herdr statusline claude")
+        from src.cat_herdr.native import statusline_claude
+        return statusline_claude()
+    if args[:1] in (["hook-event"], ["hook-adapter"]):
+        from src.cat_herdr.native import command
+        return command(args)
+    if args and args[0] == "config":
+        from src.cat_herdr.config import run_config
+        run_config(args[1:])
+        return
+    if not args and sys.stdin.isatty() and TTY:
+        args = ["--dash"]
+    if any(a in ("-h", "--help") for a in args):
+        print(__doc__.strip())
+        return
+    if any(arg in ("-d", "--dash", "--pane") for arg in args):
+        if len(args) != 1:
+            sys.exit("usage: cat-herdr -d  (or cat-herdr --dash)")
+        if not (sys.stdin.isatty() and TTY):
+            sys.exit(f"cat-herdr {args[0]} needs an interactive terminal")
+        from als_pane import show_pane
+        show_pane()
+        return
+    if args and args[0] == "--session-state":
+        if len(args) not in (2, 3) or (len(args) == 3 and args[2] not in ("claude", "codex")):
+            sys.exit("usage: cat-herdr --session-state <name> [claude|codex]")
+        target = "=" + args[1] + ":"
+        if len(args) == 3:
+            print(state_of(output("tmux", "capture-pane", "-p", "-t", target), args[2]))
+        else:
+            active = output("tmux", "display-message", "-pt", target, "#{pane_id}").strip()
+            pane = next((p for p in agent_panes() if p["pane"] == active), None)
+            print(fallback_state(pane) if pane else "?")
+        return
+    watch = any(a in ("-w", "--watch") for a in args)
+    show_all = any(a in ("-a", "--all") for a in args)
+    brief = any(a in ("-b", "--brief") for a in args)
+
+    if brief:
+        # A status line asks every client, every interval, so the same answer
+        # gets computed several times a second apart. Cache it briefly: the
+        # count is worth nothing more precise than the refresh interval anyway.
+        server = os.environ.get("TMUX") or os.environ.get("TMUX_TMPDIR", "")
+        cache_key = hashlib.sha256(os.fsencode(server)).hexdigest()[:16]
+        cache = os.path.join(tempfile.gettempdir(), f"cat-herdr-brief-{os.getuid()}-{cache_key}")
+        try:
+            if time.time() - os.path.getmtime(cache) < BRIEF_CACHE_SECONDS:
+                with open(cache) as fh:
+                    sys.stdout.write(fh.read())
+                return
+        except (OSError, ValueError):
+            pass
+
+        headers, rows = tmux_rows(False)
+        working = sum(1 for r in rows if r[3] == "working")
+        # Nothing to say when nothing is running, so say nothing: a status line
+        # is worth more empty than padded.
+        out = f"{working}/{len(rows)}\n" if rows else ""
+        try:
+            tmp = f"{cache}.{os.getpid()}"
+            with open(tmp, "w") as fh:
+                fh.write(out)
+            os.replace(tmp, cache)   # atomic, so a reader never sees half a line
+        except OSError:
+            pass
+        sys.stdout.write(out)
+        return
+
+    if not shutil.which("tmux"):
+        sys.stderr.write("cat-herdr: tmux not found on PATH; install tmux to list agents\n")
+
+    if watch and TTY and sys.stdin.isatty():
+        import curses
+        curses.wrapper(watch_table, show_all)
+        return
+
+    while True:
+        headers, rows = tmux_rows(show_all)
+        lines = []
+        if watch:
+            lines.append(f"  agents · tmux · {time.strftime('%H:%M:%S')}")
+        lines.append("")
+        for prefix, state, suffix in table_lines(headers, rows):
+            if TTY and state in STATE_COLOUR:
+                state = f"{STATE_COLOUR[state]}{state}{RESET}"
+            lines.append(prefix + state + suffix)
+        lines.append("")
+        if watch and TTY:
+            print("\033[H" + "\033[K\n".join(lines) + "\033[J", end="", flush=True)
+        else:
+            print("\n".join(lines), flush=watch)
+        if not watch:
+            return
+        time.sleep(2)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass

@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install tmux and yq (Linux)
+        if: runner.os == 'Linux'
+        env:
+          YQ_VERSION: v4.54.3
+          YQ_SHA256: 129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
+        run: |
+          sudo apt-get update && sudo apt-get install -y tmux
+          curl -fsSL -o "$RUNNER_TEMP/yq" "https://github.com/mikefarah/yq/releases/download/$YQ_VERSION/yq_linux_amd64"
+          echo "$YQ_SHA256  $RUNNER_TEMP/yq" | sha256sum --check
+          sudo install -m 0755 "$RUNNER_TEMP/yq" /usr/local/bin/yq
+      - name: Install tmux and yq (macOS)
+        if: runner.os == 'macOS'
+        run: brew install tmux yq
+      - name: Check yq is the one the Autometta tests need
+        run: yq --version | grep mikefarah
+      - name: Run inherited tests
+        run: |
+          python -m pip install -e .
+          python -B -m unittest discover -s tests -v
+      - name: Rehearse the release (clean build, then installed-package smoke)
+        run: bash scripts/rehearse-release.sh "${{ runner.temp }}/dist"

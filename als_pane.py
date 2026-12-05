@@ -1,0 +1,2211 @@
+"""Interactive view of live agents and Autometta's operator inbox."""
+
+import calendar
+import curses
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import textwrap
+import unicodedata
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
+from pathlib import Path
+from collections import Counter
+
+from als_alerts import LABELS, controller_home, current_alerts, current_notices
+from als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pane_matches
+from als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
+                      run_figures, stage_models)
+from src.cat_herdr.als_pane import (CARD_STATES, card_cells, card_header_text, card_layout,
+                                    card_row_text, card_status, card_try, last_turn, open_chat_in_tmux,
+                                    paint_card_header, paint_card_row, paint_orchestrator_row, reopen_identity, seat_states)
+from src.cat_herdr.native import merge_rows, pane_hints, published_identity, snapshots
+from src.cat_herdr.usage import Usage, session_usage
+from src.cat_herdr.config import Settings, dashboard_settings
+
+
+CCTOP = Path.home() / ".cctop"
+SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+STATES = {
+    "waiting_permission": ("approve", "!", curses.COLOR_YELLOW),
+    "waiting_input": ("reply", "?", curses.COLOR_YELLOW),
+    "needs_attention": ("check", "!", curses.COLOR_YELLOW),
+    "working": ("working", "●", curses.COLOR_GREEN),
+    "compacting": ("compact", "≈", curses.COLOR_CYAN),
+    "idle": ("idle", "○", curses.COLOR_WHITE),
+    "waiting": ("waiting", "○", curses.COLOR_WHITE),
+    "worker": ("worker", "●", curses.COLOR_CYAN),
+    "verifier": ("verify", "●", curses.COLOR_MAGENTA),
+    "fixer": ("fix", "●", curses.COLOR_CYAN),
+    "referee": ("referee", "●", curses.COLOR_MAGENTA),
+    "absent": ("no chat", "·", curses.COLOR_WHITE),
+    "run_done": ("done", "✓", curses.COLOR_GREEN),
+    "run_failed": ("failed", "✗", curses.COLOR_RED),
+    "run_halted": ("halted", "‖", curses.COLOR_YELLOW),
+}
+FAILURE_KINDS = {"failed", "verifier_failed"}
+FAINT_GREY = 241
+ORCHESTRATOR_COLOUR = 141
+UNKNOWN = ("unknown", "·", curses.COLOR_WHITE)
+ACTIVE_ACTIVITY = {"working", "worker", "verifier", "compacting", "fixer", "referee"}
+ATTENTION_ACTIVITY = {"waiting_input", "waiting_permission", "needs_attention"}
+
+
+def activity_rank(status):
+    """Priority band for the main list: active, then attention, then idle, then the rest."""
+    if status in ACTIVE_ACTIVITY:
+        return 0
+    if status in ATTENTION_ACTIVITY:
+        return 1
+    if status == "idle":
+        return 2
+    return 3
+
+
+PROVIDERS = {"cc": "Claude", "codex": "Codex", "opencode": "OpenCode", "pi": "Pi"}
+PROVIDER_COLOURS = {
+    "cc": (209, curses.COLOR_YELLOW),
+    "codex": (80, curses.COLOR_CYAN),
+    "opencode": (252, curses.COLOR_WHITE),
+    "pi": (177, curses.COLOR_MAGENTA),
+}
+HOOK_GUIDE = "docs/hooks.md"
+# The pages draw() lays out: the main list, and its run sections alone on the Runs page.
+LIST_PAGES = ("agents", "runs")
+BACK_KEYS = (27, ord("b"), curses.KEY_BACKSPACE, 127, 8, curses.KEY_DC)
+PAGE_KEYS = (curses.KEY_NPAGE, curses.KEY_PPAGE, ord(" "), 4, 21, ord("g"), ord("G"),
+             curses.KEY_HOME, curses.KEY_END)
+# Help is a table of key and action rows grouped under headings, read like a
+# man page. A row with no key is a note; a third field marks an Autometta key.
+BACK_HELP = ("Go back", (("Esc b Del", "back one level"), ("?", "this help"), ("q", "quit")))
+DETACH_HELP = ("prefix d", "detach an attached tmux view and return here; the agent keeps running. "
+                           "The prefix is Ctrl-b by default.")
+BACK_TMUX_HELP = ("Go back", (BACK_HELP[1][0], DETACH_HELP, *BACK_HELP[1][1:]))
+TMUX_HELP = ("Tmux", (
+    ("prefix L", "last session, after switching within tmux"),
+    ("prefix l", "last window"),
+    ("prefix ;", "last pane"),
+    ("C-b C-b d", "detach a nested view: send the outer prefix (Ctrl-b by default) first"),
+    ("", "Check your bindings with tmux list-keys -T prefix."),
+))
+COUNT_HELP = ("3j  3↓", "a count before a move repeats it, as in vim")
+JUMP_HELP = (("g  G", "first or last row; 5G goes to row five"),
+             ("H M L", "top, middle or bottom row on screen"),
+             ("C-u C-d", "half a screen up or down; PgUp PgDn a whole screen"))
+VIEW_HELP = (("r", "Runs", True), ("a", "Alerts", True), ("o", "Notices", True))
+CARD_COLUMNS_HELP = ("Card columns", (
+    ("try", "worker attempts so far, out of the card's ceiling where it sets one"),
+    ("worker", "the worker and verifier models: blue while that seat works, "
+               "green once it is done, dim before it starts"),
+    ("tokens", "total tokens so far, cache included, across every attempt"),
+    ("est", "uncached tokens spent against the estimate: the median spend of earlier worker and "
+            "verifier runs in this repo. Over 100% is over estimate."),
+    ("", "Narrow screens drop the verifier, then the worker, then est. The detail below shows the "
+         "selected card's id, state, objective, attempts, tokens and percentage of estimate."),
+))
+PAGE_HELP = {
+    "agents": (
+        ("Select", (
+            ("↑ k  ↓ j", "move the selection; the first ↓ previews the top row"), COUNT_HELP,
+            *JUMP_HELP,
+            ("→ l  ← h", "show or hide the tmux preview"),
+        )),
+        ("Views", (
+            ("u", "show or hide chats without tmux"),
+            *VIEW_HELP,
+        )),
+        BACK_TMUX_HELP,
+        ("Act on the selection", (
+            ("Enter", "jump to the chat's tmux pane"),
+            ("", "On a chat without tmux, Enter asks y/n, then opens it in a new tmux pane: "
+                 "a fork while it runs, a resume once it has exited."),
+            ("", "The selected row says what Enter does there: ↵ jump, ↵ tmux, ↵ cards, ↵ fold or ↵ open."),
+            ("", "On a run, Enter opens its cards beneath it; Enter again or ← h folds them away. On a card, "
+                 "Enter opens it and v opens it in nvim or vim. On a failure, Enter or → shows "
+                 "the detail and PgUp PgDn scroll it."),
+            ("n", "split the chat into a pane beside this one"),
+            ("m", "Manage tmux sessions, starting on the chat's session"),
+        )),
+        ("Order", (
+            ("", "Chats with a tmux pane come first; u adds the others below them. "
+                 "Each group lists working, then reply, then idle."),
+            ("", "Autometta runs and recent failures have their own sections. "
+                 "Select a chat without tmux to read its last prompt and reply."),
+            ("", "Runs finished in the last 6 hours follow the live ones under Finished, newest "
+                 "first, and unfold the same way. Runs (r) lists every finished run."),
+            ("", "A run row ends with its stage's worker and verifier models. The one at work "
+                 "shows in blue with the percentage of its own token estimate spent so far."),
+            ("", "The fleet orchestrator heads the Autometta section, and an unfolded run shows "
+                 "its repo's orchestrator beneath it. Both act like the chat itself, and Left on a "
+                 "run's orchestrator folds the run; a dimmed one is not listening for wake-ups."),
+        )),
+        TMUX_HELP,
+    ),
+    "runs": (
+        ("Select", (("↑ k  ↓ j", "select a run or one of its cards; a click selects a card"), COUNT_HELP, *JUMP_HELP)),
+        ("Act on the selection", (
+            ("Enter", "on a run, live or finished, open its cards beneath it; Enter again folds them away. "
+                      "A click on a run does the same."),
+            ("", "On a card, Enter opens the full card and v opens it in nvim or vim, read-only."),
+            ("← h", "fold the cards onto their run"),
+            ("", "The selected row says what Enter does there: ↵ cards, ↵ fold or ↵ open."),
+            ("m", "Manage tmux sessions"),
+        )),
+        ("Views", (("r", "back to Agents"), ("a", "Alerts"), ("o", "Notices"))),
+        BACK_HELP,
+        ("Rows", (
+            ("", "This is the main list's Autometta section with every finished run, where the main "
+                 "list keeps only the last 6 hours. Rows read and act the same on both."),
+            ("", "A live run names its repo and its state: worker, verify, fix or referee while an agent "
+                 "runs the stage, waiting between dispatches. It ends with its stage's worker and verifier "
+                 "models; the one at work shows in blue with the percentage of its token estimate spent."),
+            ("", "A finished run, newest first, names its repo, whether it is done, failed or halted, its "
+                 "cards done, finish time, length, percentage of estimate and tokens. A narrow screen "
+                 "drops the length, then the finish time, then the cards done."),
+            ("", "The detail below repeats the selected row's figures in full. — means no spend receipt yet."),
+        )),
+        CARD_COLUMNS_HELP,
+    ),
+    "alerts": (
+        ("Select", (("↑ k  ↓ j", "select an alert"), COUNT_HELP, *JUMP_HELP)),
+        ("Act on the selection", (
+            ("Enter  → l", "show the alert's detail below the list"),
+            ("PgUp PgDn", "scroll the detail"),
+            ("Esc b Del", "close the detail and keep the selection"),
+            ("m", "Manage tmux sessions"),
+        )),
+        ("Views", (("a", "back to Agents"), ("r", "Runs"), ("o", "Notices"))),
+        BACK_HELP,
+    ),
+    "notices": (
+        ("Select", (("↑ k  ↓ j", "select a notice"), COUNT_HELP, *JUMP_HELP)),
+        ("Views", (("o", "back to Agents"), ("r", "Runs"), ("a", "Alerts"))),
+        BACK_HELP,
+    ),
+    "sessions": (
+        ("Select", (("↑ k  ↓ j", "select a session; the preview follows"), COUNT_HELP,)),
+        ("Act on the selection", (
+            ("Enter", "jump to or attach the session"),
+            ("x", "close the session, after y/n"),
+            ("", "The dashboard's own session is protected."),
+        )),
+        BACK_TMUX_HELP,
+        TMUX_HELP,
+    ),
+    "card": (
+        ("Read", (
+            ("↑ k  ↓ j", "scroll a line"), COUNT_HELP,
+            ("PgUp PgDn", "scroll a page; Space also pages down"),
+            ("^u  ^d", "scroll half a page"),
+            ("g  G", "jump to the top or the end"),
+            ("v", "open the card in nvim or vim, read-only"),
+        )),
+        BACK_HELP,
+    ),
+}
+
+
+def read_json(path):
+    try:
+        with path.open(encoding="utf-8") as stream:
+            data = json.load(stream)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def cctop_sessions():
+    if not CCTOP.exists():
+        # cctop was never installed here; stay quiet rather than naming it.
+        return [], ""
+    data = read_json(CCTOP / "display-state.json")
+    if not data:
+        return [], "Waiting for cctop…"
+    if data.get("version") != 2:
+        return [], "Unsupported cctop feed"
+    pid = data.get("app_pid")
+    started = data.get("app_start_time")
+    if not data.get("app_running") or not isinstance(pid, int) or pid <= 0:
+        return [], "Open cctop to see sessions"
+    # The publisher writes on change. Even an old snapshot can still be live.
+    try:
+        proc = subprocess.run(
+            ["/bin/ps", "-p", str(pid), "-o", "lstart="], capture_output=True,
+            text=True, env={**os.environ, "TZ": "UTC", "LC_ALL": "C"},
+        )
+    except OSError:
+        return [], "Cannot verify cctop process"
+    if not isinstance(started, (float, int)) or not proc.stdout.strip():
+        return [], "Open cctop to see sessions"
+    try:
+        observed = time.strptime(proc.stdout.strip(), "%a %b %d %H:%M:%S %Y")
+        matches = calendar.timegm(observed) == int(started)
+    except (ValueError, OverflowError):
+        return [], "Cannot verify cctop process"
+    if not matches:
+        return [], "Open cctop to see sessions"
+    sessions = data.get("sessions")
+    if not isinstance(sessions, list):
+        return [], "Waiting for session list…"
+    rows = [row for row in sessions if isinstance(row, dict)
+            and isinstance(row.get("name"), str)
+            and isinstance(row.get("status"), str)
+            and isinstance(row.get("cctop_session_id"), str)
+            and SESSION_ID.fullmatch(row["cctop_session_id"])]
+    return rows, "No active sessions"
+
+
+@lru_cache(maxsize=256)
+def session_record(path, modified):
+    # Hook records can change while the ordered display feed stays identical.
+    return read_json(path)
+
+
+def details_for(rows):
+    ids = {row["cctop_session_id"] for row in rows}
+    details = {}
+    for path in (CCTOP / "sessions").glob("*.json"):
+        try:
+            record = session_record(path, path.stat().st_mtime_ns)
+        except OSError:
+            continue
+        sid = record.get("cctop_session_id")
+        if sid in ids and not record.get("hidden"):
+            previous = activity_time(details.get(sid, {}).get("last_activity"))
+            current = activity_time(record.get("last_activity"))
+            if previous is None or (current is not None and current >= previous):
+                details[sid] = record
+    return details
+
+
+def codex_session_ended(record):
+    stamp = record.get("ended_at")
+    if record.get("source") != "codex" or not isinstance(stamp, str):
+        return False
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-5][0-9]"
+                        r"(?:\.[0-9]+)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])", stamp):
+        return False
+    try:
+        datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return True
+
+
+def session_snapshot(cctop=True):
+    published, empty = cctop_sessions() if cctop else ([], "")
+    details = details_for(published) if published else {}
+    ended = {sid for sid, record in details.items() if codex_session_ended(record)}
+    ended_ids = {published_identity(details[sid]) for sid in ended}
+    for sid in ended:
+        del details[sid]
+    native = snapshots()
+    panes = agent_panes([*details.values(), *pane_hints(native)])
+    candidates = {sid: [p for p in panes if pane_matches(p, record)] for sid, record in details.items()}
+    counts = Counter(p["key"] for matches in candidates.values() for p in matches)
+    records, claimed, rows = {}, set(), []
+    for row in published:
+        sid = row["cctop_session_id"]
+        if sid in ended:
+            continue
+        matches = candidates.get(sid, [])
+        pane = matches[0] if len(matches) == 1 and counts[matches[0]["key"]] == 1 else None
+        key = pane["key"] if pane else sid
+        claimed.add(key)
+        rows.append(dict(row, name=pane["name"] if pane else row["name"], key=key, tmux=pane))
+        records[key] = details.get(sid, {})
+    for pane in panes:
+        key = pane["key"]
+        if key in claimed:
+            continue
+        rows.append(dict(key=key, name=pane["name"], tmux=pane))
+        records[key] = dict(source=pane["source"], last_tool_detail=f"tmux · {pane['address']}")
+    merge_rows(rows, records, native, ended_ids, activity_time)
+    native_pids = {item["sid"]: item["pid"] for item in native if item["provider"] == "claude" and item["pid"]}
+    for row in rows:
+        record = records[row["key"]]
+        if not row.get("tmux") and record.get("source") == "cc" and not record.get("pid"):
+            pid = native_pids.get(record.get("harness_session_id"))
+            if pid:
+                records[row["key"]] = dict(record, pid=pid)
+        if "status" not in row:
+            row["status"] = fallback_state(row["tmux"])
+    return rows, records, empty
+
+
+def focus_session(row):
+    pane = row.get("tmux")
+    if not pane:
+        return "No live tmux pane for this session"
+    caller = os.environ.get("TMUX_PANE")
+    if caller:
+        command = ["tmux", "-S", pane["socket"]]
+        clients = output(*command, "list-clients", "-t", caller,
+                         "-F", "#{pane_id} #{client_activity} #{client_tty}").splitlines()
+        visible = [line.split() for line in clients if line.startswith(caller + " ")]
+        if visible:
+            tty = max(visible, key=lambda c: int(c[1]))[2]
+            result = subprocess.run(command + ["switch-client", "-c", tty, "-t", pane["pane"]], capture_output=True)
+            return "" if result.returncode == 0 else "Could not switch tmux panes"
+        return "Attach to this pane to jump"
+    return attach_here(["tmux", "-S", pane["socket"]], pane["pane"])
+
+
+def run_in_terminal(argv, **options):
+    """Hand the terminal to argv until it exits, then restore the dashboard's screen."""
+    curses.def_prog_mode()
+    curses.endwin()
+    try:
+        return subprocess.run(argv, **options).returncode
+    finally:
+        curses.reset_prog_mode()
+        # Repaint the last frame at once so the shell never shows; a fresh frame
+        # follows the data reload. Without a live screen there is nothing to repaint.
+        try:
+            curses.doupdate()
+        except curses.error:
+            pass
+
+
+def attach_here(command, target):
+    # tmux prints "[detached ...]" to stdout on exit; it would sit on the shell's screen.
+    code = run_in_terminal(command + ["attach-session", "-t", target], stdout=subprocess.DEVNULL)
+    return "" if code == 0 else "Could not attach to tmux"
+
+
+@lru_cache(maxsize=1)
+def card_viewer():
+    """nvim or vim, whichever this machine has, for reading a card; None with neither."""
+    return next(filter(None, map(shutil.which, ("nvim", "vim"))), None)
+
+
+def view_card(path):
+    viewer = card_viewer()
+    if not viewer:
+        return "No nvim or vim on this machine"
+    if not path or not Path(path).is_file():
+        return "No card file to open"
+    # Read-only: a queued card is frozen against its contract's digest.
+    return "" if run_in_terminal([viewer, "-R", str(path)]) == 0 else "Could not open the card"
+
+
+SGR = re.compile(r"\x1b\[[0-9;:]*m")
+
+
+def preview_line(text, width):
+    """Keep tmux colour attributes while clipping printable cells to their pane."""
+    pieces = []
+    offset = 0
+    for match in SGR.finditer(text):
+        plain = printable(text[offset:match.start()])
+        size = prefix_length(plain, width)
+        pieces.append(plain[:size])
+        if size < len(plain):
+            return "".join(pieces)
+        width -= sum(map(cell_width, plain))
+        pieces.append(match.group())
+        offset = match.end()
+    plain = printable(text[offset:])
+    pieces.append(plain[:prefix_length(plain, width)])
+    return "".join(pieces)
+
+
+def paint_window(panes, caller, top, height, width, previous):
+    # Curses owns the controls. Only this rectangle is painted directly so RGB
+    # colours and terminal-font glyphs survive without a curses palette mapping.
+    if height < 1 or width < 2 or not panes:
+        return {}
+    full_w = max(x + w for _, x, _, w, _ in panes)
+    full_h = max(y + h for _, _, y, _, h in panes)
+    rows_by_y = {}
+    def write(y, x, value):
+        rows_by_y.setdefault(y, []).append(f"\x1b[{top+y+1};{x+1}H\x1b[0m{value}\x1b[0m")
+
+    for pane, x, y, w, h in panes:
+        left, upper = x * width // full_w, y * height // full_h
+        right = (x + w) * width // full_w
+        bottom = (y + h) * height // full_h
+        if right < width:
+            right = min(right, (x + w + 1) * width // full_w - 1)
+        if bottom < height:
+            bottom = min(bottom, (y + h + 1) * height // full_h - 1)
+        cols, rows = right - left, bottom - upper
+        if cols <= 0 or rows <= 0:
+            continue
+        if right < width:
+            for row in range(upper, bottom):
+                write(row, right, "│")
+        if bottom < height:
+            write(bottom, left, "─" * cols)
+        if pane == caller:
+            write(upper, left, preview_line("cat-herdr · this pane", cols))
+            continue
+        lines = output("tmux", "capture-pane", "-ept", pane).splitlines()
+        while lines and not SGR.sub("", lines[-1]).strip():
+            lines.pop()
+        for row, value in enumerate(lines[-rows:]):
+            write(upper + row, left, preview_line(value, cols))
+    changes = []
+    for y in sorted(previous.keys() | rows_by_y.keys()):
+        if previous.get(y) != rows_by_y.get(y):
+            changes.append(f"\x1b[{top+y+1};1H\x1b[0m\x1b[2K")
+            changes.extend(rows_by_y.get(y, ()))
+    if changes:
+        sys.stdout.write("\x1b7" + "".join(changes) + "\x1b8")
+        sys.stdout.flush()
+    return rows_by_y
+
+
+def tmux_sessions():
+    caller = os.environ.get("TMUX_PANE") if os.environ.get("TMUX") else None
+    fields = ("session_id", "session_name", "session_attached", "window_index", "window_name",
+              "window_active", "pane_id", "pane_index", "pane_active", "pane_current_command", "pane_left", "pane_top", "pane_width", "pane_height", "window_zoomed_flag")
+    fmt = "\t".join("#{" + field + "}" for field in fields)
+    sessions = {}
+    protected = set()
+    for row in output("tmux", "list-panes", "-aF", fmt).splitlines():
+        parts = row.split("\t", len(fields) - 1)
+        if len(parts) != len(fields):
+            continue
+        sid, name, attached, wi, window, active, pane, pi, foremost, command, x, y, w, h, zoomed = parts
+        item = sessions.setdefault(sid, dict(name=name, attached=attached, windows={}, pane=None))
+        if active == "1":
+            item["window"] = f"{wi}: {window}"
+            if zoomed != "1" or foremost == "1":
+                item["windows"][pane] = (pane, int(x), int(y), int(w), int(h))
+        if active == foremost == "1":
+            item["pane"] = pane
+            item["command"] = command
+        if pane == caller:
+            protected.add(sid)
+    return sessions, protected
+
+
+def attachment_ink(item, palette):
+    if not item:
+        return 0
+    return palette.get("orange" if item["attached"] == "0" else curses.COLOR_GREEN, 0)
+
+
+def hook_setup_lines(cctop=True):
+    adapter = "Native setup: cat-herdr hook-adapter PROVIDER"
+    if not cctop:
+        return (adapter, "cctop is disabled in user settings.", "Guide: " + HOOK_GUIDE)
+    if sys.platform != "darwin":
+        return ("Guide: " + HOOK_GUIDE, adapter, "Linux uses live tmux panes.")
+    published, _ = cctop_sessions()
+    current_sources = {record.get("source") for record in details_for(published).values()}
+    missing = [PROVIDERS[source] for command, source in PROVIDER_COMMANDS.items()
+               if shutil.which(command) and source not in current_sources]
+    diagnostic = ("No current cctop feed: " + ", ".join(missing),) if missing else ()
+    return (
+        "Guide: " + HOOK_GUIDE,
+        adapter,
+        *diagnostic,
+        "In cctop Settings → Tools:",
+        "Claude Code: Copy Install Command.",
+        "Codex: Install Hooks, review and trust via /hooks, then restart.",
+        "Pi and OpenCode: Install Plugin.",
+        "Restart each CLI after setup.",
+    )
+
+
+def count_digit(count, key):
+    """The count after a digit key, as in vim (3j moves three), or None for any other key."""
+    if ord("1") <= key <= ord("9") or (count and key == ord("0")):
+        return min(999, count * 10 + key - ord("0"))
+    return None
+
+
+def page_offset(key, offset, page, last):
+    """Scroll offset after a paging key: a page, half a page (Ctrl-d, Ctrl-u), or either end."""
+    if key in (ord("g"), curses.KEY_HOME):
+        return 0
+    if key in (ord("G"), curses.KEY_END):
+        return last
+    step = max(1, page // 2) if key in (4, 21) else page
+    return offset - step if key in (curses.KEY_PPAGE, 21) else offset + step
+
+
+LIST_JUMP_KEYS = (ord("g"), ord("G"), curses.KEY_HOME, curses.KEY_END, ord("H"), ord("M"), ord("L"),
+                  4, 21, curses.KEY_NPAGE, curses.KEY_PPAGE)
+
+
+def list_jump(key, selected, shown, total, count=0):
+    """Row after a vim jump: g and G the ends (5G row five), H M L the top, middle and
+    bottom of the screen, Ctrl-d Ctrl-u half a screen, PgDn PgUp a whole one."""
+    shown = sorted(shown) or [selected]
+    if key in (ord("g"), curses.KEY_HOME):
+        target = count - 1 if count else 0
+    elif key in (ord("G"), curses.KEY_END):
+        target = count - 1 if count else total - 1
+    elif key in (ord("H"), ord("M"), ord("L")):
+        target = shown[{ord("H"): 0, ord("M"): len(shown) // 2, ord("L"): -1}[key]]
+    else:
+        step = max(1, len(shown) // 2) if key in (4, 21) else len(shown)
+        target = selected - step if key in (21, curses.KEY_PPAGE) else selected + step
+    return max(0, min(target, total - 1))
+
+
+def help_rows(sections, room, autometta_available):
+    """Lay out help sections as rows of (x, text, style) segments, keys in one column."""
+    bold = curses.A_BOLD
+    shown = []
+    for title, items in sections:
+        items = [item for item in items if autometta_available or not item[2:]]
+        if items:
+            shown.append((title, items))
+    keys = [item[0] for _, items in shown for item in items if item[0]]
+    key_room = max((sum(map(cell_width, key)) for key in keys), default=0)
+    text_x = 2 + key_room + 2
+    hanging = room - text_x < 16
+    rows = []
+    for title, items in shown:
+        if rows:
+            rows.append([])
+        rows.append([(0, title.upper(), bold)])
+        # A note under keyed rows lines up with their descriptions.
+        note_x = 2 if hanging or not any(item[0] for item in items) else text_x
+        for key, text, *_ in items:
+            if not key:
+                rows.extend([(note_x, line, 0)] for line in textwrap.wrap(text, max(1, room - note_x)))
+            elif hanging:
+                rows.append([(2, key, bold)])
+                rows.extend([(4, line, 0)] for line in textwrap.wrap(text, max(1, room - 4)))
+            else:
+                lines = textwrap.wrap(text, room - text_x) or [""]
+                rows.append([(2, key, bold), (text_x, lines[0], 0)])
+                rows.extend([(text_x, line, 0)] for line in lines[1:])
+    return rows
+
+
+def show_help(screen, page, settings=Settings(), *, autometta_available=False):
+    heading = "Manage Sessions" if page == "sessions" else page.title()
+    sections = (*PAGE_HELP[page],
+                ("See also", (("s", "Hook setup for agent status feeds"), ("", "Guide: " + HOOK_GUIDE))))
+    offset = help_offset = count = 0
+    setup = None
+    screen.clearok(True)
+    while True:
+        height, width = screen.getmaxyx()
+        room = max(1, width - 1)
+        if setup is None:
+            rows = help_rows(sections, room, autometta_available)
+        else:
+            rows = help_rows((("Status feeds", tuple(("", line) for line in setup)),), room, True)
+        capacity = max(0, height - 3)
+        last = max(0, len(rows) - capacity)
+        offset = max(0, min(offset, last))
+        screen.erase()
+        if width > 1:
+            title = f"{heading} Help" if setup is None else "Hook Setup"
+            screen.addstr(0, 0, fit(title, room), curses.A_BOLD)
+            if room >= len(title) + 12:
+                screen.addstr(0, room - 9, "cat-herdr", curses.A_DIM)
+            if height >= 2:
+                hint = "Esc back · s Hook setup" if setup is None else "Esc back"
+                if last:
+                    hint += " · ↑↓ scroll" if room >= 40 else " · ↑↓"
+                screen.addstr(height - 1, 0, fit(hint, room), curses.A_DIM)
+            for y, segments in enumerate(rows[offset:offset + capacity], 2):
+                for x, text, style in segments:
+                    if x < room:
+                        screen.addstr(y, x, fit(text, room - x), style)
+        screen.refresh()
+        screen.timeout(-1)
+        key = screen.getch()
+        if count_digit(count, key) is not None:
+            count = count_digit(count, key)
+            continue
+        repeat, count = max(1, count), 0
+        if key in (*BACK_KEYS, ord("q")):
+            if setup is None:
+                return
+            setup, offset = None, help_offset
+        elif key == ord("s") and setup is None:
+            setup, help_offset, offset = hook_setup_lines(settings.cctop), offset, 0
+        elif key in (curses.KEY_UP, ord("k")):
+            offset -= repeat
+        elif key in (curses.KEY_DOWN, ord("j")):
+            offset += repeat
+        elif key in PAGE_KEYS:
+            offset = page_offset(key, offset, max(1, capacity), last)
+
+
+def manage_sessions(screen, palette, cctop=True, preselect=None):
+    caller = os.environ.get("TMUX_PANE")
+    previous = {}
+    geometry = None
+    selected = pending = None
+    notice = ""
+    count = 0
+    refresh_activity = 0
+    preselect_pending = preselect is not None
+    while True:
+        if time.monotonic() >= refresh_activity:
+            activity = {}
+            for row in session_snapshot(cctop)[0]:
+                pane = row.get("tmux")
+                if pane:
+                    activity.setdefault(pane["session"], set()).add(row["status"])
+            refresh_activity = time.monotonic() + 2
+        sessions, protected = tmux_sessions()
+        ids = list(sessions)
+        if selected not in sessions:
+            if preselect_pending:
+                preselect_pending = False
+                selected = next((sid for sid, item in sessions.items()
+                                  if item["name"] == preselect), None)
+            if selected not in sessions:
+                selected = ids[0] if ids else None
+        index = ids.index(selected) if selected else 0
+        height, width = screen.getmaxyx()
+        screen.erase()
+
+        def line(y, x, value, style=0):
+            room = width - x - int(y == height - 1)
+            if 0 <= y < height and room > 0:
+                screen.addstr(y, x, fit(value, room), style)
+
+        bold, dim = curses.A_BOLD, curses.A_DIM
+        cyan = palette.get(curses.COLOR_CYAN, 0)
+        line(0, 0, f"SESSIONS {len(ids)}", bold | cyan)
+        stride = 2 if width < 26 and height >= 4 else 1
+        capacity = min(len(ids), max(1, (height // 2 if height >= 8 else height - 2) // stride))
+        start = max(0, index - capacity + 1)
+        name_x = 11 if width >= 40 else 4
+        status_x = max(name_x + 2, min(name_x + 28, width - 18))
+        for offset, sid in enumerate(ids[start:start + capacity]):
+            y = 1 + offset * stride
+            item = sessions[sid]
+            states = activity.get(item["name"], set())
+            status = next((key for key in STATES if key in states), None)
+            label, symbol, color = STATES.get(status, UNKNOWN) if states else ("", "·", curses.COLOR_WHITE)
+            attachment = "detached" if item["attached"] == "0" else "attached"
+            name_room = (width if stride == 2 else status_x - 1) - name_x
+            name = fit(item["name"], max(1, name_room))
+            line(y, 0, "›" if sid == selected else "", bold)
+            line(y, 2, symbol, palette.get(color, 0))
+            if name_x == 11:
+                command = item.get("command", "")
+                line(y, 4, fit(PROVIDERS.get(command, command), 6), dim)
+            line(y, name_x, name, palette.get(color, 0) | (bold if sid == selected else 0))
+            x = 0 if stride == 2 else status_x
+            line(y + stride - 1, x, label, palette.get(color, 0))
+            line(y + stride - 1, x + 9, attachment, attachment_ink(item, palette))
+        if not selected:
+            line(1, 0, "No tmux sessions", dim)
+        elif height >= 8:
+            item = sessions[selected]
+            y = capacity * stride + 1
+            caption = f"─ {item['name']} · {item.get('window', '')} "
+            if selected in protected:
+                caption += "· here "
+            line(y, 0, caption.ljust(width, "─"), dim)
+        prompt = f"Kill {pending[1]}? y/n" if pending else "? Help  " + (notice or "Esc back  x close ↵ jump q")
+        line(height - 1, 0, prompt)
+        layout = (height, width, capacity)
+        if geometry != layout:
+            screen.clearok(True)
+            previous = {}
+            geometry = layout
+        screen.refresh()
+        if selected and height >= 8:
+            top = capacity * stride + 2
+            previous = paint_window(sessions[selected]["windows"].values(), caller, top, height - top - 1, width, previous)
+        screen.timeout(1000)
+        key = screen.getch()
+        if key in (-1, curses.KEY_RESIZE):
+            continue
+        if pending:
+            sid, name = pending
+            pending = None
+            if key == ord("y") and sid not in protected and sessions.get(sid, {}).get("name") == name:
+                result = subprocess.run(["tmux", "kill-session", "-t", sid], capture_output=True, text=True)
+                notice = result.stderr.strip() if result.returncode else f"Closed {name}"
+            continue
+        if count_digit(count, key) is not None:
+            count = count_digit(count, key)
+            notice = str(count)
+            continue
+        repeat, count = max(1, count), 0
+        notice = ""
+        if key in (ord("q"), 3):
+            return "quit"
+        if key in BACK_KEYS:
+            return
+        if key == ord("?"):
+            show_help(screen, "sessions")
+            screen.clearok(True)
+            previous = {}
+        elif selected and key == ord("x"):
+            if selected in protected:
+                notice = "Dashboard session is protected"
+            else:
+                pending = selected, sessions[selected]["name"]
+        elif selected and key in (curses.KEY_ENTER, 10, 13):
+            if caller:
+                result = subprocess.run(["tmux", "switch-client", "-t", selected], capture_output=True, text=True)
+                notice = result.stderr.strip()
+            else:
+                notice = attach_here(["tmux"], selected)
+                geometry = None
+        elif selected and key in (ord("j"), curses.KEY_DOWN, ord("k"), curses.KEY_UP):
+            step = repeat if key in (ord("j"), curses.KEY_DOWN) else -repeat
+            selected = ids[max(0, min(index + step, len(ids) - 1))]
+
+
+def split_session(row, screen):
+    pane = row.get("tmux")
+    if not pane:
+        return "No live tmux pane for this session"
+    tmux = ["tmux", "-S", pane["socket"]]
+    caller = os.environ.get("TMUX_PANE")
+    host = None
+    height, width = screen.getmaxyx()
+    if caller:
+        location = "#{session_id} #{window_id}"
+        origin = output(*tmux, "display-message", "-pt", caller, location).split()
+        target = output(*tmux, "display-message", "-pt", pane["pane"], location).split()
+        if len(origin) != 2 or len(target) != 2:
+            return "Tmux pane is no longer available"
+        if origin[0] == target[0] or origin[1] == target[1]:
+            return "Already in this session; Enter jumps"
+    else:
+        # A plain Ghostty shell needs an outer tmux session to hold both panes.
+        created = subprocess.run(tmux + ["new-session", "-dP", "-F", "#{session_id} #{pane_id}",
+                                 "-x", str(width), "-y", str(height), sys.executable,
+                                 str(Path(__file__).with_name("cat-herdr")), "--dash"], capture_output=True, text=True)
+        if created.returncode:
+            return "Could not create a dashboard session"
+        host, caller = created.stdout.split()
+    direction = "-h" if width >= 2 * height else "-v"
+    split = subprocess.run(tmux + ["split-window", direction, "-t", caller, "env", "-u", "TMUX",
+                           "-u", "TMUX_PANE", *tmux, "attach-session", "-t", pane["pane"]],
+                           capture_output=True, text=True)
+    if split.returncode:
+        if host:
+            subprocess.run(tmux + ["kill-session", "-t", host], capture_output=True)
+        return split.stderr.strip() or "Could not split pane"
+    return attach_here(tmux, host) if host else "Opened session in split"
+
+
+def activity_time(timestamp):
+    if not isinstance(timestamp, str):
+        return None
+    try:
+        then = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return then if then.tzinfo is not None else None
+
+
+def elapsed_seconds(timestamp, now):
+    then = activity_time(timestamp)
+    if then is not None:
+        return max(0, int((now - then).total_seconds()))
+    return None
+
+
+def list_age(timestamp, now):
+    seconds = elapsed_seconds(timestamp, now)
+    if seconds is None:
+        return ""
+    hours, minutes = divmod(seconds // 60, 60)
+    days, hours = divmod(hours, 24)
+    if days >= 1000:
+        return "1000d+"
+    if days:
+        label = f"{days}d{hours}h"
+        return label if len(label) <= 6 else f"{days}d"
+    if hours:
+        return f"{hours}h{minutes}m"
+    return f"{minutes}m" if minutes else "<1m"
+
+
+def age(timestamp):
+    seconds = elapsed_seconds(timestamp, datetime.now(timezone.utc))
+    if seconds is None:
+        return ""
+    for unit, divisor in (("d", 86400), ("h", 3600), ("m", 60)):
+        if seconds >= divisor:
+            return f"{seconds // divisor}{unit} ago"
+    return "just now"
+
+
+def activity_line(row, record):
+    if row["status"].startswith(("waiting", "needs")) and record.get("notification_message"):
+        return record["notification_message"]
+    return record.get("last_tool_detail") or record.get("last_tool") or record.get("last_prompt") or ""
+
+
+def printable(text):
+    text = str(text)
+    return text if text.isprintable() else "".join(c if c.isprintable() else " " for c in text)
+
+
+def cell_width(char):
+    if unicodedata.category(char) in ("Mn", "Me"):
+        return 0
+    return 2 if unicodedata.east_asian_width(char) in "WF" else 1
+
+
+def prefix_length(text, width):
+    used = 0
+    for i, char in enumerate(text):
+        used += cell_width(char)
+        if used > width:
+            return i
+    return len(text)
+
+
+def fit(text, width):
+    text = printable(text)
+    if prefix_length(text, width) == len(text):
+        return text
+    return text[:prefix_length(text, width - 1)] + "…"
+
+
+def status_column(rows, name_x, width, age_room=0):
+    if width < 17:
+        return None
+    anchor = min(name_x + 28, width - 8)
+    longest_name = longest_label = 0
+    for row in rows:
+        label = STATES.get(row["status"], UNKNOWN)[0]
+        longest_label = max(longest_label, sum(map(cell_width, label)))
+        longest_name = max(longest_name, sum(map(cell_width, printable(row["name"]))))
+    return min(max(anchor, name_x + longest_name + 2 + age_room), width - longest_label - 1)
+
+
+def name_layout(name, room):
+    if sum(map(cell_width, name)) <= room:
+        return name
+    if room < 2:
+        return "…" if room == 1 else ""
+    head = name[:prefix_length(name, room // 2)]
+    tail_start = len(name) - prefix_length(name[::-1], (room - 1) // 2)
+    while tail_start < len(name) and cell_width(name[tail_start]) == 0:
+        tail_start += 1
+    return head + "…" + name[tail_start:]
+
+
+def wrap_detail(text, width, limit=None, *, words=False):
+    remaining = printable(text)
+    lines = []
+    while remaining and (limit is None or len(lines) < limit):
+        if len(lines) + 1 == limit:
+            lines.append(fit(remaining, width))
+            break
+        stop = max(1, prefix_length(remaining, width))
+        if words and stop < len(remaining) and remaining[stop] != " ":
+            space = remaining.rfind(" ", 0, stop)
+            if space > 0:
+                stop = space
+        lines.append(remaining[:stop])
+        remaining = remaining[stop:]
+        if words:
+            remaining = remaining.lstrip()
+    return lines
+
+
+def dashboard_snapshot(known_managed, settings=Settings()):
+    agents, records, empty = session_snapshot(settings.cctop)
+    for row in agents:
+        row["section"] = "agents"
+    if not settings.autometta:
+        known_managed.clear()
+        return ({"agents": agents, "runs": [], "finished": [], "alerts": [], "failures": [], "orchestrators": {}},
+                records, empty)
+    runs = active_runs()
+    known_managed.intersection_update(row["key"] for row in agents)
+    run_rows = []
+    for run in runs:
+        key, status = run["key"], run["role"]
+        waiting = status == "waiting"
+        if waiting:
+            identifier = run["run_id"]
+        else:
+            identifier = run["stage"].partition("-")[0]
+            observed, live_spent = set(), []
+            for row in agents:
+                if owns_agent(run, row, records[row["key"]]):
+                    known_managed.add(row["key"])
+                    observed.add(row["status"])
+                    live_spent.append(session_usage(records[row["key"]]).uncached)
+            state = next((state for state in STATES if state in observed), "working")
+            if state != "working":
+                status = state
+        name = f"{Path(run['repo']).name} · {identifier}"
+        run_rows.append(dict(key=key, name=name, status=status, repo=run["repo"], section="runs",
+                             waiting=waiting))
+        records[key] = dict(run, branch=run["run_id"],
+                            figures=run_figures(run["repo"], run["run_id"], run["stage"] or None),
+                            models=stage_models(run["repo"], run["run_id"], run["stage"], run["role"],
+                                                None if waiting or not live_spent or None in live_spent
+                                                else sum(live_spent)))
+    finished = []
+    for run in finished_runs({(str(run["repo"]), run["run_id"]) for run in runs}):
+        key = ("finished", run["repo"], run["run_id"])
+        finished.append(dict(key=key, name=f"{Path(run['repo']).name} · {run['run_id']}",
+                             status=f"run_{run['state']}", repo=run["repo"], section="finished"))
+        records[key] = dict(run, branch=run["run_id"], source="",
+                            last_activity=run["finished"].isoformat() if run["finished"] else None)
+    agents = [row for row in agents if row["key"] not in known_managed]
+    alerts = [dict(a, key=(a["repo"], a.get("stage"), a["kind"], a.get("run_id"))) for a in current_alerts()]
+    failures = recent_failures(alerts, datetime.now(timezone.utc))
+    for row in failures:
+        row["section"] = "failures"
+    owners = {scope: dict(owner, chat=registered_chat(owner["session"], agents, records))
+              for scope, owner in orchestrators().items()}
+    return ({"agents": agents, "runs": run_rows, "finished": finished, "alerts": alerts, "failures": failures,
+             "orchestrators": owners}, records, empty)
+
+
+def registered_chat(session, agents, records):
+    """The key of the chat behind a registered session, preferring its tmux row.
+
+    Codex chats in tmux share one app-server process and carry no session id,
+    so a session's hook record leads to its tmux row by name: the tmux session
+    name that starts it, or the pane title a renamed thread puts before " | ",
+    less the spinner Codex prefixes while it works.
+    """
+    named = [row for row in agents if session in (records.get(row["key"], {}).get("session_id"),
+                                                  records.get(row["key"], {}).get("harness_session_id"))]
+    for row in named:
+        if row.get("tmux"):
+            return row["key"]
+    for row in named:
+        name = records.get(row["key"], {}).get("session_name") or row.get("name") or ""
+        for other in agents:
+            pane = other.get("tmux") or {}
+            if name and (pane.get("session") == name.split(" ")[0]
+                         or re.sub(r"^\W+", "", (pane.get("title") or "").split(" | ")[0]) == name):
+                return other["key"]
+    return named[0]["key"] if named else None
+
+
+def orchestrator_row(scope, owner, chat, records):
+    """A registered orchestrator uses its chat's row under a key of its own."""
+    key = ("orch", scope)
+    if chat:
+        row = dict(chat, key=key, chat=chat["key"])
+        records[key] = records.get(chat["key"], {})
+        name = chat["name"]
+    else:
+        row = dict(key=key, chat=None, tmux=None, status="absent")
+        records[key] = dict(source="cc" if owner["family"] == "claude" else owner["family"])
+        name = f"session {owner['session'][:8]}"
+    row.update(name=f"fleet orch · {name}" if scope == "fleet" else name,
+               section="agents", orch=scope, listening=owner["listening"])
+    return row
+
+
+def no_agents_hint():
+    """What an empty Agents list says when no status feed has a message of its own."""
+    if not shutil.which("tmux"):
+        return "tmux not found on PATH · install tmux, then run an agent in it"
+    return "No agents in tmux · start claude or codex in a tmux pane"
+
+
+def autometta_live(pages):
+    """Whether Alerts/Runs have anything to show, or were ever set up at all."""
+    if pages["runs"] or pages["alerts"] or pages["failures"]:
+        return True
+    return controller_home().exists()
+
+
+def list_sections(pages, page, rows):
+    """The list's sections in display order, each as (heading, row count).
+
+    The Runs page is the main list's two run sections on their own. Unfolded cards and
+    orchestrators count with their run, so the finished section starts at its first run.
+    """
+    main = page == "agents"
+    chats, failures = (len(pages["agents"]), len(pages["failures"])) if main else (0, 0)
+    end = len(rows) - failures
+    split = next((i for i in range(chats, end) if rows[i].get("section") == "finished"), end)
+    return [(None, chats), ("Autometta" if main else None, split - chats),
+            ("Finished · 6h" if main else "Finished", end - split), ("Failures · 3d", failures)]
+
+
+def visible_rows(groups, selected, lines):
+    """Lay out each nonempty section, keeping the selected row in view."""
+    groups = [(label, count) for label, count in groups if count]
+    total = sum(count for _, count in groups)
+    headers = sum(label is not None for label, _ in groups)
+    divided = lines >= len(groups) + headers
+    capacity = min(total, max(1, lines - (headers if divided else 0)))
+    if capacity < len(groups):
+        start = max(0, selected - capacity + 1)
+        return list(range(start, start + capacity))
+
+    # Give every section a row before giving more space to a busy section.
+    limits = [0] * len(groups)
+    remaining = capacity
+    while remaining:
+        for i, (_, count) in enumerate(groups):
+            if limits[i] < count:
+                limits[i] += 1
+                remaining -= 1
+                if not remaining:
+                    break
+    layout = []
+    begin = 0
+    for (label, count), limit in zip(groups, limits):
+        if divided and label is not None:
+            layout.append(label)
+        start = max(begin, selected - limit + 1) if begin <= selected < begin + count else begin
+        layout.extend(range(start, start + limit))
+        begin += count
+    return layout
+
+
+def hidden_counts(groups, layout):
+    """Rows each section leaves out of view, keyed by its first and last shown row."""
+    marks = {}
+    begin = 0
+    for _, count in groups:
+        shown = [i for i in layout if isinstance(i, int) and begin <= i < begin + count]
+        if shown:
+            above, below = shown[0] - begin, begin + count - 1 - shown[-1]
+            if above:
+                marks.setdefault(shown[0], {})["↑"] = above
+            if below:
+                marks.setdefault(shown[-1], {})["↓"] = below
+        begin += count
+    return marks
+
+
+def mark_hidden_rows(marks, row_y, height, width, put):
+    """Say at a section's edge row how many rows lie past it; ↑ ↓ bring them in."""
+    for i, arrows in marks.items():
+        y = row_y.get(i)
+        if y is None or not 0 <= y < height:
+            continue
+        tag = " " + " ".join(f"{arrow} {count}" for arrow, count in arrows.items()) + " more"
+        put(y, max(0, width - 1 - len(tag)), tag, curses.A_DIM)
+
+
+def alert_timestamp(alert):
+    try:
+        stamp = datetime.fromisoformat(alert["created"].replace("Z", "+00:00"))
+        return stamp.astimezone(timezone.utc) if stamp.tzinfo is not None else None
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def recent_failures(alerts, now):
+    cutoff = now - timedelta(days=3)
+    return [alert for alert in alerts
+            if (alert["kind"] in FAILURE_KINDS or (alert["kind"] == "halted" and not alert.get("stage")))
+            and (stamp := alert_timestamp(alert)) is not None and cutoff <= stamp <= now]
+
+
+def alert_time(alert, full=False):
+    stamp = alert_timestamp(alert)
+    if stamp is None:
+        return "time unknown"
+    return stamp.astimezone().strftime("%d %b %Y %H:%M %Z" if full else "%d/%m %H:%M")
+
+
+def notice_timestamp(notice):
+    try:
+        stamp = datetime.fromisoformat(notice["created_at"].replace("Z", "+00:00"))
+        return stamp.astimezone(timezone.utc) if stamp.tzinfo is not None else None
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def notice_time(notice, full=False):
+    stamp = notice_timestamp(notice)
+    if stamp is None:
+        return "time unknown"
+    return stamp.strftime("%d %b %Y %H:%M UTC" if full else "%H:%M")
+
+
+def notice_label(notice):
+    repo = Path(notice["repo"]).name
+    text = notice.get("summary") or notice["kind"]
+    return " ".join(filter(None, (notice_time(notice), repo, notice.get("stage"), text)))
+
+
+def cards_progress_line(record):
+    repo, run_id = record.get("repo"), record.get("run_id")
+    if not repo or not isinstance(run_id, str) or not run_id.strip():
+        return None
+    progress = card_progress(run_cards(Path(repo), run_id))
+    if not progress:
+        return None
+    complete, total, percent = progress
+    return f"{complete} of {total} cards complete ({percent}%)"
+
+
+def run_figures_line(record):
+    total, percent = record.get("figures") or (None, None)
+    parts = []
+    if percent is not None:
+        parts.append(f"{percent}% of estimate")
+    if total is not None:
+        parts.append(f"{total:,} tok")
+    return " · ".join(parts)
+
+
+def run_clock(moment, now=None):
+    """A finish time: HH:MM today, else the day and month."""
+    local = moment.astimezone()
+    today = (now or datetime.now(timezone.utc)).astimezone().date()
+    return local.strftime("%H:%M") if local.date() == today else local.strftime("%d %b")
+
+
+def run_span(started, finished):
+    if not started or not finished or finished < started:
+        return ""
+    minutes = int((finished - started).total_seconds()) // 60
+    days, hours = divmod(minutes // 60, 24)
+    return f"{days}d{hours}h" if days else f"{hours}h{minutes % 60:02d}m" if hours else f"{minutes}m"
+
+
+def finished_note(record, room):
+    """Cards done, finish time and length of a finished run, as much as fits in room."""
+    count = f"{record['done']} of {record['total']}".ljust(8)
+    ended = (run_clock(record["finished"]) if record.get("finished") else "").ljust(6)
+    span = run_span(record.get("started"), record.get("finished"))
+    for parts in ((count, ended, span), (count, ended), (count,)):
+        note = "  ".join(parts).rstrip()
+        if len(note) <= room:
+            return note
+    return ""
+
+
+def finished_details(record, limit):
+    stamp = "%d %b %H:%M"
+    times = [f"{label} {moment.astimezone().strftime(stamp)}" for label, moment in
+             (("started", record.get("started")), ("finished", record.get("finished"))) if moment]
+    span = run_span(record.get("started"), record.get("finished"))
+    lines = [(f"{record['run_id']} · {Path(record['repo']).name}", curses.A_BOLD),
+             (" · ".join(times + ([f"took {span}"] if span else [])) or "time unknown", curses.A_DIM)]
+    progress = card_progress(run_cards(Path(record["repo"]), record["run_id"]))
+    if progress:
+        complete, total, percent = progress
+        lines.append((f"{complete} of {total} cards complete ({percent}%) · {record['state']}", curses.A_DIM))
+    figures = run_figures_line(record)
+    if figures:
+        lines.append((figures, curses.A_DIM))
+    return lines[:limit]
+
+
+def recent_finished(rows, records, everything, now=None):
+    """Finished runs within the last six hours, or all of them."""
+    if everything:
+        return list(rows)
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(hours=6)
+    return [row for row in rows if (records.get(row["key"], {}).get("finished") or cutoff) > cutoff]
+
+
+def selection_details(row, record, section, width, limit, show_name, palette, usage=Usage()):
+    if section == "finished":
+        return finished_details(record, limit)
+    if section == "cards":
+        header, *rest = card_detail_lines(row, width)
+        return [(header, curses.A_BOLD), *((line, 0) for line in rest)][:limit]
+    if section == "failures":
+        return [(row.get("stage") or Path(row["repo"]).name, curses.A_BOLD),
+                (f"{alert_time(row, full=True)} · {row.get('summary') or row['kind']}", curses.A_DIM)]
+
+    name = printable(row["name"])
+    figures = wrap_detail(usage.detail(), width, words=True)
+    identity = reopen_identity(record) if section == "agents" and not row.get("tmux") else None
+    prompt, reply = last_turn(identity) if identity else ("", "")
+    # Leave room for the provider line and both sides of the turn below a long name.
+    turn_lines = (2 + bool(reply)) if prompt else 0
+    name_limit = max(0, limit - len(figures) - turn_lines)
+    lines = [(line, curses.A_BOLD) for line in wrap_detail(name, width, name_limit)] if show_name else []
+    lines.extend((line, curses.A_DIM) for line in figures)
+    if section == "runs" and row["status"] == "waiting":
+        if not show_name or record["run_id"] != name:
+            lines.append((record["run_id"], curses.A_BOLD))
+        lines.append((row["repo"], curses.A_DIM))
+        progress = cards_progress_line(record)
+        if progress:
+            lines.append((progress, curses.A_DIM))
+        figures = run_figures_line(record)
+        if figures:
+            lines.append((figures, curses.A_DIM))
+        return lines[:limit]
+
+    if section == "runs":
+        lines.append((record.get("stage") or name, curses.A_BOLD))
+        if record.get("description"):
+            # Reserve a line for run metadata when the pane has room, and bound
+            # the automatic preview itself to two lines plus a detail hint.
+            room = min(2, max(1, limit - len(lines) - 1))
+            description = record["description"]
+            preview = wrap_detail(description, width, room, words=True)
+            lines.extend((line, 0) for line in preview)
+            if len(textwrap.wrap(printable(description), max(1, width))) > len(preview):
+                lines.append(("…more · ↵ cards for details", curses.A_DIM))
+        progress = cards_progress_line(record)
+        if progress:
+            lines.append((progress, curses.A_DIM))
+        figures = run_figures_line(record)
+        if figures:
+            lines.append((figures, curses.A_DIM))
+    source = record.get("source", "")
+    branch = record.get("branch")
+    meta = (PROVIDERS.get(source, source), age(record.get("last_activity")), branch if branch != "unknown" else "")
+    style = curses.A_BOLD if section == "agents" else curses.A_DIM
+    metadata = (" · ".join(filter(None, meta)), style)
+    if ("provider", source) in palette:
+        metadata += ((PROVIDERS[source], palette["provider", source] | (style & curses.A_BOLD)),)
+    lines.append(metadata)
+    if prompt:
+        room = max(0, limit - len(lines))
+        prompt, reply = tidy_turn(prompt) or "(no text)", tidy_turn(reply)
+        speaker = PROVIDERS.get(source, source)
+        if room < (4 if reply else 2):
+            prompt_room = max(1, room // 2) if reply else room
+            lines.extend((line, 0) for line in wrap_detail("You: " + prompt, width, prompt_room, words=True))
+            if reply:
+                answer = speaker + ": " + reply
+                lines.extend((line, 0) for line in wrap_detail(answer, width, limit - len(lines), words=True))
+            return lines[:limit]
+        # The reply is the news, so the prompt gets at most a third of the room.
+        lines.append(("You", curses.A_BOLD))
+        prompt_room = max(1, room // 3 - 1) if reply else room - 1
+        lines.extend((line, 0) for line in turn_paragraphs(prompt, width, prompt_room))
+        if reply:
+            label = (speaker, curses.A_BOLD)
+            if ("provider", source) in palette:
+                label += ((speaker, palette["provider", source] | curses.A_BOLD),)
+            lines.append(label)
+            lines.extend((line, 0) for line in turn_paragraphs(reply, width, limit - len(lines)))
+    else:
+        lines.append((activity_line(row, record) or "No recent activity", curses.A_DIM))
+    return lines[:limit]
+
+
+TURN_NOISE = re.compile(r"<(system-reminder|local-command-caveat|command-message|oai-mem-citation)>"
+                        r".*?</\1>\s*", re.S)
+SKILL_BLOCK = re.compile(r"<skill>.*?<name>\s*([^<]*?)\s*</name>.*?(?:</skill>|\Z)", re.S)
+MARKUP = (
+    (re.compile(r"</?(command-name|command-args|local-command-stdout)>"), ""),
+    (re.compile(r"\[([^\]]+)\]\([^)]*\)"), r"\1"),
+    (re.compile(r"\*\*|`"), ""),
+    (re.compile(r"^[ \t]{0,3}(#{1,6}|>)[ \t]+", re.M), ""),
+)
+
+
+def tidy_turn(text):
+    """Plain text of a chat turn: injected skills and harness tags shrink to their names."""
+    text = SKILL_BLOCK.sub(lambda match: f"[skill: {match.group(1)}]", TURN_NOISE.sub("", text))
+    for pattern, replacement in MARKUP:
+        text = pattern.sub(replacement, text)
+    return text.strip()
+
+
+def turn_paragraphs(text, width, limit):
+    """Indented, word-wrapped paragraphs of a turn, ending in … when cut short."""
+    if limit <= 0:
+        return []
+    lines = []
+    for paragraph in text.splitlines():
+        if paragraph.strip() and len(lines) <= limit:
+            lines.extend(("  " + line).rstrip() for line in
+                         wrap_detail(paragraph.strip(), max(1, width - 2), limit + 1 - len(lines), words=True))
+    if len(lines) > limit:
+        lines, last = lines[:limit], lines[limit - 1]
+        if sum(map(cell_width, last)) + 2 > width:
+            last = last[:prefix_length(last, width - 2)]
+            space = last.rfind(" ", 2)
+            last = last[:space] if space > 2 else last
+        lines[-1] = last.rstrip() + " …"
+    return lines
+
+
+def failure_lines(row, width):
+    fields = [row["repo"]]
+    if row.get("stage"):
+        title, objective = failure_card(row)
+        fields.extend((row["stage"], title or "Card title unavailable", objective or "Card objective unavailable"))
+    else:
+        fields.append("No stage or card recorded")
+    reason = row.get("summary")
+    body = row.get("body") or ""
+    if reason and not body.startswith(reason):
+        fields.append(reason)
+    if body:
+        fields.extend(body.splitlines())
+    elif not reason:
+        fields.append("No failure detail recorded")
+    return [line for field in fields
+            for line in (wrap_detail(field, width, words=True) or [""])]
+
+
+def failure_content(row, width, height, budget, scroll):
+    lines = failure_lines(row, width)
+    capacity = max(1, min(height // 2, budget - 1))
+    offset = min(max(0, scroll["offset"]), max(0, len(lines) - capacity))
+    scroll.update(offset=offset, capacity=capacity)
+    return [(line, 0) for line in lines[offset:offset + capacity]]
+
+
+def paint_detail(put, divider, width, content):
+    put(divider, 0, "─" * width, curses.A_DIM)
+    for offset, (line, style, *prefix) in enumerate(content, 1):
+        put(divider + offset, 0, line, style)
+        if prefix:
+            put(divider + offset, 0, *prefix[0])
+
+
+def draw(screen, rows, selected, records, message, empty, palette, pages, page, preview=None, *,
+         preview_open=False, autometta_available=True, failure_scroll=None, no_tmux_hint=""):
+    height, width = screen.getmaxyx()
+    screen.erase()
+
+    fading = [0]
+
+    def put(y, x, text, style=0, limit=None):
+        available = width - x - int(y == height - 1)
+        if limit is not None:
+            available = min(available, limit)
+        if 0 <= y < height and available > 0:
+            screen.addstr(y, x, fit(text, available), style | fading[0] if fading[0] else style)
+
+    ink = curses.A_BOLD
+    muted = curses.A_DIM
+    groups = list_sections(pages, page, rows)
+    live_runs = groups[1]
+    minimum = sum(1 + int(label is not None) for label, count in groups if count)
+    header = height >= 4
+    footer = height >= 3 and height - int(header) > minimum
+    alerts = pages["failures"] if page == "agents" else pages["alerts"]
+    first = int(header)
+    detail_budget = height - first - int(footer) - minimum
+    details = bool(rows) and height >= 8 and detail_budget >= 3
+    selected_page = row_page(pages, page, selected, rows)
+    selected_usage = Usage()
+    if details and selected_page == "agents":
+        selected_usage = session_usage(records.get(rows[selected]["key"], {}))
+    name_x = 13 if width >= 48 else 11 if width >= 40 else 7 if width >= 30 else 4
+    window = rows[selected].get("preview") if rows else None
+
+    def in_run(j):
+        return j < len(rows) and (row_page(pages, page, j, rows) == "cards" or rows[j].get("run") is not None)
+
+    def rules_after(i):
+        """Place rules before cards of a run without an orchestrator and at run boundaries."""
+        row, section = rows[i], row_page(pages, page, i, rows)
+        starts = []
+        if row.get("orch") == "fleet":
+            starts.append(2)
+        elif section in ("runs", "finished") and i + 1 < len(rows) and row_page(pages, page, i + 1, rows) == "cards":
+            starts.append(name_x)
+        if (section == "runs" or in_run(i)) and not in_run(i + 1):
+            starts.append(2)
+        return starts
+
+    # One column header and its dotted rule serve every unfolded run's cards.
+    furniture = 2 * bool(pages.get("tree")) + sum(len(rules_after(i)) for i in range(len(rows)))
+    # Adding a clipped name to detail can change which rows fit in the list.
+    now = datetime.now(timezone.utc)
+    for show_name in (False, True):
+        content = []
+        if details and failure_scroll is not None and selected_page == "failures":
+            content = failure_content(rows[selected], width, height, detail_budget, failure_scroll)
+        elif details:
+            row = rows[selected]
+            content = selection_details(row, records.get(row["key"], {}), selected_page,
+                                        width, detail_budget - 1, show_name, palette, selected_usage)
+        detail_height = 1 + len(content) if content else 0
+        preview_space = min(height // 2, max(0, detail_budget - detail_height - 1))
+        can_preview = bool(window and window["windows"] and width > 1 and preview_space)
+        preview_height = preview_space if can_preview and preview_open else 0
+        end = height - int(footer) - detail_height - preview_height
+        # When the live runs themselves cannot fit with them, the run detail, headers and
+        # rules give way; other sections may scroll, so moving between rows never toggles them.
+        needed = sum((group[1] if group is live_runs else 1) + bool(group[0]) for group in groups if group[1])
+        # The tmux preview comes and goes with the selection, so it does not count here.
+        plain = end + preview_height - first - furniture < needed
+        headed = 0 if plain else furniture
+        layout = visible_rows(groups, selected, max(1, end - first - headed))
+        ages = {}
+        if width >= 48:
+            for i in layout:
+                if (isinstance(i, int) and rows[i].get("run") is None
+                        and row_page(pages, page, i, rows) == "agents"):
+                    stamp = records.get(rows[i]["key"], {}).get("last_activity")
+                    ages[i] = list_age(stamp, now)
+        age_room = 8 if any(ages.values()) else 0
+        label_x = status_column((rows[i] for i in layout if isinstance(i, int)
+                                 and rows[i].get("run") is None
+                                 and row_page(pages, page, i, rows) not in ("failures", "cards")),
+                                name_x, width, age_room)
+        name_room = width - name_x - 1 if label_x is None else label_x - name_x - 2 - age_room
+        if show_name or not details or selected_page == "failures":
+            break
+        if sum(map(cell_width, printable(rows[selected]["name"]))) <= name_room:
+            break
+    hits, tabs = {}, {}
+    if header:
+        name = "Agents" if page == "agents" else "Runs"
+        heading = f"{name.upper()} {len(pages[page])}"
+        finished = sum(row.get("section") == "finished" for row in rows)
+        if page == "runs" and finished:
+            heading += f" · {finished} finished"
+        put(0, 0, heading, ink | palette.get(curses.COLOR_CYAN, 0))
+        if autometta_available:
+            other = "runs" if page == "agents" else "agents"
+            x = len(heading) + 2
+            alert_tab = "a:alerts" if page == "agents" else f"a:alerts {len(alerts)}"
+            for target, label in ((other, f"r:{other} {len(pages[other])}"), ("alerts", alert_tab),
+                                  ("notices", "o:notices")):
+                put(0, x, label, ink if target == "alerts" and alerts else muted)
+                tabs.update((col, target) for col in range(x, min(width, x + len(label))))
+                x += len(label) + 2
+    if not rows:
+        put(first, 0, empty, muted)
+    y = first
+    row_y = {}
+    marks = hidden_counts([group for group in groups if group[1]], layout)
+    tree_cards = list(pages.get("tree", ()))
+    orch_names = [row["name"] for row in rows if row.get("run") is not None]
+    shared_layout = card_layout(tree_cards, {card["id"]: card.get("live") for card in tree_cards},
+                                width - 3, stage_names=orch_names)
+    header_drawn = False
+
+    def faint_rules(i, y):
+        for x in () if plain else rules_after(i):
+            put(y, x, "─" * (width - 1 - x), palette.get("faint", muted))
+            y += 1
+        return y
+    for i in layout:
+        fading[0] = 0
+        if isinstance(i, str):
+            put(y, 0, f"─ {i} ".ljust(width, "─"), muted)
+            y += 1
+            continue
+        row = rows[i]
+        section = row_page(pages, page, i, rows)
+        room = width - 3
+        in_card_table = in_run(i)
+        if in_card_table and tree_cards and not header_drawn and not plain:
+            header_drawn = True
+            if y + 1 < height - 1 and width > 5:
+                paint_card_header(screen, y, 2, shared_layout, room)
+            y += 2
+        hits[y] = i
+        row_y[i] = y
+        # A section's edge row greys out when more of the section lies past it.
+        fading[0] = curses.A_DIM if i in marks and i != selected else 0
+        if section == "failures":
+            put(y, 0, "›" if i == selected else " ", ink)
+            put(y, 2, alert_label(row, main_width=width - 2), palette.get(curses.COLOR_RED, 0))
+            y += 1
+            continue
+        if in_card_table:
+            put(y, 0, "›" if i == selected else " ", ink)
+            emphasis = (ink if i == selected else 0) | fading[0]
+            if row.get("run") is not None:
+                stamp = records.get(row["key"], {}).get("last_activity")
+                style = palette.get(ORCHESTRATOR_COLOUR, curses.A_UNDERLINE)
+                paint_orchestrator_row(put, y, 2, row, list_age(stamp, now), room, shared_layout, style | emphasis)
+            elif 0 <= y < height and width > 5:
+                paint_card_row(screen, y, 2, row, " ", room - int(y == height - 1), row.get("live"),
+                               shared_layout, palette, emphasis, "↵ open" if i == selected else "")
+            y = faint_rules(i, y + 1)
+            continue
+        record = records.get(row["key"], {})
+        label, symbol, color = STATES.get(row["status"], UNKNOWN)
+        state_ink = palette.get(color, 0)
+        chosen = i == selected
+        put(y, 0, "›" if chosen else " ", ink)
+        put(y, 2, symbol, state_ink | ink)
+        a_run = section in ("runs", "finished")
+        shown = Path(record["repo"]).name if a_run and record.get("repo") else row["name"]
+        name = name_layout(printable(shown), name_room)
+        if age_room and i in ages:
+            put(y, label_x - age_room, (ages[i] or "—").rjust(6), muted)
+        if label_x is not None:
+            put(y, label_x, label, state_ink)
+        right_edge = width - 1
+        text_end = label_x + len(label) if label_x is not None else 0
+        if section == "agents" and width >= 64:
+            usage = selected_usage if chosen and details else session_usage(record)
+            figure = "not listening" if row.get("listening") is False else usage.compact()
+            figure_x = width - 1 - len(figure)
+            if figure and figure_x > label_x + len(label):
+                put(y, figure_x, figure, muted)
+                right_edge = figure_x
+        elif section == "runs" and label_x is not None and width >= 48:
+            segments = model_segments(record.get("models") or (), palette, muted)
+
+            def span(parts):
+                return sum(len(text) for text, _ in parts) + 2 * max(0, len(parts) - 1)
+
+            room = width - 1 - (label_x + len(label) + 2)
+            if span(segments) > room:
+                segments = [segment for segment in segments if segment[1] != muted]  # keep the active seat
+            if span(segments) > room:
+                segments = []
+            x = width - 1 - span(segments)
+            if segments:
+                right_edge = x
+            for text, style in segments:
+                put(y, x, text, style)
+                x += len(text) + 2
+        elif section == "finished" and label_x is not None:
+            total, percent = record.get("figures") or (None, None)
+            figure = f"{fmt_percent(percent):>5}  {Usage(total).compact() or UNKNOWN_FIGURE:>6}"
+            figure_x = width - 1 - len(figure)
+            if figure_x > label_x + 8:
+                put(y, figure_x, figure, muted)
+                right_edge = figure_x
+            note_x = label_x + len("halted") + 2
+            note = finished_note(record, right_edge - note_x - 2)
+            if note:
+                put(y, note_x, note, muted)
+                text_end = note_x + len(note)
+        if width >= 30:
+            source = record.get("source") or ""
+            provider = PROVIDERS.get(source, source)
+            if width < 40:
+                provider = {"Claude": "CL", "Codex": "CX"}.get(provider, provider[:2])
+            put(y, 4, provider, palette.get(("provider", source), muted), name_x - 5)
+        name_ink = curses.A_DIM if row.get("listening") is False else attachment_ink(row.get("preview"), palette)
+        put(y, name_x, name, name_ink | (ink if chosen else 0))
+        # Say what Enter does in the room after the row's own text, never over a figure.
+        hint = enter_hint(section, row, record, pages) if chosen and label_x is not None else ""
+        hint_x = text_end + 2
+        if hint and hint_x + len(hint) < right_edge - 1:
+            put(y, hint_x, hint, muted)
+        y = faint_rules(i, y + 1)
+    fading[0] = 0
+    mark_hidden_rows(marks, row_y, height, width, put)
+    if content:
+        paint_detail(put, min(end, y), width, content)
+    if footer:
+        if not rows:
+            keys = "m:manage r/a q"
+        elif selected_page in ("runs", "finished"):
+            fold = run_expanded(pages, records.get(rows[selected]["key"], {}))
+            keys = ("↵ fold" if fold else "↵ cards") + ("  m:manage r/a q" if width >= 22 else " m r/a q")
+        elif selected_page == "cards":
+            keys = "↵ open card  " + ("v vim  " if card_viewer() else "") + "← collapse  q"
+        elif selected_page == "failures":
+            keys = "Esc back · PgUp/PgDn scroll" if failure_scroll is not None else "↵ inspect failure"
+        elif not rows[selected].get("tmux"):
+            can_open = reopen_identity(records.get(rows[selected]["key"], {}))
+            keys = ("↵ tmux" if can_open else "no tmux pane") + "  m:manage r/a q"
+        else:
+            keys = "↵jump n r/a m q" if width < 22 else "↑↓ ↵jump n:split m:manage r/a q"
+        if can_preview and not message:
+            toggle = "← hide preview" if preview_open else "→ preview"
+            keys = f"{toggle}  ? Help  {keys if width >= 56 else '↵jump n m q'}"
+        else:
+            keys = "? Help  " + (message or keys)
+        if not autometta_available:
+            keys = keys.replace("r/a ", "").replace(" r/a", "")
+        if page == "agents" and no_tmux_hint and width >= 64:
+            keys = f"{no_tmux_hint}  {keys}"
+        elif page == "agents" and no_tmux_hint and not message:
+            # Narrow footers keep u, which the arrows' obvious hint makes room for.
+            compact = "u:hide" if "hide" in no_tmux_hint else "u:+" + no_tmux_hint.split()[-1]
+            keys = keys.replace("↑↓ ", "").replace("? Help  ", f"? Help  {compact}  ", 1)
+        put(height - 1, 0, keys, ink if message else muted)
+    if preview is not None:
+        top = height - int(footer) - preview_height
+        geometry = (top, height, width) if preview_height else None
+        if geometry != preview.get("geometry"):
+            screen.clearok(True)
+            preview.clear()
+            preview["geometry"] = geometry
+    screen.refresh()
+    if preview is not None and preview_height:
+        preview["rows"] = paint_window(window["windows"].values(), os.environ.get("TMUX_PANE"),
+                                       top, preview_height, width, preview.get("rows", {}))
+    return hits, tabs, can_preview
+
+
+def card_path(target, row):
+    """The card file behind a card row, or None when the run or row names none."""
+    if target and target[0] and row.get("path"):
+        return Path(target[0]) / row["path"]
+    return None
+
+
+UNKNOWN_FIGURE = "—"
+
+
+def fmt_tokens(value):
+    return str(value) if value is not None else UNKNOWN_FIGURE
+
+
+def fmt_percent(value):
+    return f"{value}%" if value is not None else UNKNOWN_FIGURE
+
+
+def enter_hint(section, row, record, pages):
+    """What Enter does on the selected row, shown dimmed beside it."""
+    if section == "agents":
+        return "↵ jump" if row.get("tmux") else "↵ tmux" if reopen_identity(record) else ""
+    if section in ("runs", "finished"):
+        return "↵ fold" if run_expanded(pages, record) else "↵ cards"
+    return ""
+
+
+def run_expanded(pages, record):
+    ident = record.get("repo"), record.get("run_id")
+    return any(card["target"][:2] == ident for card in pages.get("tree", ()))
+
+
+def run_ident(records, row):
+    """(repo, run_id) for a run row: stable while its dispatches come and go."""
+    record = records.get(row["key"], {})
+    return record.get("repo"), record.get("run_id")
+
+
+def live_cards(pages, records, target):
+    """{stage: status} for a run's live dispatches, the status its row shows on the main list.
+
+    A run is its repo and run id together: two repos may each have a run of the same id.
+    """
+    return {records[run["key"]].get("stage"): run["status"] for run in pages["runs"]
+            if not run.get("waiting") and run_ident(records, run) == tuple(target[:2])}
+
+
+def card_tree(pages, records, run_row):
+    """The rows that unfold beneath a run, live or finished: its cards in queue order, each
+    with the status its dispatch shows while one is running."""
+    repo, run_id = run_ident(records, run_row)
+    target = (repo, run_id, run_row["name"])
+    live = live_cards(pages, records, target)
+    cards = run_card_rows(Path(repo), run_id)[0] if repo else []
+    return [dict(card, key=("card", (repo, run_id, card["id"])), section="cards", target=target,
+                 name=card["id"], status="", live=live.get(card["id"])) for card in cards]
+
+
+def run_tree(runs, records, tree_cards, orch_rows):
+    """The run sections' rows: the fleet orchestrator, then each run in the order given, an
+    unfolded one followed by its repo's orchestrator and its cards."""
+    tree = [orch_rows["fleet"]] if "fleet" in orch_rows else []
+    for run_row in runs:
+        tree.append(run_row)
+        ident = run_ident(records, run_row)
+        owner = orch_rows.get(os.path.realpath(ident[0])) if ident[0] else None
+        if owner and ident in tree_cards and not any(row is owner for row in tree):
+            owner["run"] = ident
+            tree.append(owner)
+        if ident in tree_cards and not any(card in tree for card in tree_cards[ident][:1]):
+            tree.extend(tree_cards[ident])
+    return tree
+
+
+def row_run(records, row, section):
+    """(repo, run_id) of the run a list row is, or hangs under; None for any other row."""
+    if section == "cards":
+        return tuple(row["target"][:2])
+    return run_ident(records, row) if section in ("runs", "finished") else row.get("run")
+
+
+def open_card(target, row):
+    """The full-card view for a card row of the given (repo, run_id, label) run."""
+    path = card_path(target, row)
+    try:
+        text = path.read_text(encoding="utf-8") if path else None
+    except OSError:
+        text = None
+    return dict(id=row["id"], state=row["state"], path=path,
+                text=text or "No markdown content found for this card.")
+
+
+def model_segments(models, palette, muted):
+    """The run row's worker and verifier models, the active one in blue beside its percent."""
+    segments = []
+    for _, model, percent, active in models:
+        if active:
+            segments.append((f"{model} {fmt_percent(percent)}", palette.get(curses.COLOR_BLUE, curses.A_BOLD)))
+        else:
+            segments.append((model, muted))
+    return segments
+
+
+def card_detail_lines(card, width):
+    """Labelled, wrapped detail for the selected card row: id, state, objective, spend."""
+    header = card_title(card["id"], card["state"], width)
+    tokens, percent = fmt_tokens(card["total"]), fmt_percent(card["percent"])
+    tries = f"attempt {card_try(card)}" if card.get("attempts") else "no attempts"
+    figures = f"{tries} · {tokens} tok · {percent} of estimate"
+    lines = [header]
+    lines.extend(wrap_detail(card.get("objective") or "No objective recorded", width, 3, words=True))
+    lines.extend(wrap_detail(figures, width, words=True))
+    return lines
+
+
+def markdown_lines(text, width):
+    """Word-wrap Markdown while keeping paragraph and list-item boundaries intact."""
+    width = max(1, width)
+    lines = []
+    for block in re.split(r"\n{2,}", text.strip("\n")):
+        for raw in block.split("\n"):
+            raw = raw.rstrip()
+            if raw.strip():
+                lines.extend(textwrap.wrap(raw, width) or [raw[:width]])
+            else:
+                lines.append("")
+        lines.append("")
+    return lines
+
+
+def card_title(card_id, state, width):
+    """Stage id and status, reserving status's own room before truncation."""
+    suffix = f" · {state}" if state else ""
+    budget = max(1, width - prefix_length(suffix, width))
+    if prefix_length(card_id, budget) < len(card_id):
+        card_id = card_id[:prefix_length(card_id, max(0, budget - 1))] + "…"
+    return f"{card_id}{suffix}"
+
+
+def draw_card(screen, card_id, state, lines, offset, palette, message):
+    height, width = screen.getmaxyx()
+    screen.erase()
+
+    def put(y, text, style=0):
+        if 0 <= y < height and width > 1:
+            screen.addstr(y, 0, fit(text, width - 1), style)
+
+    put(0, card_title(card_id, state, width - 1), curses.A_BOLD | palette.get(curses.COLOR_CYAN, 0))
+    capacity = max(1, height - 2)
+    offset = max(0, min(offset, max(0, len(lines) - capacity)))
+    for i, line in enumerate(lines[offset:offset + capacity]):
+        put(1 + i, line)
+    if height >= 2:
+        put(height - 1, "? Help  " + (message or ("Esc back · ↑↓ PgUp/PgDn · v vim · q quit" if card_viewer()
+                                              else "Esc back · ↑↓ PgUp/PgDn scroll · q quit")), curses.A_DIM)
+    screen.refresh()
+    return offset
+
+
+def alert_label(alert, main_width=None):
+    stage = (alert.get("stage") or "").split("-", 1)[0]
+    label = LABELS.get(alert["kind"], alert["kind"].replace("_", " "))
+    if alert["kind"] == "verifier_failed":
+        label = "v-fail"
+    repo = Path(alert["repo"]).name
+    if main_width is not None:
+        repo = printable(repo)
+        for fields in ((stage, alert_time(alert)), (stage,), ()):
+            text = " ".join(filter(None, (repo, *fields, label)))
+            if sum(map(cell_width, text)) <= main_width:
+                return text
+        repo = name_layout(repo, max(1, main_width - sum(map(cell_width, label)) - 1))
+        return f"{repo} {label}"
+    return " ".join(filter(None, (alert_time(alert), label, stage, repo)))
+
+
+def row_page(pages, page, index, rows=None):
+    """Which section a displayed row belongs to, by its own identity where tagged.
+
+    A row carrying an explicit "section" (as run() tags the activity-ordered main
+    list) is looked up directly, since activity order interleaves agents and runs
+    and the old index boundaries no longer hold. Callers that still hand in plain,
+    source-ordered rows (direct draw() tests and frozen contracts) fall back to the
+    original index math unchanged.
+    """
+    if rows is not None and page in ("agents", "runs") and 0 <= index < len(rows):
+        section = rows[index].get("section")
+        if section is not None:
+            return section
+    if page != "agents" or index < len(pages["agents"]):
+        return page
+    return "runs" if index < len(pages["agents"]) + len(pages["runs"]) else "failures"
+
+
+def draw_alerts(screen, alerts, selected, palette, message, *, failure_scroll=None):
+    height, width = screen.getmaxyx()
+    screen.erase()
+
+    def put(y, x, text, style=0):
+        available = width - x - int(y == height - 1)
+        if 0 <= y < height and available > 0:
+            screen.addstr(y, x, fit(text, available), style)
+
+    put(0, 0, f"ALERTS {len(alerts)}", curses.A_BOLD | palette.get(curses.COLOR_YELLOW, 0))
+    hits = {}
+    if not alerts:
+        put(1, 0, "No outstanding alerts", curses.A_DIM)
+    else:
+        item = alerts[selected]
+        capacity = max(1, (height - 3) // 2)
+        start = max(0, selected - capacity + 1)
+        for i, row in enumerate(alerts[start:start + capacity], start):
+            text = f"{'›' if i == selected else ' '} {alert_label(row)}"
+            style = curses.A_BOLD if i == selected else 0
+            if row["kind"] in FAILURE_KINDS:
+                style |= palette.get(curses.COLOR_RED, 0)
+            put(1 + i - start, 0, text, style)
+            hits[1 + i - start] = i
+        y = 2 + min(capacity, len(alerts))
+        if failure_scroll is not None:
+            if y < height - 1:
+                content = failure_content(item, width, height, height - y, failure_scroll)
+                paint_detail(put, y - 1, width, content)
+        else:
+            for field in (alert_time(item, full=True), Path(item["repo"]).name, item.get("stage"), item.get("summary")):
+                for line in textwrap.wrap(field or "", max(1, width - 1)):
+                    if y >= height - 1:
+                        break
+                    put(y, 0, line)
+                    y += 1
+    if height >= 3:
+        keys = "Esc back · PgUp/PgDn scroll" if failure_scroll is not None else "Esc back  ↵ detail  m manage  q"
+        put(height - 1, 0, "? Help  " + (message or keys), curses.A_DIM)
+    screen.refresh()
+    return hits, {}
+
+
+def draw_notices(screen, notices, selected, palette, message):
+    height, width = screen.getmaxyx()
+    screen.erase()
+
+    def put(y, text, style=0):
+        if 0 <= y < height and width > 1:
+            screen.addstr(y, 0, fit(text, width - 1), style)
+
+    put(0, f"NOTICES {len(notices)}", curses.A_BOLD | palette.get(curses.COLOR_CYAN, 0))
+    hits = {}
+    if not notices:
+        put(1, "No notices", curses.A_DIM)
+    else:
+        item = notices[selected]
+        capacity = max(1, (height - 3) // 2)
+        start = max(0, selected - capacity + 1)
+        for i, row in enumerate(notices[start:start + capacity], start):
+            text = f"{'›' if i == selected else ' '} {notice_label(row)}"
+            put(1 + i - start, text, curses.A_BOLD if i == selected else 0)
+            hits[1 + i - start] = i
+        y = 2 + min(capacity, len(notices))
+        for field in (notice_time(item, full=True), Path(item["repo"]).name, item.get("stage"),
+                      item.get("summary") or item["kind"]):
+            for line in textwrap.wrap(field or "", max(1, width - 1)):
+                if y >= height - 1:
+                    break
+                put(y, line)
+                y += 1
+    if height >= 3:
+        put(height - 1, "? Help  " + (message or "Esc back  q quit"), curses.A_DIM)
+    screen.refresh()
+    return hits, {}
+
+
+def terminal_palette():
+    if not curses.has_colors():
+        return {}
+    curses.use_default_colors()
+    palette = {}
+    colours = sorted({state[2] for state in STATES.values()} | {curses.COLOR_RED, curses.COLOR_BLUE})
+    if curses.COLORS >= 256:
+        colours.extend([208, FAINT_GREY, *(extended for extended, _ in PROVIDER_COLOURS.values()),
+                        ORCHESTRATOR_COLOUR])
+    for pair, colour in enumerate(colours, 1):
+        if pair < curses.COLOR_PAIRS and colour < curses.COLORS:
+            curses.init_pair(pair, colour, -1)
+            palette[colour] = curses.color_pair(pair)
+    palette["orange"] = palette.get(208, palette.get(curses.COLOR_YELLOW, 0))
+    palette["faint"] = palette.get(FAINT_GREY, curses.A_DIM)
+    for source, (extended, basic) in PROVIDER_COLOURS.items():
+        if extended in palette or basic in palette:
+            palette["provider", source] = palette.get(extended, palette.get(basic))
+    return palette
+
+
+def run(screen, settings=Settings()):
+    try:
+        curses.curs_set(0)
+    except curses.error:
+        pass
+    palette = terminal_palette()
+    screen.keypad(True)
+    curses.mousemask(curses.BUTTON1_CLICKED | curses.BUTTON1_RELEASED)
+    page = "agents"
+    history = []
+    cursors = {}
+    preview = {}
+    preview_mode = "open" if settings.preview == "open" else "intro"
+    known_managed = set()
+    message = ""
+    refresh_at = 0
+    show_without_tmux = False
+    pending_chat = None
+    failure_scroll = None
+    card_view = None
+    card_offset = 0
+    count = 0
+    expanded = set()
+    tree_cards = {}
+    orch_rows = {}
+    while True:
+        if time.monotonic() >= refresh_at:
+            pages, records, empty = dashboard_snapshot(known_managed, settings)
+            pages = pages.copy()
+            autometta_available = settings.autometta and autometta_live(pages)
+            sessions, _ = tmux_sessions()
+            by_name = {item["name"]: item for item in sessions.values()}
+            for row in pages["agents"]:
+                item = by_name.get((row.get("tmux") or {}).get("session"))
+                if item:
+                    row["preview"] = item
+            chats = sorted(pages["agents"], key=lambda row: activity_rank(row["status"]))
+            tmux_chats = [row for row in chats if row.get("tmux")]
+            other_chats = [row for row in chats if not row.get("tmux")]
+            by_key = {row["key"]: row for row in chats}
+            orch_rows = {scope: orchestrator_row(scope, owner, by_key.get(owner["chat"]), records)
+                         for scope, owner in pages.get("orchestrators", {}).items()}
+            tree_cards = {}
+            for run_row in pages["runs"] + pages.get("finished", []):
+                ident = run_ident(records, run_row)
+                if ident in expanded and ident not in tree_cards:
+                    tree_cards[ident] = card_tree(pages, records, run_row)
+            pages["notices"] = ([dict(notice, key=notice["id"]) for notice in current_notices()]
+                                 if page == "notices" and autometta_available else [])
+            refresh_at = time.monotonic() + 2
+        pages["agents"] = tmux_chats + other_chats if show_without_tmux else tmux_chats
+        if page == "card":
+            rows, keys, selected = [], [], 0
+        else:
+            if page in LIST_PAGES:
+                main = page == "agents"
+                # The main list puts waiting runs last and keeps a day of finished ones; the
+                # Runs page lists every run, the live ones in the order they are found.
+                live = sorted(pages["runs"], key=lambda row: bool(row.get("waiting"))) if main else pages["runs"]
+                finished = recent_finished(pages.get("finished", ()), records, everything=not main)
+                tree = run_tree(live + finished, records, tree_cards, orch_rows)
+                pages["tree"] = [row for row in tree if row.get("section") == "cards"]
+                pages["orch"] = [row for row in tree if row.get("orch")]
+                rows = pages["agents"] + tree + pages["failures"] if main else tree
+            else:
+                rows = pages[page]
+            keys = [row["key"] for row in rows]
+            selected = keys.index(cursors[page]) if cursors.get(page) in keys else 0
+            if rows:
+                cursors[page] = keys[selected]
+        if failure_scroll is not None and (not rows or (page, keys[selected]) != failure_scroll["selection"]):
+            failure_scroll = None
+        status = "Open in tmux? y/n" if pending_chat else message
+        if page == "alerts":
+            can_preview = False
+            if preview:
+                screen.clearok(True)
+                preview.clear()
+            hits, tabs = draw_alerts(screen, rows, selected, palette, status, failure_scroll=failure_scroll)
+        elif page == "notices":
+            can_preview = False
+            if preview:
+                screen.clearok(True)
+                preview.clear()
+            hits, tabs = draw_notices(screen, rows, selected, palette, status)
+        elif page == "card":
+            can_preview = False
+            if preview:
+                screen.clearok(True)
+                preview.clear()
+            height, width = screen.getmaxyx()
+            lines = markdown_lines(card_view["text"], width - 1)
+            card_offset = draw_card(screen, card_view["id"], card_view["state"], lines, card_offset, palette, status)
+            hits, tabs = {}, {}
+        else:
+            empty_text = "No Autometta runs" if page == "runs" else empty
+            if page == "agents" and not rows and other_chats:
+                empty_text = "No tmux chats · u shows others"
+            elif page == "agents" and not rows and not empty_text:
+                empty_text = no_agents_hint()
+            hint = "u:hide no tmux" if show_without_tmux else f"u:no tmux {len(other_chats)}"
+            hits, tabs, can_preview = draw(screen, rows, selected, records, status, empty_text,
+                                           palette, pages, page, preview, preview_open=preview_mode == "open",
+                                           autometta_available=autometta_available, failure_scroll=failure_scroll,
+                                           no_tmux_hint=hint if other_chats or show_without_tmux else "")
+        screen.timeout(max(1, int((refresh_at - time.monotonic()) * 1000)))
+        key = screen.getch()
+        if pending_chat:
+            if key == -1:
+                continue
+            chat_key, identity = pending_chat
+            pending_chat, message = None, ""
+            if key == ord("y"):
+                current, latest, _ = dashboard_snapshot(known_managed, settings)
+                record = latest.get(chat_key, {})
+                if reopen_identity(record) == identity and any(row["key"] == chat_key and not row.get("tmux")
+                                                               for row in current["agents"]):
+                    message = open_chat_in_tmux(identity, record)
+                else:
+                    message = "Chat no longer available"
+                preview.clear()
+                screen.clearok(True)
+                refresh_at = 0
+            continue
+        if key == curses.KEY_MOUSE:
+            try:
+                _, x, y, _, buttons = curses.getmouse()
+            except curses.error:
+                continue
+            if not buttons & (curses.BUTTON1_CLICKED | curses.BUTTON1_RELEASED):
+                continue
+            if y == 0 and x in tabs:
+                target = tabs[x]
+                if target == "agents":
+                    history.clear()
+                elif target != page:
+                    history.append(page)
+                page, message = target, ""
+                continue
+            if y not in hits:
+                continue
+            selected = hits[y]
+            cursors[page] = keys[selected]
+            if page in LIST_PAGES and (rows[selected].get("run") is not None
+                                       or row_page(pages, page, selected, rows) == "cards"):
+                continue  # A click inside a card table only selects its row.
+            if page == "alerts" and failure_scroll is not None and (page, keys[selected]) != failure_scroll["selection"]:
+                message = ""
+                continue
+            key = curses.KEY_ENTER
+        if key == -1:
+            continue
+        section = row_page(pages, page, selected, rows) if rows else None
+        if count_digit(count, key) is not None:
+            count = count_digit(count, key)
+            message = str(count)
+            continue
+        counted, repeat = count, max(1, count)
+        if count:
+            count, message = 0, ""
+        if key in (ord("q"), 3):
+            return
+        if key == ord("?"):
+            show_help(screen, page, settings, autometta_available=autometta_available)
+            preview.clear()
+            screen.clearok(True)
+            refresh_at = 0
+        elif key == ord("m"):
+            preview.clear()
+            screen.clearok(True)
+            preselect = None
+            if section == "agents":
+                pane = rows[selected].get("tmux")
+                if pane:
+                    preselect = pane.get("session")
+            if manage_sessions(screen, palette, settings.cctop, preselect) == "quit":
+                return
+            screen.clearok(True)
+            message = ""
+            refresh_at = 0
+        elif failure_scroll is not None and key in (curses.KEY_NPAGE, curses.KEY_PPAGE):
+            step = failure_scroll.get("capacity", 1)
+            failure_scroll["offset"] += step if key == curses.KEY_NPAGE else -step
+        elif key in BACK_KEYS:
+            if failure_scroll is not None:
+                failure_scroll = None
+            elif page == "agents":
+                preview_mode = "closed"
+            else:
+                page = history.pop() if history else "agents"
+            message = ""
+        elif key in (ord("a"), ord("r"), ord("o")):
+            target = {ord("a"): "alerts", ord("r"): "runs", ord("o"): "notices"}[key]
+            if target in ("alerts", "runs", "notices") and not autometta_available:
+                continue  # Quiet dashboard: nothing from Autometta to show.
+            if target == page or target == "agents":
+                page = "agents"
+                history.clear()
+            else:
+                history.append(page)
+                page = target
+            message = ""
+            if target == "notices":
+                refresh_at = 0
+        elif page == "agents" and key == ord("u"):
+            show_without_tmux = not show_without_tmux
+            message = ""
+        elif page in LIST_PAGES and key in (curses.KEY_LEFT, ord("h")):
+            ident = row_run(records, rows[selected], section) if rows else None
+            if ident in expanded:
+                # Collapse the run's tree and land on the run itself.
+                expanded.discard(ident)
+                cursors[page] = next((row["key"] for row in rows if row.get("section") in ("runs", "finished")
+                                      and run_ident(records, row) == ident), cursors.get(page))
+                refresh_at = 0
+            else:
+                preview_mode = "closed"
+            message = ""
+        elif page == "card" and key in (curses.KEY_LEFT, ord("h")):
+            page = history.pop() if history else "agents"
+            message = ""
+        elif page == "card" and key in (curses.KEY_UP, ord("k"), curses.KEY_DOWN, ord("j")):
+            card_offset += -repeat if key in (curses.KEY_UP, ord("k")) else repeat
+            message = ""
+        elif page == "card" and key in PAGE_KEYS:
+            # draw_card clamps the offset, so G can overshoot to reach the end.
+            card_offset = page_offset(key, card_offset, max(1, screen.getmaxyx()[0] - 3), 10 ** 9)
+            message = ""
+        elif can_preview and key in (curses.KEY_RIGHT, ord("l")):
+            preview_mode, message = "open", ""
+        elif rows and page != "card" and key in LIST_JUMP_KEYS:
+            cursors[page] = keys[list_jump(key, selected, set(hits.values()), len(rows), counted)]
+            message = ""
+        elif rows and key in (curses.KEY_UP, ord("k"), curses.KEY_DOWN, ord("j")):
+            step = -repeat if key in (curses.KEY_UP, ord("k")) else repeat
+            message = ""
+            if step == 1 and page == "agents" and selected == 0 and preview_mode == "intro":
+                preview_mode = "open" if can_preview else "closed"
+                if can_preview:
+                    continue
+            cursors[page] = keys[max(0, min(selected + step, len(rows) - 1))]
+        elif key == ord("v") and (page == "card" or section == "cards"):
+            message = view_card(card_view["path"] if page == "card"
+                                else card_path(rows[selected]["target"], rows[selected]))
+            preview.clear()
+            screen.clearok(True)
+        elif section == "cards" and key in (curses.KEY_ENTER, 10, 13):
+            row = rows[selected]
+            card_view = open_card(row["target"], row)
+            card_offset = 0
+            history.append(page)
+            page, message = "card", ""
+        elif section in ("failures", "alerts") and key in (curses.KEY_ENTER, 10, 13, curses.KEY_RIGHT, ord("l")):
+            failure_scroll = dict(selection=(page, keys[selected]), offset=0)
+            message = ""
+        elif section in ("runs", "finished") and key in (curses.KEY_ENTER, 10, 13):
+            expanded ^= {row_run(records, rows[selected], section)}
+            message = ""
+            refresh_at = 0
+        elif section == "agents" and key in (curses.KEY_ENTER, 10, 13, curses.KEY_RIGHT, ord("l")) \
+                and not rows[selected].get("tmux"):
+            message = ""
+            if key in (curses.KEY_ENTER, 10, 13):
+                identity = reopen_identity(records.get(keys[selected], {}))
+                if identity:
+                    pending_chat = keys[selected], identity
+        elif section not in (None, "notices") and key in (curses.KEY_ENTER, 10, 13, ord("n")):
+            if key == ord("n") and section != "agents":
+                message = "Select an agent to split"
+                continue
+            current, _, _ = dashboard_snapshot(known_managed, settings)
+            chosen_key = rows[selected].get("chat") or keys[selected]
+            target = next((row for row in current[section] if row["key"] == chosen_key), None)
+            if not target:
+                message = "Selection is no longer active"
+            elif section == "agents":
+                message = split_session(target, screen) if key == ord("n") else focus_session(target)
+            preview.clear()
+            screen.clearok(True)
+            refresh_at = 0
+
+
+def show_pane():
+    # Esc means back here, so answer it without curses' default one-second wait.
+    os.environ.setdefault("ESCDELAY", "25")
+    curses.wrapper(run, dashboard_settings())

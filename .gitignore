@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+*.egg-info/
+.DS_Store
+.publish-guard.local
+.autometta.local.yaml
+state/
+state/logs/
+.autometta/

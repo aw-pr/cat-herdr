@@ -1,0 +1,3 @@
+include assets/lion-badge.png
+include docs/hooks.md
+include tests/fixtures/*.json

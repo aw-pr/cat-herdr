@@ -1,0 +1,5 @@
+# One extended regular expression per line. Add machine- and project-specific
+# patterns to the ignored .publish-guard.local before preparing a release.
+/Users/[[:alnum:]_.-]+
+/home/[[:alnum:]_.-]+
+op://[^[:space:]]+

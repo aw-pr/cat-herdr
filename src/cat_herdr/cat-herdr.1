@@ -1,0 +1,293 @@
+.TH CAT-HERDR 1 "2026-12-05" "cat-herdr" "User Commands"
+.SH NAME
+cat-herdr \- list running agent sessions and what each one is doing
+.SH SYNOPSIS
+.B cat-herdr
+.RB [ \-w ]
+.RB [ \-a ]
+.RB [ \-b ]
+.br
+.B cat-herdr \-d | cat-herdr \-\-dash
+.br
+.B cat-herdr \-\-version
+.br
+.B cat-herdr install-shortcut
+.RB [ \-\-existing
+.IR command ]
+.br
+.B cat-herdr config \-\-check
+.br
+.B cat-herdr statusline claude
+.br
+.B cat-herdr hook-adapter
+.I provider
+.br
+.B cat-herdr hook-event
+.I provider
+.br
+.B cat-herdr \-\-session-state
+.I name
+.RB [ claude | codex ]
+.SH DESCRIPTION
+.B cat-herdr
+opens the interactive dashboard when run without arguments in a terminal.
+When piped, it prints one row per agent session: its name, the agent and model
+behind it, what it is currently doing, and its working directory. It is the
+at-a-glance view of a fleet of Claude Code and Codex agents running in tmux.
+.PP
+The model column is filled from an optional launcher table,
+.IR _tc-core.sh ,
+beside the installed CLI. Without one the column reads \-.
+.PP
+Autometta and cctop are optional. With neither installed the dashboard lists
+the agents it finds in tmux and stays quiet about the rest.
+.SH OPTIONS
+.TP
+.BR \-d ", " \-\-dash " (also " \-\-pane )
+Open the interactive dashboard of live Claude or Codex tmux panes.
+Use Up/Down or k/j to select, Enter or a click to focus a live tmux
+pane, n to open the selected session in a new tmux split, and q to quit.
+Press
+.B ?
+to open the dashboard's own help overlay for the current page, and
+Esc, b, Backspace or Delete to go back one level; on the main list they close
+the preview, and they never quit.
+The live tmux preview starts hidden. The first Down or j on the top row opens
+it without moving the selection when a preview fits. Right or l opens it, and
+Left or h hides it.
+Press m to open Manage Sessions on the selected chat's own tmux session when
+it has one; without a pane, on a run row or on a failure row it opens on
+Manage's first session, falling back there too if that session has since
+gone. Manage lists every tmux session, with or without an agent. Up/Down or
+k/j select a session and its preview follows, Enter jumps to or attaches it,
+x then y closes it, and Esc or b goes back. The session hosting the dashboard
+is protected.
+By default the chat list shows chats with a tmux pane. Press
+.B u
+to show or hide the other chats. Tmux chats come first, and each group
+lists working chats, then those awaiting a reply, then idle chats.
+Selecting a Claude or Codex chat without a pane shows its latest prompt and
+reply. With a provider session ID, Enter offers to open a new tmux pane.
+Press y to fork if the process is running or its state is unknown, or to
+resume if the process has exited. Any other key cancels. Right stays on the chat.
+.PP
+Active Autometta runs follow under an Autometta heading, live dispatches before
+waiting runs. Outstanding stage and verifier failures from the past 72 hours follow under a
+Failures heading. Runs that finished in the last 6 hours follow the live
+ones under a Finished heading, newest first. A finished row gives its repo,
+whether it is done, failed or halted, its cards done, finish time, length,
+percentage of estimate and tokens; a narrow row drops the length, then the
+finish time, then the cards done. Press r for the runs view, which lists
+every finished run below the live ones, a for all outstanding
+alerts, or o for Autometta's notices. Pressing the same key again returns to
+the main list. The three keys do nothing, and the dashboard does not offer
+them, when Autometta is not set up. Right (also l) opens a selected chat's live tmux preview or a
+selected failure's detail, and does nothing on a run row. Enter or a click on
+a run row, live or finished, opens its queued and completed
+cards beneath it as a tree, and Enter again or Left or h folds them away.
+The selected row says, dimmed, what Enter does there: jump, tmux, cards, fold
+or open. The selected card's id, state, objective, tokens, percentage of estimate and
+attempts show in a detail pane below a divider as Up and Down move the
+selection; a click selects a card without opening it, and Enter opens
+the full card.
+An unfolded run's cards sit in columns under a header: stage, status, try
+(attempts out of the card's ceiling), worker and verifier models, tokens and
+est (percent of estimate). A model is blue while its seat works and green
+once done.
+The chat registered as fleet orchestrator heads the Autometta section, and an
+unfolded run shows the chat registered for its repo beneath it, marked orch;
+Left on it folds the run. Enter, the preview and n act on that chat as on its
+own row. A registration that is closed or expired shows dimmed, with not
+listening.
+A run row ends with its stage's worker and verifier models. The one at work
+shows in blue with the percentage of its own token estimate spent so far,
+counting its live dispatch; the other is dimmed. A narrow row keeps only the
+blue one.
+Each card row leads with the main list's coloured symbol for its state. A
+card with a live dispatch reads as its run row does, for example
+worker \(pc in progress; a narrow row keeps only the queue state. In a full
+card, PgUp and PgDn or Space page, Ctrl-u and Ctrl-d move half a page, and
+g and G jump to the top and the end. Press v on a card row or a full
+card to open the card in nvim or vim, whichever is installed. It opens
+read-only, because a queued card is frozen against its contract test, and
+quitting the editor returns to the same page.
+.PP
+In Alerts, Enter or Right opens the selected alert's detail below the list.
+PgUp and PgDn scroll the detail. Esc, b, Backspace or Delete closes it and
+keeps the selection. Moving to another alert closes the detail.
+.PP
+The runs-only view, reached with r, is the main list's Autometta section on a
+page of its own, with every finished run where the main list keeps only
+the last 6 hours. Its
+rows read as they do on the main list and answer the same keys: Enter or a
+click unfolds a run's cards beneath it, Enter on a card opens the full card,
+v opens it in nvim or vim, and Left or h folds the cards onto their run.
+Right and l do nothing on a run row. The list scrolls, and a marker at its
+edge says how many rows lie beyond it. The detail pane gives the selected
+run's cards complete, percentage of estimate and total tokens, a dash meaning
+nothing has been spent yet, and the view's help describes every column.
+.PP
+Type a count before a move to repeat it, as in vim: 3j or 3 then Down moves
+three rows. Counts work in every list, in Manage, in help and in a full card,
+and the footer shows the count while you type it.
+In every list, g and G jump to the first and last row (5G to row five),
+H, M and L to the top, middle and bottom row on screen, Ctrl-u and Ctrl-d
+half a screen, and PgUp and PgDn a whole screen.
+.TP
+.BI \-\-session-state " name"
+.RB [ claude | codex ]
+Print the state of the named tmux session's active pane: working, idle or ?.
+.TP
+.BI hook-adapter " provider"
+Print the packaged status adapter for claude, codex, opencode or pi. It
+changes nothing; the provider guide says where each one goes.
+.TP
+.BI hook-event " provider"
+Read one provider event as JSON on standard input, record it and print the
+resulting label. Installed adapters call this.
+.TP
+.BR \-w ", " \-\-watch
+Refresh the table in place every two seconds. Press q or Ctrl+C to quit.
+.TP
+.BR \-a ", " \-\-all
+Also list tmux sessions with no agent in them, such as dev servers and plain
+shells.
+.TP
+.BR \-b ", " \-\-brief
+Print one line,
+.IR working / total ,
+for a status bar. Prints nothing at all when no agent is running.
+.TP
+.B install-shortcut
+.RB [ \-\-existing
+.IR command ]
+Set up the optional
+.B ch
+shortcut next to the installed
+.B cat-herdr
+launcher. Silent on success, including a repeat run. If
+.B ch
+already resolves to something else on PATH or in the caller's shell (pass what
+.I command \-v ch
+found via
+.BR \-\-existing ),
+it warns once, leaves the existing command and shell configuration alone, and
+.B cat-herdr
+keeps working either way. Before uninstalling, remove the sibling
+.B ch
+symlink only if its stored target exactly matches the installed
+.B cat-herdr
+launcher path (find it with
+.IR "command \-v cat-herdr" ).
+.TP
+.B \-\-version
+Print the installed version.
+.TP
+.BR \-h ", " \-\-help
+Print the built-in help, which carries the same common commands as this page.
+.SH STATE
+.SS Chat usage
+The selected Claude or Codex chat shows total tokens and any recorded
+percentage of context left. At 64 columns or wider the Agents list also
+shows compact figures when they fit beside the status.
+.PP
+To supply Claude's remaining percentage, point the Claude Code status line
+command at the shipped
+.I claude-statusline.sh
+(requires jq and git). In a checkout it is under
+.IR src/cat_herdr/ .
+For a custom script with its input JSON in the shell variable input, add:
+.PP
+.nf
+printf '%s\en' "$input" | cat-herdr statusline claude >/dev/null 2>&1 || true
+.fi
+.PP
+The command silently records the percentage for that session in Cat Herdr's
+state directory.
+.SS Session activity
+.TP
+.B working
+A turn is running.
+.TP
+.B idle
+The agent is sitting at its prompt.
+.TP
+.B ?
+The pane holds something
+.B cat-herdr
+does not recognise.
+.PP
+State is read from the bottom of each pane, where the agents draw their live
+status. An unrecognised UI reads
+.B ?
+rather than being guessed at.
+.SH OUTPUT
+A trailing
+.B *
+on the directory means a client is attached to that session. States are coloured
+only when standard output is a terminal, so piping is safe.
+.SH EXAMPLES
+.TP
+.B cat-herdr
+Open the interactive dashboard. Press q to quit, ? for help.
+.TP
+.B cat-herdr \-w
+Watch activity. Press q to return.
+.TP
+.B cat-herdr | grep working
+Only the busy ones.
+.TP
+.B cat-herdr \-a
+Include plain shells and dev servers.
+.TP
+.B cat-herdr \-b
+Prints for example 2/7, for a tmux status line.
+.SH TMUX
+Stock tmux return keys apply inside the dashboard's own tmux panes:
+prefix then d to detach (the agent keeps running), prefix then L for the
+last session, prefix then l for the last window, prefix then ; for the last
+pane. For a nested split, send the outer prefix to the inner tmux first
+(default Ctrl-b twice), then d to detach the inner view. Check your bindings
+with
+.IR "tmux list\-keys \-T prefix" .
+.SH PROVIDERS
+Status feeds are optional. Print a native adapter with
+.B cat-herdr hook-adapter
+.IR provider ,
+or use cctop on macOS. The provider guide
+.RI ( docs/hooks.md
+in the project source) is installed as
+.IR share/doc/cat-herdr/hooks/hooks.md ;
+press ? then s in the dashboard for its full path.
+.SH CONFIGURATION
+Run
+.B cat-herdr config \-\-check
+to validate
+.I $XDG_CONFIG_HOME/cat-herdr/config.toml
+(default
+.IR ~/.config/cat-herdr/config.toml ).
+When the file is missing, the dashboard uses defaults.
+See the
+.UR https://github.com/aw-pr/cat-herdr/blob/main/docs/ai-configuration.md
+user configuration guide
+.UE
+for examples or the
+.UR https://github.com/aw-pr/cat-herdr/blob/main/CONTRIBUTING.md
+contributor guide
+.UE
+for source changes, forks and optional upstream pull requests.
+.SH FILES
+.TP
+.I ~/.config/cat-herdr/config.toml
+Optional settings. See CONFIGURATION.
+.TP
+.I ~/.local/state/cat-herdr/
+Native status events and recorded Claude context percentages, under
+.I $XDG_STATE_HOME
+when that is set.
+.TP
+.I _tc-core.sh
+An optional launcher table: suffix to agent, model and colour, read from the
+directory the installed CLI launches from. Cat Herdr does not ship one.
+.SH SEE ALSO
+.BR tmux (1)

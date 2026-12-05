@@ -1,0 +1,155 @@
+"""Read token usage for a displayed Claude or Codex chat."""
+
+import json
+import os
+from functools import lru_cache
+from pathlib import Path
+from typing import NamedTuple, Optional
+
+from .native import claude_context_left, published_identity
+
+
+class Usage(NamedTuple):
+    total: Optional[int] = None
+    remaining: Optional[int] = None
+    uncached: Optional[int] = None
+
+    def compact(self):
+        parts = []
+        if self.total is not None:
+            if self.total >= 1_000_000:
+                whole, tenth = divmod((self.total + 50_000) // 100_000, 10)
+                parts.append(f"{whole}.{tenth}M")
+            elif self.total >= 1000:
+                parts.append(f"{(self.total + 500) // 1000}k")
+            else:
+                parts.append(str(self.total))
+        if self.remaining is not None:
+            parts.append(f"{self.remaining}%")
+        return " ".join(parts)
+
+    def detail(self):
+        parts = []
+        if self.total is not None:
+            parts.append(f"{self.total:,} tok")
+        if self.remaining is not None:
+            parts.append(f"{self.remaining}% left")
+        return " · ".join(parts)
+
+
+def records(stream):
+    for line in stream:
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(record, dict):
+            yield record
+
+
+def token_count(block, key="total_tokens"):
+    total = block.get(key) if isinstance(block, dict) else None
+    return total if type(total) is int else None
+
+
+def codex_uncached(block):
+    """Fresh input plus output, as an Autometta receipt counts it."""
+    counts = [token_count(block, key) for key in ("input_tokens", "cached_input_tokens", "output_tokens")]
+    if None in counts or counts[1] > counts[0]:
+        return None
+    return counts[0] - counts[1] + counts[2]
+
+
+def codex_usage(stream):
+    latest = Usage()
+    for record in records(stream):
+        payload = record.get("payload")
+        if record.get("type") != "event_msg" or not isinstance(payload, dict):
+            continue
+        if payload.get("type") != "token_count":
+            continue
+        info = payload.get("info")
+        if not isinstance(info, dict):
+            continue
+        total = token_count(info.get("total_token_usage"))
+        if total is not None and total < 0:
+            total = None
+        last = token_count(info.get("last_token_usage"))
+        window = info.get("model_context_window")
+        remaining = None
+        if last is not None and type(window) is int and window > 0:
+            remaining = round(100 * min(window, max(0, window - last)) / window)
+        if total is not None or remaining is not None:
+            latest = Usage(total, remaining, codex_uncached(info.get("total_token_usage")))
+    return latest
+
+
+CLAUDE_COUNTS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+
+
+CLAUDE_UNCACHED = ("input_tokens", "cache_creation_input_tokens", "output_tokens")
+
+
+def claude_usage(stream):
+    by_message, fresh = {}, {}
+    for record in records(stream):
+        message = record.get("message")
+        if record.get("type") != "assistant" or not isinstance(message, dict):
+            continue
+        message_id, usage = message.get("id"), message.get("usage")
+        if not isinstance(message_id, str) or not message_id or not isinstance(usage, dict):
+            continue
+        counts = [usage[key] for key in CLAUDE_COUNTS if key in usage]
+        if counts and all(type(count) is int and count >= 0 for count in counts):
+            by_message[message_id] = sum(counts)
+            fresh[message_id] = sum(usage.get(key, 0) for key in CLAUDE_UNCACHED)
+    if not by_message:
+        return Usage()
+    return Usage(sum(by_message.values()), None, sum(fresh.values()))
+
+
+@lru_cache(maxsize=256)
+def log_path(root, pattern):
+    # Cache successes only. A new chat may acquire its first log on the next refresh.
+    return next(root.glob(pattern))
+
+
+@lru_cache(maxsize=256)
+def read_log(source, path, modified, size):
+    with path.open("rb") as stream:
+        if source == "cc":
+            return claude_usage(stream)
+        # Each Codex event carries cumulative usage, even on very long rollouts.
+        if size > 65536:
+            stream.seek(size - 65536)
+            stream.readline()
+            latest = codex_usage(stream)
+            if latest != Usage():
+                return latest
+            stream.seek(0)
+        return codex_usage(stream)
+
+
+def session_usage(record):
+    identity = published_identity(record)
+    if not identity or identity[0] not in ("cc", "codex"):
+        return Usage()
+    source, sid = identity
+    if source == "codex":
+        root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
+        pattern = f"**/rollout-*-{sid}.jsonl"
+    else:
+        root = Path.home() / ".claude" / "projects"
+        pattern = f"*/{sid}.jsonl"
+    usage = Usage()
+    try:
+        path = log_path(root, pattern)
+        stat = path.stat()
+        usage = read_log(source, path, stat.st_mtime_ns, stat.st_size)
+    except FileNotFoundError:
+        log_path.cache_clear()
+    except (OSError, StopIteration):
+        pass
+    if source == "cc":
+        return Usage(usage.total, claude_context_left(sid), usage.uncached)
+    return usage
