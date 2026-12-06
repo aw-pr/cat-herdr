@@ -66,8 +66,7 @@ and verifier failures from the past 72 hours follow under a Failures heading.
 On a run row, Enter opens that run's queued and completed cards beneath it as
 a tree, and Enter again or Left or h folds them away; the selected row says,
 dimmed, what Enter does there. Right and l leave the run row and the
-main list unchanged. Runs that finished in the last 6 hours follow the live
-ones under a Finished heading, newest first. A finished row gives its repo,
+main list unchanged. Press r for the full run history, newest first. A finished row gives its repo,
 whether it is done, failed or halted, its cards done, finish time, length,
 percentage of estimate and tokens; a narrow row drops the length, then the
 finish time, then the cards done. Enter or a click unfolds a finished run as
@@ -92,10 +91,8 @@ card to open the card in nvim or vim, whichever is installed. It opens
 read-only, because a queued card is frozen against its contract test, and
 quitting the editor returns to the same page.
 .PP
-The runs-only view, reached with r, is the main list's Autometta section on a
-page of its own, with every finished run where the main list keeps only
-the last 6 hours. Its
-rows read as they do on the main list and answer the same keys: Enter or a
+The Runs view, reached with r, lists live runs followed by every finished
+run. Run rows use the same keys as on Agents: Enter or a
 click unfolds a run's cards beneath it, Enter on a card opens the full card,
 v opens it in nvim or vim, and Left or h folds the cards onto their run.
 Right and l do nothing on a run row. The list scrolls, and a marker at its

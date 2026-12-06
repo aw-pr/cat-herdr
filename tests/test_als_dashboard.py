@@ -70,7 +70,7 @@ def list_frame(pane, rows, selected, pages, size, page="agents", records=None, r
                 preview=paint.call_args.args[2:4] if paint.called else None)
 
 
-def replay_runs(pane, keys, size=(24, 100)):
+def replay_runs(pane, keys, size=(24, 100), *, history_only=False):
     """Drive the dashboard over one live run and two finished ones, an old and a recent.
 
     A string key clicks the first row showing that text. Returns the frame before each key,
@@ -86,7 +86,7 @@ def replay_runs(pane, keys, size=(24, 100)):
                    old=dict(repo="/archive", run_id="run-old", state="halted", done=1, total=2,
                             started=now - timedelta(days=3, hours=1), finished=now - timedelta(days=3),
                             figures=(None, None)))
-    pages = dict(agents=[], runs=[live], finished=[new, old], alerts=[], failures=[])
+    pages = dict(agents=[], runs=[] if history_only else [live], finished=[new, old], alerts=[], failures=[])
     cards = [dict(id=card, state=state, total=None, percent=None, attempts=0, path=f"cards/{card}.md",
                   objective=f"Objective of {card}.") for card, state in (("01-a", "completed"), ("02-b", "pending"))]
     screen, mouse = Mock(), Mock()
@@ -752,53 +752,46 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(als_pane.finished_note(record, 12), "11 of 11")
         self.assertEqual(als_pane.finished_note(record, 4), "")
 
-    def test_recent_finished_keeps_the_last_six_hours_unless_all(self):
-        now = datetime(2026, 12, 4, 15, tzinfo=timezone.utc)
-        rows = [dict(key=n) for n in "abc"]
-        records = dict(a=dict(finished=now - timedelta(hours=5)), b=dict(finished=now - timedelta(hours=7)),
-                       c=dict(finished=None))
-        self.assertEqual(als_pane.recent_finished(rows, records, False, now), [rows[0]])
-        self.assertEqual(als_pane.recent_finished(rows, records, True, now), rows)
+    def test_runs_with_only_history_are_reachable_from_empty_agents(self):
+        for pane in (als_pane, packaged_pane):
+            with self.subTest(module=pane.__name__), patch.object(pane, "controller_home", return_value=Path("/nonexistent-fixture")):
+                frames, _, _ = replay_runs(pane, [ord("r"), ord("r"), ord("q")], history_only=True)
+                main, runs, back = frames
+                self.assertFalse(any("Finished" in line for line in main.values()))
+                self.assertIn("r:runs", main[0])
+                self.assertTrue(runs[0].startswith("RUNS 0 · 2 finished"))
+                self.assertTrue(any("archive" in line and "halted" in line for line in runs.values()))
+                self.assertEqual(back, main)
 
-    def test_finished_runs_read_alike_on_the_main_list_and_the_runs_page(self):
+    def test_runs_page_shows_finished_run_fields_and_actions(self):
         live = dict(key="live", name="promo-flow · 91", status="worker", section="runs")
         moment = datetime.now(timezone.utc) - timedelta(hours=1)
         old = dict(key="old", name="batch · run-1", status="run_done", section="finished", repo="/r/batch")
-        failure = dict(key="fail", repo="/svc", kind="failed", stage="9", summary="boom", section="failures")
         records = dict(old=dict(repo="/r/batch", run_id="run-1", state="done", done=3, total=3,
                                 started=moment - timedelta(minutes=75), finished=moment, figures=(1000, 50)))
-        pages = dict(agents=[], runs=[live], finished=[old], alerts=[], failures=[failure])
+        pages = dict(agents=[], runs=[live], finished=[old], alerts=[], failures=[])
         for pane in (als_pane, packaged_pane):
-            seen = {}
-            for page, heading, rows in (("agents", "─ Finished · 6h ─", [live, old, failure]),
-                                        ("runs", "─ Finished ─", [live, old])):
-                for selected in (0, 1):
-                    with self.subTest(module=pane.__name__, page=page, selected=selected):
-                        screen = Mock()
-                        screen.getmaxyx.return_value = (20, 100)
-                        hits, _, _ = pane.draw(screen, rows, selected, records, "", "", {}, pages, page)
-                        frame = painted(screen, 100)
-                        old_y = next(y for y, i in hits.items() if i == 1)
-                        head_y = next(y for y, line in frame.items() if line.startswith(heading))
-                        self.assertLess(next(y for y, i in hits.items() if i == 0), head_y)
-                        self.assertLess(head_y, old_y)
-                        fields = frame[old_y].split()
-                        clock = pane.run_clock(moment)
-                        note = ["3", "of", "3", *clock.split(), "1h15m"]
-                        hint = ["↵", "cards"] if selected else []
-                        self.assertEqual(fields, [("›" if selected else "") + "2✓", "batch", "done", *note, *hint,
-                                                  "50%", "1k"])
-                        seen[page, selected] = fields
-                        if page == "agents":
-                            self.assertLess(old_y, next(y for y, line in frame.items() if "Failures" in line))
-                        else:
-                            self.assertTrue(frame[0].startswith("RUNS 1 · 1 finished"))
-                        if selected:
-                            self.assertIn("run-1 · batch", frame.values())
-                            self.assertIn("↵ cards", frame[19])
-                            self.assertNotIn("dash", frame[19])
-            self.assertEqual(seen["agents", 0], seen["runs", 0])
-            self.assertEqual(seen["agents", 1], seen["runs", 1])
+            for selected in (0, 1):
+                with self.subTest(module=pane.__name__, selected=selected):
+                    screen = Mock()
+                    screen.getmaxyx.return_value = (20, 100)
+                    hits, _, _ = pane.draw(screen, [live, old], selected, records, "", "", {}, pages, "runs")
+                    frame = painted(screen, 100)
+                    old_y = next(y for y, i in hits.items() if i == 1)
+                    head_y = next(y for y, line in frame.items() if line.startswith("─ Finished ─"))
+                    self.assertLess(next(y for y, i in hits.items() if i == 0), head_y)
+                    self.assertLess(head_y, old_y)
+                    fields = frame[old_y].split()
+                    clock = pane.run_clock(moment)
+                    note = ["3", "of", "3", *clock.split(), "1h15m"]
+                    hint = ["↵", "cards"] if selected else []
+                    self.assertEqual(fields, [("›" if selected else "") + "2✓", "batch", "done", *note, *hint,
+                                              "50%", "1k"])
+                    self.assertTrue(frame[0].startswith("RUNS 1 · 1 finished"))
+                    if selected:
+                        self.assertIn("run-1 · batch", frame.values())
+                        self.assertIn("↵ cards", frame[19])
+                        self.assertNotIn("dash", frame[19])
 
     def test_a_narrow_finished_row_drops_length_then_finish_time_then_cards_done(self):
         live = dict(key="live", name="promo-flow · 91", status="worker", section="runs")
@@ -1278,7 +1271,7 @@ class DashboardTests(unittest.TestCase):
                     self.assertFalse(any("01-a" in line for line in frames[13].values()))
                     launcher.assert_not_called()
 
-    def test_main_list_keeps_a_day_of_finished_runs_and_the_runs_page_all_of_them(self):
+    def test_finished_runs_only_appear_on_the_runs_page(self):
         for pane in (als_pane, packaged_pane):
             with self.subTest(module=pane.__name__):
                 right = pane.curses.KEY_RIGHT
@@ -1291,13 +1284,10 @@ class DashboardTests(unittest.TestCase):
                     return [line for y, line in frame.items() if y > head and (" done " in line or " halted " in line)]
 
                 self.assertTrue(any(line.startswith("─ Autometta ─") for line in main.values()))
-                self.assertTrue(any(line.startswith("─ Finished · 6h ─") for line in main.values()))
-                self.assertEqual(len(finished(main)), 1)
-                self.assertIn(" project ", finished(main)[0])
+                self.assertFalse(any(line.startswith("─ Finished") for line in main.values()))
                 self.assertTrue(runs[0].startswith("RUNS 1 · 2 finished"))
                 self.assertTrue(any(line.startswith("─ Finished ─") for line in runs.values()))
                 self.assertEqual([line.split()[1] for line in finished(runs)], ["project", "archive"])
-                self.assertEqual(finished(runs)[0].split(), finished(main)[0].split())
                 self.assertEqual(chosen(runs).split(), chosen(main).split())
                 # f is no longer a toggle, and Right and l open nothing on a run row, live or finished.
                 self.assertEqual(frames[1], main)
@@ -3135,7 +3125,7 @@ class DashboardTests(unittest.TestCase):
                 self.assertNotIn("→ l", keys)
                 for gone in ("dashboard", "Cards page", "line 2"):
                     self.assertNotIn(gone, text)
-                for kept in ("open its cards beneath it", "every finished run", "last 6 hours",
+                for kept in ("open its cards beneath it", "every finished run",
                              "nvim or vim", "fold the cards onto their run"):
                     self.assertIn(kept, text)
 

@@ -134,11 +134,10 @@ PAGE_HELP = {
             ("", "Chats with a tmux pane come first; u adds the others below them. "
                  "Each group lists working, then reply, then idle."),
             SCROLL_HELP,
-            ("", "Jump numbers continue from chats or repository headings to live and finished runs."),
+            ("", "Jump numbers continue from chats or repository headings to live runs."),
             ("", "Autometta runs and recent failures have their own sections. "
                  "Select a chat without tmux to read its last prompt and reply."),
-            ("", "Runs finished in the last 6 hours follow the live ones under Finished, newest "
-                 "first, and unfold the same way. Runs (r) lists every finished run."),
+            ("", "Press r for completed, failed or halted runs. Runs lists them newest first."),
             ("", "A run row ends with its stage's worker and verifier models. The one at work "
                  "shows in blue with the percentage of its own token estimate spent so far."),
             ("", "The fleet orchestrator heads the Autometta section, and an unfolded run shows "
@@ -164,8 +163,7 @@ PAGE_HELP = {
         ("Views", (("r", "back to Agents"), ("a", "Alerts"), ("o", "Notices"))),
         BACK_HELP,
         ("Rows", (
-            ("", "This is the main list's Autometta section with every finished run, where the main "
-                 "list keeps only the last 6 hours. Rows read and act the same on both."),
+            ("", "Live runs appear first, followed by every finished run, newest first."),
             SCROLL_HELP,
             ("", "A live run names its repo and its state: worker, verify, fix or referee while an agent "
                  "runs the stage, waiting between dispatches. It ends with its stage's worker and verifier "
@@ -1026,23 +1024,19 @@ def no_agents_hint(restorable=0):
 
 def autometta_live(pages):
     """Whether Alerts/Runs have anything to show, or were ever set up at all."""
-    if pages["runs"] or pages["alerts"] or pages["failures"]:
+    if pages["runs"] or pages.get("finished") or pages["alerts"] or pages["failures"]:
         return True
     return controller_home().exists()
 
 
 def list_sections(pages, page, rows):
-    """The list's sections in display order, each as (heading, row count).
-
-    The Runs page is the main list's two run sections on their own. Unfolded cards and
-    orchestrators count with their run, so the finished section starts at its first run.
-    """
-    main = page == "agents"
-    chats, failures = (len(pages.get("agent_rows", pages["agents"])), len(pages["failures"])) if main else (0, 0)
-    end = len(rows) - failures
-    split = next((i for i in range(chats, end) if rows[i].get("section") == "finished"), end)
-    return [(None, chats), ("Autometta" if main else None, split - chats),
-            ("Finished · 6h" if main else "Finished", end - split), ("Failures · 3d", failures)]
+    """Section heights for the rows on the current list page."""
+    if page == "agents":
+        chats = len(pages.get("agent_rows", pages["agents"]))
+        failures = len(pages["failures"])
+        return [(None, chats), ("Autometta", len(rows) - chats - failures), ("Failures · 3d", failures)]
+    split = next((i for i, row in enumerate(rows) if row.get("section") == "finished"), len(rows))
+    return [(None, 0), (None, split), ("Finished", len(rows) - split)]
 
 
 def visible_rows(groups, selected, lines):
@@ -1204,14 +1198,6 @@ def finished_details(record, limit):
     if figures:
         lines.append((figures, curses.A_DIM))
     return lines[:limit]
-
-
-def recent_finished(rows, records, everything, now=None):
-    """Finished runs within the last six hours, or all of them."""
-    if everything:
-        return list(rows)
-    cutoff = (now or datetime.now(timezone.utc)) - timedelta(hours=6)
-    return [row for row in rows if (records.get(row["key"], {}).get("finished") or cutoff) > cutoff]
 
 
 def selection_details(row, record, section, width, limit, show_name, palette, usage=Usage()):
@@ -2101,11 +2087,11 @@ def run_dashboard(screen, settings, autosave, usage=None):
         else:
             if page in LIST_PAGES:
                 main = page == "agents"
-                # The main list puts waiting runs last and keeps a day of finished ones; the
-                # Runs page lists every run, the live ones in the order they are found.
-                live = sorted(pages["runs"], key=lambda row: bool(row.get("waiting"))) if main else pages["runs"]
-                finished = recent_finished(pages.get("finished", ()), records, everything=not main)
-                tree = run_tree(live + finished, records, tree_cards, orch_rows)
+                if main:
+                    listed_runs = sorted(pages["runs"], key=lambda row: bool(row.get("waiting")))
+                else:
+                    listed_runs = pages["runs"] + pages.get("finished", [])
+                tree = run_tree(listed_runs, records, tree_cards, orch_rows)
                 pages["tree"] = [row for row in tree if row.get("section") == "cards"]
                 pages["orch"] = [row for row in tree if row.get("orch")]
                 if main:

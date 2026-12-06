@@ -114,7 +114,7 @@ The tables below list the same keys.
 | `t` | Switch Agents between the flat list and the repository tree for this dashboard session. |
 
 Jump numbers start at 1 on each page and include rows below the screen. In
-flat Agents, chats are numbered first, followed by live and finished runs.
+flat Agents, chats are numbered first, followed by live runs.
 In the repository tree, repository headings take the place of individual
 chats in that numbering. Use ↑ and ↓ to move between visible headings and chats.
 On a heading, Enter toggles it, ← collapses it, and → expands it or selects
@@ -205,14 +205,12 @@ its Help leave them out.
 - Each card shows its state with the main list's symbol and colour, and
   reads `worker · in progress` while an agent works on it. The detail pane
   below shows the selected card's objective, attempts and tokens.
-- Below the live runs, under a Finished heading, the main list keeps the runs
-  that finished in the last 6 hours, newest first. Each row gives its repo,
+- On the Runs page, finished runs follow the live runs, newest first. Each row gives its repo,
   whether it is done, failed or halted, its cards done, when it ended, how
   long it took, the percentage of its token estimate used and its total
   tokens. A narrow row drops the length, then the finish time, then the cards
   done.
-- The runs view (`r`) is that same Autometta section on a page of its own,
-  with every finished run where the main list keeps only the last 6 hours.
+- Press `r` from Agents for the full run history.
   Only run rows get jump numbers. Select a run, press Enter to open it, and
   use ↑ and ↓ to reach its cards and orchestrator. A `↓ N more` marker says
   how many rows lie below. Its Help explains each column.
