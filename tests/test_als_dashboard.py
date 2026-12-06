@@ -1064,6 +1064,26 @@ class DashboardTests(unittest.TestCase):
                         self.assertEqual(wide or by_row, by_row)
                         wide = by_row
 
+    def test_unobserved_chat_recovers_context_when_the_shared_status_column_moves(self):
+        names = ("研究-status-line-cards-cxa", "cat-orch-cl")
+        rows = [dict(key=i, name=name, status="waiting_input") for i, name in enumerate(names)]
+        stamp = (datetime.now(timezone.utc) - timedelta(minutes=3)).isoformat()
+        records = {i: dict(source="codex", last_activity=stamp, model=model)
+                   for i, model in enumerate(("GPT-6.2 Sol", ""))}
+        for pane in PANES:
+            with self.subTest(module=pane.__name__), \
+                 patch.object(packaged_pane, "session_model", side_effect=lambda record: record["model"]), \
+                 patch.object(pane, "session_usage", return_value=pane.Usage(46700000, 61)):
+                screen = Mock()
+                screen.getmaxyx.return_value = (17, 64)
+                pages = dict(agents=rows, runs=[], failures=[], alerts=[])
+                hits, _, _ = pane.draw(screen, rows, 0, records, "", "", {}, pages, "agents")
+                lines = painted(screen, 64)
+                line = next(lines[y] for y, i in hits.items() if i == 1)
+                self.assertIn("cat-orch-cl", line)
+                self.assertIn("61%", line)
+                self.assertNotIn("Sol", line)
+
     def test_run_row_compacts_both_models_before_falling_back_to_the_active_seat(self):
         run = dict(key="run", name="flow · 02", status="verifier", section="runs")
         pages = dict(agents=[], runs=[run], alerts=[], failures=[])

@@ -1909,6 +1909,11 @@ def agent_row_fields(indices, rows, records, name_start, width, marks, row_end, 
             for rank, (tag, suffix) in enumerate(pairs):
                 options.append(AgentFieldOption(rank, tag, suffix, sum(map(cell_width, tag)),
                                                last_status - len(suffix) - bool(suffix)))
+        if listening and figure and not fallback:
+            # A shared status column may move left when neighbouring rows have models.
+            options.append(AgentFieldOption(4, "", figure, 0, figure_status))
+            if context and context != figure:
+                options.append(AgentFieldOption(4, "", context, 0, last_status - len(context) - 1))
         options.append(AgentFieldOption(4, "", fallback, 0, figure_status if fallback else last_status))
         group = marked if i in marks else ordinary
         space = AgentFieldSpace(name_end, start, status, age_room, edge, options)
