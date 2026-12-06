@@ -96,7 +96,7 @@ The tables below list the same keys.
 | --- | --- |
 | `↑` `k`, `↓` `j` | Move the selection. The first `↓` on the top row opens its preview. |
 | `3j`, `3↓` | Type a count before a move to repeat it, as in vim. Works in every list, in Help and in a full card. |
-| `g`, `G` | First or last row. On Agents and Runs, `12G` selects numbered item 12. A count with lowercase `g` works too. On Alerts and Notices a count goes to that row. |
+| `g`, `G` | First or last row. `10G` or `10gg` goes to the tenth selectable row; `10j` moves down ten rows from where you started. On Agents and Runs, `10g` selects node 10. |
 | `H`, `M`, `L` | Top, middle or bottom row on screen. |
 | `Ctrl-u`, `Ctrl-d` | Half a screen up or down. |
 | `PgUp`, `PgDn` | A whole screen up or down. |
@@ -113,10 +113,13 @@ The tables below list the same keys.
 | `u` | Show or hide chats without a tmux pane. |
 | `t` | Switch Agents between the flat list and the repository tree for this dashboard session. |
 
-Jump numbers start at 1 on each page and include rows below the screen. In
-flat Agents, chats are numbered first, followed by live runs.
-In the repository tree, repository headings take the place of individual
-chats in that numbering. Use ↑ and ↓ to move between visible headings and chats.
+Shortcut labels belong to headings. On flat Agents, `[1]` on the Agents heading
+selects the first listed chat; live run headings are numbered after it. Tree
+view numbers the repo headings instead, followed by the live runs. Individual
+chats, fleet/child orchestrators and cards have no labels. On Runs the labels
+belong to run headings. Press 1–9 to select that node immediately, 0 for node
+10, or a count followed by lowercase g for any node. Enter acts on the selected
+item. Use ↑ and ↓ to move between visible headings and chats.
 On a heading, Enter toggles it, ← collapses it, and → expands it or selects
 its first chat if it is already expanded. On a chat, ← closes an open preview
 or returns to the heading. Linked worktrees share a heading with their main
@@ -211,7 +214,7 @@ its Help leave them out.
   tokens. A narrow row drops the length, then the finish time, then the cards
   done.
 - Press `r` from Agents for the full run history.
-  Only run rows get jump numbers. Select a run, press Enter to open it, and
+  Only run headings get node shortcuts. Select a run, press Enter to open it, and
   use ↑ and ↓ to reach its cards and orchestrator. A `↓ N more` marker says
   how many rows lie below. Its Help explains each column.
 

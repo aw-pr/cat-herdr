@@ -785,7 +785,7 @@ class DashboardTests(unittest.TestCase):
                     clock = pane.run_clock(moment)
                     note = ["3", "of", "3", *clock.split(), "1h15m"]
                     hint = ["↵", "cards"] if selected else []
-                    self.assertEqual(fields, [("›" if selected else "") + "2✓", "batch", "done", *note, *hint,
+                    self.assertEqual(fields, [*(["›"] if selected else []), "✓", "[2]", "batch", "done", *note, *hint,
                                               "50%", "1k"])
                     self.assertTrue(frame[0].startswith("RUNS 1 · 1 finished"))
                     if selected:
@@ -814,8 +814,8 @@ class DashboardTests(unittest.TestCase):
                     screen.getmaxyx.return_value = (20, width)
                     hits, _, _ = pane.draw(screen, [live, old], 0, records, "", "", {}, pages, page)
                     line = painted(screen, width)[next(y for y, i in hits.items() if i == 1)]
-                    self.assertTrue(line.startswith(" 2✗"), line)
-                    rest = " ".join(line.split()[2:])
+                    self.assertTrue(line.startswith("  ✗ [2] batch"), line)
+                    rest = " ".join(line.split()[3:])
                     self.assertTrue(rest.startswith("failed"), line)
                     step = (rest[len("failed"):].removesuffix(figures).strip(), rest.endswith(figures))
                     if not reached or reached[-1] != step:
@@ -1076,7 +1076,7 @@ class DashboardTests(unittest.TestCase):
             screen = Mock()
             first = None
             for width, shown in ((80, wide), (64, wide), (52, ("Astra", "Opus 40%")),
-                                 (44, ("Astra", "Opus")), (40, ("Opus 40%",)), (80, wide)):
+                                 (42, ("Astra", "Opus")), (38, ("Opus 40%",)), (80, wide)):
                 with self.subTest(module=pane, width=width):
                     screen.getmaxyx.return_value = (12, width)
                     screen.addstr.reset_mock()
@@ -1287,7 +1287,7 @@ class DashboardTests(unittest.TestCase):
                 self.assertFalse(any(line.startswith("─ Finished") for line in main.values()))
                 self.assertTrue(runs[0].startswith("RUNS 1 · 2 finished"))
                 self.assertTrue(any(line.startswith("─ Finished ─") for line in runs.values()))
-                self.assertEqual([line.split()[1] for line in finished(runs)], ["project", "archive"])
+                self.assertEqual([line.split()[2] for line in finished(runs)], ["project", "archive"])
                 self.assertEqual(chosen(runs).split(), chosen(main).split())
                 # f is no longer a toggle, and Right and l open nothing on a run row, live or finished.
                 self.assertEqual(frames[1], main)
@@ -1333,7 +1333,7 @@ class DashboardTests(unittest.TestCase):
                 frame = painted(screen, 60)
                 self.assertIn(len(rows) - 1, hits.values())
                 self.assertIn(0, hits.values())
-                self.assertTrue(chosen(frame).startswith("›13✓"))
+                self.assertTrue(chosen(frame).startswith("› ✓ [13]"))
                 self.assertTrue(any(line.endswith("more") and "↑" in line for line in frame.values()))
                 empty = Mock()
                 empty.getmaxyx.return_value = (12, 60)
@@ -3443,8 +3443,8 @@ class ListSpaceTests(unittest.TestCase):
         pages = dict(agents=rows, runs=[], alerts=[], failures=[])
         bold, dim = curses.A_BOLD, curses.A_DIM
         original = [
-            (0, 0, "AGENTS 1", bold), (0, 10, "r:runs 0", dim), (0, 20, "a:alerts", dim), (0, 30, "o:n…", dim),
-            (1, 1, "1", bold), (1, 0, "›", bold), (1, 2, "○", bold), (1, 26, "idle", 0), (1, 4, "CL", dim),
+            (0, 0, "AGENTS 1", bold), (0, 10, "[1]", bold), (0, 15, "r:runs 0", dim), (0, 25, "a:alerts", dim),
+            (1, 0, "›", bold), (1, 2, "○", bold), (1, 26, "idle", 0), (1, 4, "CL", dim),
             (1, 7, "c00", bold),
             (2, 0, "─" * 34, dim), (3, 0, "Claude", bold), (4, 0, "No recent activity", dim),
             (7, 0, "→ preview  ? Help  ↵jump n m q", dim),
