@@ -21,7 +21,7 @@ from als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pan
 from als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
                       run_figures, stage_models)
 from src.cat_herdr import saved
-from src.cat_herdr.als_pane import (CARD_STATES, RESTORE_HELP, SAVE_HELP, card_cells, card_header_text, card_layout,
+from src.cat_herdr.als_pane import (CARD_STATES, RESTORE_HELP, SAVE_HELP, SCROLL_HELP, card_cells, card_header_text, card_layout,
                                     card_row_text, card_status, card_try, last_turn, open_chat_in_tmux,
                                     paint_card_header, paint_card_row, paint_orchestrator_row, reopen_identity, restore_page,
                                     seat_states)
@@ -137,6 +137,7 @@ PAGE_HELP = {
         ("Order", (
             ("", "Chats with a tmux pane come first; u adds the others below them. "
                  "Each group lists working, then reply, then idle."),
+            SCROLL_HELP,
             ("", "Autometta runs and recent failures have their own sections. "
                  "Select a chat without tmux to read its last prompt and reply."),
             ("", "Runs finished in the last 6 hours follow the live ones under Finished, newest "
@@ -164,6 +165,7 @@ PAGE_HELP = {
         ("Rows", (
             ("", "This is the main list's Autometta section with every finished run, where the main "
                  "list keeps only the last 6 hours. Rows read and act the same on both."),
+            SCROLL_HELP,
             ("", "A live run names its repo and its state: worker, verify, fix or referee while an agent "
                  "runs the stage, waiting between dispatches. It ends with its stage's worker and verifier "
                  "models; the one at work shows in blue with the percentage of its token estimate spent."),
@@ -1088,13 +1090,13 @@ def hidden_counts(groups, layout):
 
 
 def mark_hidden_rows(marks, row_y, height, width, put):
-    """Say at a section's edge row how many rows lie past it; ↑ ↓ bring them in."""
+    """Say in plain text at a section's edge row how many rows lie past it; ↑ ↓ bring them in."""
     for i, arrows in marks.items():
         y = row_y.get(i)
         if y is None or not 0 <= y < height:
             continue
         tag = " " + " ".join(f"{arrow} {count}" for arrow, count in arrows.items()) + " more"
-        put(y, max(0, width - 1 - len(tag)), tag, curses.A_DIM)
+        put(y, max(0, width - 1 - len(tag)), tag)
 
 
 def alert_timestamp(alert):
@@ -1373,14 +1375,12 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     height, width = screen.getmaxyx()
     screen.erase()
 
-    fading = [0]
-
     def put(y, x, text, style=0, limit=None):
         available = width - x - int(y == height - 1)
         if limit is not None:
             available = min(available, limit)
         if 0 <= y < height and available > 0:
-            screen.addstr(y, x, fit(text, available), style | fading[0] if fading[0] else style)
+            screen.addstr(y, x, fit(text, available), style)
 
     ink = curses.A_BOLD
     muted = curses.A_DIM
@@ -1417,45 +1417,65 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
 
     # One column header and its dotted rule serve every unfolded run's cards.
     furniture = 2 * bool(pages.get("tree")) + sum(len(rules_after(i)) for i in range(len(rows)))
-    # Adding a clipped name to detail can change which rows fit in the list.
-    now = datetime.now(timezone.utc)
-    for show_name in (False, True):
-        content = []
-        if details and failure_scroll is not None and selected_page == "failures":
-            content = failure_content(rows[selected], width, height, detail_budget, failure_scroll)
-        elif details:
-            row = rows[selected]
-            content = selection_details(row, records.get(row["key"], {}), selected_page,
-                                        width, detail_budget - 1, show_name, palette, selected_usage)
-        detail_height = 1 + len(content) if content else 0
-        preview_space = min(height // 2, max(0, detail_budget - detail_height - 1))
-        can_preview = bool(window and window["windows"] and width > 1 and preview_space)
+    # When the live runs themselves cannot fit with them, the run detail, headers and
+    # rules give way; other sections may scroll, so moving between rows never toggles them.
+    needed = sum((group[1] if group is live_runs else 1) + bool(group[0]) for group in groups if group[1])
+    everything = sum(count + bool(label) for label, count in groups if count)
+    body = height - first - int(footer)
+    previewable = bool(window and window["windows"] and width > 1)
+
+    def list_room(cap):
+        """Lines the list takes under a cap, and whether its rules and card header give way."""
+        bare = cap - furniture < needed
+        return max(minimum, min(everything + (0 if bare else furniture), cap)), bare
+
+    preview_height = 0
+    previewing = False
+    if details:
+        # The list is sized first, from the preview setting and never from the selected row,
+        # so it keeps its height while the selection moves.
+        beside, beside_plain = list_room(body - 4 - height // 2)
+        offered = width > 1 and body - beside >= 5
+        sharing = offered and preview_open and any((row.get("preview") or {}).get("windows") for row in rows)
+        list_lines, plain = (beside, beside_plain) if sharing else list_room(body - 3)
+        can_preview = previewable and offered
+        previewing = sharing and can_preview
+        detail_limit = 3 if previewing else body - list_lines - 1
+        end = first + list_lines
+    else:
+        preview_space = min(height // 2, max(0, detail_budget - 1))
+        can_preview = previewable and bool(preview_space)
         preview_height = preview_space if can_preview and preview_open else 0
-        end = height - int(footer) - detail_height - preview_height
-        # When the live runs themselves cannot fit with them, the run detail, headers and
-        # rules give way; other sections may scroll, so moving between rows never toggles them.
-        needed = sum((group[1] if group is live_runs else 1) + bool(group[0]) for group in groups if group[1])
-        # The tmux preview comes and goes with the selection, so it does not count here.
+        end = height - int(footer) - preview_height
+        # Without a detail the preview comes and goes with the selection, so it does not count here.
         plain = end + preview_height - first - furniture < needed
-        headed = 0 if plain else furniture
-        layout = visible_rows(groups, selected, max(1, end - first - headed))
-        ages = {}
-        if width >= 48:
-            for i in layout:
-                if (isinstance(i, int) and rows[i].get("run") is None
-                        and row_page(pages, page, i, rows) == "agents"):
-                    stamp = records.get(rows[i]["key"], {}).get("last_activity")
-                    ages[i] = list_age(stamp, now)
-        age_room = 8 if any(ages.values()) else 0
-        label_x = status_column((rows[i] for i in layout if isinstance(i, int)
-                                 and rows[i].get("run") is None
-                                 and row_page(pages, page, i, rows) not in ("failures", "cards")),
-                                name_x, width, age_room)
-        name_room = width - name_x - 1 if label_x is None else label_x - name_x - 2 - age_room
-        if show_name or not details or selected_page == "failures":
-            break
-        if sum(map(cell_width, printable(rows[selected]["name"]))) <= name_room:
-            break
+    headed = 0 if plain else furniture
+    layout = visible_rows(groups, selected, max(1, end - first - headed))
+    now = datetime.now(timezone.utc)
+    ages = {}
+    if width >= 48:
+        for i in layout:
+            if (isinstance(i, int) and rows[i].get("run") is None
+                    and row_page(pages, page, i, rows) == "agents"):
+                stamp = records.get(rows[i]["key"], {}).get("last_activity")
+                ages[i] = list_age(stamp, now)
+    age_room = 8 if any(ages.values()) else 0
+    label_x = status_column((rows[i] for i in layout if isinstance(i, int)
+                             and rows[i].get("run") is None
+                             and row_page(pages, page, i, rows) not in ("failures", "cards")),
+                            name_x, width, age_room)
+    name_room = width - name_x - 1 if label_x is None else label_x - name_x - 2 - age_room
+    content = []
+    if details and failure_scroll is not None and selected_page == "failures":
+        content = failure_content(rows[selected], width, height, detail_limit + 1, failure_scroll)
+    elif details:
+        row = rows[selected]
+        # A name the list clips is given in full in the detail.
+        show_name = selected_page != "failures" and sum(map(cell_width, printable(row["name"]))) > name_room
+        content = selection_details(row, records.get(row["key"], {}), selected_page,
+                                    width, detail_limit, show_name, palette, selected_usage)
+    if previewing:
+        preview_height = body - list_lines - (1 + len(content) if content else 0)
     hits, tabs = {}, {}
     if header:
         name = "Agents" if page == "agents" else "Runs"
@@ -1490,7 +1510,6 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             y += 1
         return y
     for i in layout:
-        fading[0] = 0
         if isinstance(i, str):
             put(y, 0, f"─ {i} ".ljust(width, "─"), muted)
             y += 1
@@ -1506,8 +1525,6 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             y += 2
         hits[y] = i
         row_y[i] = y
-        # A section's edge row greys out when more of the section lies past it.
-        fading[0] = curses.A_DIM if i in marks and i != selected else 0
         if section == "failures":
             put(y, 0, "›" if i == selected else " ", ink)
             put(y, 2, alert_label(row, main_width=width - 2), palette.get(curses.COLOR_RED, 0))
@@ -1515,7 +1532,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             continue
         if in_card_table:
             put(y, 0, "›" if i == selected else " ", ink)
-            emphasis = (ink if i == selected else 0) | fading[0]
+            emphasis = ink if i == selected else 0
             if row.get("run") is not None:
                 stamp = records.get(row["key"], {}).get("last_activity")
                 style = palette.get(ORCHESTRATOR_COLOUR, curses.A_UNDERLINE)
@@ -1590,10 +1607,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         if hint and hint_x + len(hint) < right_edge - 1:
             put(y, hint_x, hint, muted)
         y = faint_rules(i, y + 1)
-    fading[0] = 0
     mark_hidden_rows(marks, row_y, height, width, put)
     if content:
-        paint_detail(put, min(end, y), width, content)
+        paint_detail(put, end, width, content)
     if footer:
         if not rows:
             keys = "m:manage r/a q"
