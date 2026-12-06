@@ -125,11 +125,29 @@ pane.
 | Key | Action |
 | --- | --- |
 | `S` | On the Agents page, save chats with a tmux pane. |
+| `R` | On the Agents page, list the saved chats and what each would do. `y` reopens them, `Esc` goes back. |
 
 Save Claude Code and Codex chats so you can reopen them after a reboot.
 A Codex chat is saved only when a status feed reports it. Press `s` in Help
 to set one up. OpenCode and Pi chats are skipped. The file is
 `saved-chats.json` in Cat Herdr's state directory.
+
+`R` lists the saved chats first and opens nothing until you press `y`. Each chat
+reopens in a tmux session of its old name and in its old folder. When a session
+of that name already exists, the chat opens in a new window of it, and nothing
+already there is typed into, restarted or closed. Window layout and splits are
+not rebuilt. The list gives each chat a state: `open` will reopen, `running` is
+already open in tmux and is left alone, `no folder` means its folder is gone, and
+`no claude` or `no codex` means that program is not on the `PATH`. When a saved
+chat can open, the main list's footer says `R:restore` with the number.
+`cat-herdr restore` does the same from the command line.
+
+Before a reboot, then after it:
+
+```sh
+cat-herdr save
+cat-herdr restore
+```
 
 ### Help, back and quit
 
@@ -194,6 +212,7 @@ its Help leave them out.
 | `cat-herdr -a` | Also list tmux sessions with no agent in them. |
 | `cat-herdr -b` | A one-line `working/total` count for a status bar. Prints nothing when no agent is running. |
 | `cat-herdr save` | Save chats from tmux and print what was saved or skipped. |
+| `cat-herdr restore` | Reopen the saved chats in tmux. `-n` lists what would open and opens nothing. Exits 1 when a chat that could open did not. |
 | `cat-herdr --session-state NAME` | The state of the named session's active pane. |
 | `cat-herdr config --check` | Validate your settings file. |
 

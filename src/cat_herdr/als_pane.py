@@ -112,8 +112,32 @@ SAVE_HELP = ("Save and restore", (
     ("S", "Save Claude Code and Codex chats with a tmux pane so you can reopen them after a reboot."),
     ("", "A Codex chat is saved only when a status feed reports it. Press s in Help to set one up."),
     ("", "OpenCode and Pi chats are skipped. The file is in Cat Herdr's state directory."),
+    ("R", "List the saved chats and what each would do. Nothing opens until you press y."),
+    ("", "Each chat reopens in a tmux session of its old name and in its old folder. When a session "
+         "of that name already exists, the chat opens in a new window of it and nothing already there "
+         "is touched. Window layout and splits are not rebuilt."),
+    ("", "running: the chat is already open, so it is left alone. no folder: its folder is gone. "
+         "no claude, no codex: that program is not on the PATH. A chat in any of those states stays closed."),
 ))
+RESTORE_HELP = (
+    ("Keys", (
+        ("y", "open the chats marked open, then return to the list"),
+        ("↑ k  ↓ j", "scroll a list longer than the screen"),
+        ("Esc  b  q", "go back without opening anything"),
+    )),
+    ("States", (
+        ("open", "will open on y, in a tmux session of its old name and in its old folder; when a "
+                 "session of that name exists it opens in a new window of it"),
+        ("running", "already open in tmux, so it is left alone"),
+        ("no folder", "the folder it ran in is gone, so it is not opened"),
+        ("no claude", "claude is not on the PATH, so it is not opened"),
+        ("no codex", "codex is not on the PATH, so it is not opened"),
+        ("", "Nothing already in tmux is typed into, restarted or closed. Window layout and splits "
+             "are not rebuilt."),
+    )),
+)
 PAGE_HELP = {
+    "restore": RESTORE_HELP,
     "agents": (
         ("Select", (
             ("↑ k  ↓ j", "move the selection; the first ↓ previews the top row"), COUNT_HELP,
@@ -743,6 +767,51 @@ def show_help(screen, page, settings=Settings(), *, autometta_available=False):
             offset = page_offset(key, offset, max(1, capacity), last)
 
 
+def restore_page(screen, plan_now, settings=Settings(), *, autometta_available=False):
+    """The Restore saved chats page. Returns the message for the main list once the page closes."""
+    plan = plan_now()
+    offset = 0
+    screen.clearok(True)
+    while True:
+        height, width = screen.getmaxyx()
+        room = max(1, width - 1)
+        entries = plan["entries"]
+        count = len(saved.openable(plan))
+        capacity = max(1, height - 4)
+        last = max(0, len(entries) - capacity)
+        offset = max(0, min(offset, last))
+        screen.erase()
+        if width > 1 and height > 1:
+            screen.addstr(0, 0, fit("Restore saved chats", room), curses.A_BOLD)
+            ago = saved.saved_ago(plan["saved_at"])
+            if ago and height > 3:
+                screen.addstr(1, 0, fit(ago, room), curses.A_DIM)
+            for y, (chat, state) in enumerate(entries[offset:offset + capacity], 3):
+                if y < height - 1:
+                    line = printable(saved.entry_line(chat, state))
+                    screen.addstr(y, 0, fit(line, room), 0 if state == "open" else curses.A_DIM)
+            footer = f"y restore {count} · Esc back" if count else "Esc back"
+            if last:
+                footer += " · ↑↓ scroll" if room >= 40 else " · ↑↓"
+            screen.addstr(height - 1, 0, fit(footer, room), curses.A_DIM)
+        screen.refresh()
+        screen.timeout(-1)
+        key = screen.getch()
+        if key in (*BACK_KEYS, ord("q"), 3):
+            return ""
+        if key == ord("y") and count:
+            return saved.restore_message(saved.restore_chats(plan_now()))
+        if key == ord("?"):
+            show_help(screen, "restore", settings, autometta_available=autometta_available)
+            screen.clearok(True)
+        elif key in (curses.KEY_UP, ord("k")):
+            offset -= 1
+        elif key in (curses.KEY_DOWN, ord("j")):
+            offset += 1
+        elif key in PAGE_KEYS:
+            offset = page_offset(key, offset, max(1, capacity), last)
+
+
 def manage_sessions(screen, palette, cctop=True, preselect=None):
     caller = os.environ.get("TMUX_PANE")
     previous = {}
@@ -1112,10 +1181,12 @@ def orchestrator_row(scope, owner, chat, records):
     return row
 
 
-def no_agents_hint():
+def no_agents_hint(restorable=0):
     """What an empty Agents list says when no status feed has a message of its own."""
     if not shutil.which("tmux"):
         return "tmux not found on PATH · install tmux, then run an agent in it"
+    if restorable:
+        return f"No agents in tmux · R restores {restorable} saved chat" + ("" if restorable == 1 else "s")
     return "No agents in tmux · start claude or codex in a tmux pane"
 
 
@@ -1470,7 +1541,7 @@ def paint_detail(put, divider, width, content):
 
 
 def draw(screen, rows, selected, records, message, empty, palette, pages, page, preview=None, *,
-         preview_open=False, autometta_available=True, failure_scroll=None, no_tmux_hint=""):
+         preview_open=False, autometta_available=True, failure_scroll=None, no_tmux_hint="", restore_hint=""):
     height, width = screen.getmaxyx()
     screen.erase()
 
@@ -1723,6 +1794,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             # Narrow footers keep u, which the arrows' obvious hint makes room for.
             compact = "u:hide" if "hide" in no_tmux_hint else "u:+" + no_tmux_hint.split()[-1]
             keys = keys.replace("↑↓ ", "").replace("? Help  ", f"? Help  {compact}  ", 1)
+        if page == "agents" and restore_hint and width >= 64:
+            keys = f"{restore_hint}  {keys}"
         put(height - 1, 0, keys, ink if message else muted)
     if preview is not None:
         top = height - int(footer) - preview_height
@@ -2215,9 +2288,12 @@ def run(screen, settings=Settings()):
     expanded = set()
     tree_cards = {}
     orch_rows = {}
+    restorable = 0
+    restore_plan_now = lambda: saved.restore_plan(pages.get("all_agents", pages["agents"]), records)
     while True:
         if time.monotonic() >= refresh_at:
             pages, records, empty = dashboard_snapshot(known_managed, settings)
+            restorable = len(saved.openable(restore_plan_now()))
             pages = pages.copy()
             autometta_available = settings.autometta and autometta_live(pages)
             sessions, _ = tmux_sessions()
@@ -2289,12 +2365,13 @@ def run(screen, settings=Settings()):
             if page == "agents" and not rows and other_chats:
                 empty_text = "No tmux chats · u shows others"
             elif page == "agents" and not rows and not empty_text:
-                empty_text = no_agents_hint()
+                empty_text = no_agents_hint(restorable)
             hint = "u:hide no tmux" if show_without_tmux else f"u:no tmux {len(other_chats)}"
             hits, tabs, can_preview = draw(screen, rows, selected, records, status, empty_text,
                                            palette, pages, page, preview, preview_open=preview_mode == "open",
                                            autometta_available=autometta_available, failure_scroll=failure_scroll,
-                                           no_tmux_hint=hint if other_chats or show_without_tmux else "")
+                                           no_tmux_hint=hint if other_chats or show_without_tmux else "",
+                                           restore_hint=f"R:restore {restorable}" if restorable else "")
         screen.timeout(max(1, int((refresh_at - time.monotonic()) * 1000)))
         key = screen.getch()
         if pending_chat:
@@ -2399,6 +2476,13 @@ def run(screen, settings=Settings()):
             message = ""
         elif page == "agents" and key == ord("S"):
             message = saved.dashboard_message(pages["all_agents"], records)
+        elif page == "agents" and key == ord("R"):
+            message = saved.restore_notice(restore_plan_now())
+            if not message:
+                message = restore_page(screen, restore_plan_now, settings, autometta_available=autometta_available)
+                preview.clear()
+                screen.clearok(True)
+                refresh_at = 0
         elif page in LIST_PAGES and key in (curses.KEY_LEFT, ord("h")):
             ident = row_run(records, rows[selected], section) if rows else None
             if ident in expanded:

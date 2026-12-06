@@ -11,6 +11,9 @@ cat-herdr \- list running agent sessions and what each one is doing
 .br
 .B cat-herdr save
 .br
+.B cat-herdr restore
+.RB [ \-n ]
+.br
 .B cat-herdr \-\-version
 .br
 .B cat-herdr install-shortcut
@@ -49,7 +52,9 @@ Use Up/Down or k/j to select, Enter or a click to focus a live tmux
 pane, n to open the selected session in a new tmux split, and q to quit.
 Press
 .B S
-on the Agents page to save chats with a tmux pane.
+on the Agents page to save chats with a tmux pane and
+.B R
+to reopen them.
 Press
 .B ?
 to open the dashboard's own help overlay for the current page, and
@@ -189,6 +194,13 @@ Print the installed version.
 .B cat-herdr save
 Save chats from tmux and print what was saved or skipped.
 .TP
+.BR "cat-herdr restore" " [" \-n ]
+Reopen the saved chats in tmux and print what opened. With
+.B \-n
+(or
+.BR \-\-dry\-run )
+print what would open and open nothing. Exits 1 when a chat that could open did not.
+.TP
 .BR \-h ", " \-\-help
 Print the built-in help, which carries the same common commands as this page.
 .SH STATE
@@ -202,6 +214,35 @@ status feed reports it. Press
 in Help to set one up. OpenCode and Pi chats are skipped. The file is
 .I saved-chats.json
 in Cat Herdr's state directory.
+.PP
+Press
+.B R
+on the Agents page to list the saved chats and what each would do. Nothing
+opens until you press
+.BR y .
+Each chat reopens in a tmux session of its old name and in its old folder.
+When a session of that name already exists, the chat opens in a new window
+of it, and nothing already there is typed into, restarted or closed. Window
+layout and splits are not rebuilt.
+.B cat-herdr restore
+does the same from the command line, and
+.B cat-herdr restore \-n
+lists what would open without opening anything. A chat is
+.I running
+when it is already open in tmux, so it is left alone.
+.I no folder
+means the folder it ran in is gone, and
+.I no claude
+or
+.I no codex
+means that program is not on the PATH. Those chats stay closed.
+.PP
+After a reboot, run
+.B cat-herdr restore
+in a terminal; before it, run
+.B cat-herdr save
+or press
+.BR S .
 .SS Chat usage
 The selected Claude or Codex chat shows total tokens and any recorded
 percentage of context left. At 64 columns or wider the Agents list also

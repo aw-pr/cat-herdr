@@ -5,6 +5,7 @@ USAGE
   cat-herdr [-w] [-a] [-b]
   cat-herdr -d | --dash | --pane
   cat-herdr save
+  cat-herdr restore [-n]
   cat-herdr --session-state <name> [claude|codex]
   cat-herdr hook-event PROVIDER
   cat-herdr hook-adapter PROVIDER
@@ -20,6 +21,7 @@ OPTIONS
   -b, --brief   print working/total for a status bar, or nothing if empty
   -d, --dash    open the interactive dashboard (also --pane)
   save          save chats from tmux so you can reopen them after a reboot
+  restore [-n]  reopen the saved chats in tmux; -n lists what would open and opens nothing
   --session-state <name> [claude|codex]
                 print the state of the named session's active pane
   config --check
@@ -165,6 +167,10 @@ def main():
         import als_pane
         from src.cat_herdr import saved
         return saved.command(args[1:], als_pane)
+    if args[:1] == ["restore"]:
+        import als_pane
+        from src.cat_herdr import saved
+        return saved.restore_command(args[1:], als_pane)
     if args[:1] == ["statusline"]:
         if args != ["statusline", "claude"]:
             sys.exit("usage: cat-herdr statusline claude")

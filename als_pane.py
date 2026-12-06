@@ -21,9 +21,10 @@ from als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pan
 from als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
                       run_figures, stage_models)
 from src.cat_herdr import saved
-from src.cat_herdr.als_pane import (CARD_STATES, SAVE_HELP, card_cells, card_header_text, card_layout,
+from src.cat_herdr.als_pane import (CARD_STATES, RESTORE_HELP, SAVE_HELP, card_cells, card_header_text, card_layout,
                                     card_row_text, card_status, card_try, last_turn, open_chat_in_tmux,
-                                    paint_card_header, paint_card_row, paint_orchestrator_row, reopen_identity, seat_states)
+                                    paint_card_header, paint_card_row, paint_orchestrator_row, reopen_identity, restore_page,
+                                    seat_states)
 from src.cat_herdr.native import merge_rows, pane_hints, published_identity, snapshots
 from src.cat_herdr.usage import Usage, session_usage
 from src.cat_herdr.config import Settings, dashboard_settings
@@ -109,6 +110,7 @@ CARD_COLUMNS_HELP = ("Card columns", (
          "selected card's id, state, objective, attempts, tokens and percentage of estimate."),
 ))
 PAGE_HELP = {
+    "restore": RESTORE_HELP,
     "agents": (
         ("Select", (
             ("↑ k  ↓ j", "move the selection; the first ↓ previews the top row"), COUNT_HELP,
@@ -1007,10 +1009,12 @@ def orchestrator_row(scope, owner, chat, records):
     return row
 
 
-def no_agents_hint():
+def no_agents_hint(restorable=0):
     """What an empty Agents list says when no status feed has a message of its own."""
     if not shutil.which("tmux"):
         return "tmux not found on PATH · install tmux, then run an agent in it"
+    if restorable:
+        return f"No agents in tmux · R restores {restorable} saved chat" + ("" if restorable == 1 else "s")
     return "No agents in tmux · start claude or codex in a tmux pane"
 
 
@@ -1365,7 +1369,7 @@ def paint_detail(put, divider, width, content):
 
 
 def draw(screen, rows, selected, records, message, empty, palette, pages, page, preview=None, *,
-         preview_open=False, autometta_available=True, failure_scroll=None, no_tmux_hint=""):
+         preview_open=False, autometta_available=True, failure_scroll=None, no_tmux_hint="", restore_hint=""):
     height, width = screen.getmaxyx()
     screen.erase()
 
@@ -1618,6 +1622,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             # Narrow footers keep u, which the arrows' obvious hint makes room for.
             compact = "u:hide" if "hide" in no_tmux_hint else "u:+" + no_tmux_hint.split()[-1]
             keys = keys.replace("↑↓ ", "").replace("? Help  ", f"? Help  {compact}  ", 1)
+        if page == "agents" and restore_hint and width >= 64:
+            keys = f"{restore_hint}  {keys}"
         put(height - 1, 0, keys, ink if message else muted)
     if preview is not None:
         top = height - int(footer) - preview_height
@@ -1952,9 +1958,12 @@ def run(screen, settings=Settings()):
     expanded = set()
     tree_cards = {}
     orch_rows = {}
+    restorable = 0
+    restore_plan_now = lambda: saved.restore_plan(pages.get("all_agents", pages["agents"]), records)
     while True:
         if time.monotonic() >= refresh_at:
             pages, records, empty = dashboard_snapshot(known_managed, settings)
+            restorable = len(saved.openable(restore_plan_now()))
             pages = pages.copy()
             autometta_available = settings.autometta and autometta_live(pages)
             sessions, _ = tmux_sessions()
@@ -2026,12 +2035,13 @@ def run(screen, settings=Settings()):
             if page == "agents" and not rows and other_chats:
                 empty_text = "No tmux chats · u shows others"
             elif page == "agents" and not rows and not empty_text:
-                empty_text = no_agents_hint()
+                empty_text = no_agents_hint(restorable)
             hint = "u:hide no tmux" if show_without_tmux else f"u:no tmux {len(other_chats)}"
             hits, tabs, can_preview = draw(screen, rows, selected, records, status, empty_text,
                                            palette, pages, page, preview, preview_open=preview_mode == "open",
                                            autometta_available=autometta_available, failure_scroll=failure_scroll,
-                                           no_tmux_hint=hint if other_chats or show_without_tmux else "")
+                                           no_tmux_hint=hint if other_chats or show_without_tmux else "",
+                                           restore_hint=f"R:restore {restorable}" if restorable else "")
         screen.timeout(max(1, int((refresh_at - time.monotonic()) * 1000)))
         key = screen.getch()
         if pending_chat:
@@ -2136,6 +2146,13 @@ def run(screen, settings=Settings()):
             message = ""
         elif page == "agents" and key == ord("S"):
             message = saved.dashboard_message(pages["all_agents"], records)
+        elif page == "agents" and key == ord("R"):
+            message = saved.restore_notice(restore_plan_now())
+            if not message:
+                message = restore_page(screen, restore_plan_now, settings, autometta_available=autometta_available)
+                preview.clear()
+                screen.clearok(True)
+                refresh_at = 0
         elif page in LIST_PAGES and key in (curses.KEY_LEFT, ord("h")):
             ident = row_run(records, rows[selected], section) if rows else None
             if ident in expanded:
