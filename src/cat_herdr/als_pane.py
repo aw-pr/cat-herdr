@@ -24,7 +24,7 @@ from .als_runs import (active_runs, card_progress, failure_card, finished_runs, 
                        run_figures, stage_models)
 from .native import merge_rows, pane_hints, published_identity, snapshots
 from .usage import Usage, log_path, records as transcript_records, session_usage
-from .config import Settings, dashboard_settings
+from .config import ConfigError, Settings, config_path, dashboard_settings, load_settings, toggle_integration
 from .subscription_usage import SubscriptionUsage
 
 
@@ -722,10 +722,57 @@ def help_rows(sections, room, autometta_available):
     return rows
 
 
+def show_settings(screen, running_settings):
+    options = (("subscription_usage", "Subscription usage"), ("cctop", "cctop"), ("autometta", "Autometta"))
+    notice = ""
+    try:
+        saved_settings = load_settings(config_path()) or Settings()
+    except ConfigError:
+        saved_settings = running_settings
+        notice = "Cannot load saved settings. Showing active settings."
+    selected = 0
+    screen.clearok(True)
+    screen.timeout(-1)
+    while True:
+        height, width = screen.getmaxyx()
+        room = max(1, width - 1)
+        status = textwrap.wrap(notice, room)[:max(0, height - 3)]
+        capacity = max(0, min(len(options), height - 2 - len(status)))
+        first = max(0, selected - capacity + 1)
+        screen.erase()
+        if width > 1:
+            screen.addstr(0, 0, fit("Settings", room), curses.A_BOLD)
+            for i, (key, label) in enumerate(options[first:first + capacity], first):
+                marker = "›" if i == selected else " "
+                state = "on" if getattr(saved_settings, key) else "off"
+                screen.addstr(i - first + 1, 0, fit(f"{marker} {label:<18}  {state}", room),
+                              curses.A_BOLD if i == selected else 0)
+            for y, line in enumerate(status, height - 1 - len(status)):
+                screen.addstr(y, 0, fit(line, room), curses.A_BOLD)
+            if height >= 2:
+                screen.addstr(height - 1, 0, fit("Esc back · ↑↓ select · Space toggle", room), curses.A_DIM)
+        screen.refresh()
+        pressed = screen.getch()
+        if pressed in (*BACK_KEYS, ord("q")):
+            return
+        if pressed in (curses.KEY_UP, ord("k")):
+            selected = max(0, selected - 1)
+        elif pressed in (curses.KEY_DOWN, ord("j")):
+            selected = min(len(options) - 1, selected + 1)
+        elif pressed == ord(" "):
+            try:
+                saved_settings = toggle_integration(options[selected][0])
+            except ConfigError as error:
+                notice = str(error)
+            else:
+                notice = "Restart Cat Herdr to apply"
+
+
 def show_help(screen, page, settings=Settings(), *, autometta_available=False):
     heading = "Manage Sessions" if page == "sessions" else page.title()
     sections = (*PAGE_HELP[page],
-                ("See also", (("s", "Hook setup for agent status feeds"), ("", "Guide: " + HOOK_GUIDE))))
+                ("See also", (("s", "Hook setup for agent status feeds"), (",", "Settings"),
+                              ("", "Guide: " + HOOK_GUIDE))))
     offset = help_offset = count = 0
     setup = None
     screen.clearok(True)
@@ -746,7 +793,7 @@ def show_help(screen, page, settings=Settings(), *, autometta_available=False):
             if room >= len(title) + 12:
                 screen.addstr(0, room - 9, "cat-herdr", curses.A_DIM)
             if height >= 2:
-                hint = "Esc back · s Hook setup" if setup is None else "Esc back"
+                hint = "Esc back · s Hook setup · , Settings" if setup is None else "Esc back"
                 if last:
                     hint += " · ↑↓ scroll" if room >= 40 else " · ↑↓"
                 screen.addstr(height - 1, 0, fit(hint, room), curses.A_DIM)
@@ -767,6 +814,8 @@ def show_help(screen, page, settings=Settings(), *, autometta_available=False):
             setup, offset = None, help_offset
         elif key == ord("s") and setup is None:
             setup, help_offset, offset = hook_setup_lines(settings.cctop), offset, 0
+        elif key == ord(",") and setup is None:
+            show_settings(screen, settings)
         elif key in (curses.KEY_UP, ord("k")):
             offset -= repeat
         elif key in (curses.KEY_DOWN, ord("j")):

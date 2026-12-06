@@ -1,5 +1,12 @@
 # Configure an installed Cat Herdr
 
+From Agents, press `?` for Help, then `,` for Settings. Use the arrow keys to
+select subscription usage, cctop or Autometta. Space toggles the selected
+setting and saves it immediately. Press Esc twice to return to Agents.
+Restart Cat Herdr to apply the changes.
+
+## Edit the settings file
+
 Edit `$XDG_CONFIG_HOME/cat-herdr/config.toml` when `XDG_CONFIG_HOME` is an
 absolute path. If the variable is unset, empty or relative, use
 `~/.config/cat-herdr/config.toml`. The dashboard reads the file at startup.

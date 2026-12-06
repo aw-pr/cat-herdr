@@ -1,9 +1,18 @@
-"""Load and validate Cat Herdr's user settings without writing files."""
+"""Read Cat Herdr's settings and save optional integration toggles."""
 
 import argparse
+import fcntl
 import os
-from dataclasses import dataclass
+import re
+import stat
+import tempfile
+from dataclasses import dataclass, replace
 from pathlib import Path
+
+
+INTEGRATION_KEYS = {"cctop", "autometta", "subscription_usage"}
+INTEGRATIONS_HEADER = re.compile(r"[ \t]*\[[ \t]*integrations[ \t]*\][ \t]*(?:#[^\r]*)?\r?")
+BOOLEAN_LINE = re.compile(r"[ \t]*([a-z_]+)[ \t]*=[ \t]*(true|false)[ \t]*(?:#[^\r]*)?\r?")
 
 
 @dataclass(frozen=True)
@@ -26,7 +35,7 @@ def config_path():
 
 
 def parse_settings(data):
-    sections = {"display": {"preview"}, "integrations": {"cctop", "autometta", "subscription_usage"}}
+    sections = {"display": {"preview"}, "integrations": INTEGRATION_KEYS}
     for section, values in data.items():
         if section not in sections:
             raise ConfigError(f"unknown section or key {section!r}")
@@ -47,6 +56,18 @@ def parse_settings(data):
     return Settings(preview=preview, **integrations)
 
 
+def _parse_toml(source):
+    try:
+        import tomllib
+    except ImportError:
+        try:
+            import tomli as tomllib
+        except ImportError as error:
+            raise ConfigError("reading TOML requires Python 3.11+ or tomli") from error
+
+    return tomllib.loads(source)
+
+
 def load_settings(path):
     try:
         source = path.read_bytes()
@@ -56,17 +77,112 @@ def load_settings(path):
         raise ConfigError(f"{path}: {error.strerror}") from error
 
     try:
-        import tomllib
-    except ImportError:
-        try:
-            import tomli as tomllib
-        except ImportError as error:
-            raise ConfigError(f"{path}: reading TOML requires Python 3.11+ or tomli") from error
-
-    try:
-        return parse_settings(tomllib.loads(source.decode("utf-8")))
+        return parse_settings(_parse_toml(source.decode("utf-8")))
     except ValueError as error:
         raise ConfigError(f"{path}: {error}") from error
+
+
+def _edit_integration(source, data, key, enabled):
+    """Change a bare boolean in a simple table while preserving the source text."""
+    unsupported = "Unsupported integrations syntax. Edit the configuration file manually."
+    literal = "true" if enabled else "false"
+    assignment = f"{key} = {literal}"
+    first_break = source.find("\n")
+    newline = "\r\n" if first_break > 0 and source[first_break - 1] == "\r" else "\n"
+    if "integrations" not in data:
+        separator = newline if source and not source.endswith("\n") else ""
+        return f"{source}{separator}[integrations]{newline}{assignment}{newline}"
+
+    lines = source.split("\n")
+    headers = [i for i, line in enumerate(lines) if INTEGRATIONS_HEADER.fullmatch(line)]
+    if len(headers) != 1:
+        raise ConfigError(unsupported)
+    header = headers[0]
+    entries = {}
+    for i in range(header + 1, len(lines)):
+        line = lines[i].lstrip(" \t")
+        if line.startswith("["):
+            break
+        if not line.strip() or line.startswith("#"):
+            continue
+        match = BOOLEAN_LINE.fullmatch(lines[i])
+        if match is None:
+            raise ConfigError(unsupported)
+        entries[match[1]] = (i, match.span(2))
+    if entries.keys() != data["integrations"].keys():
+        raise ConfigError(unsupported)
+
+    if key in entries:
+        i, (start, end) = entries[key]
+        lines[i] = lines[i][:start] + literal + lines[i][end:]
+    else:
+        i = max((i for i, _ in entries.values()), default=header)
+        if i == len(lines) - 1:
+            return source + newline + assignment
+        suffix = "\r" if lines[i].endswith("\r") else ""
+        lines.insert(i + 1, assignment + suffix)
+    return "\n".join(lines)
+
+
+def _atomic_config_write(path, source, mode):
+    pending = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".config-", delete=False) as file:
+            pending = Path(file.name)
+            file.write(source.encode("utf-8"))
+            file.flush()
+            os.fchmod(file.fileno(), mode)
+            os.fsync(file.fileno())
+        os.replace(pending, path)
+        pending = None
+    finally:
+        if pending is not None:
+            pending.unlink(missing_ok=True)
+
+
+def toggle_integration(key):
+    if key not in INTEGRATION_KEYS:
+        raise ConfigError("Unknown integration setting.")
+    path = config_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            # The directory lock survives config.toml being created or replaced.
+            fcntl.flock(directory, fcntl.LOCK_EX)
+            try:
+                with path.open("rb") as file:
+                    raw = file.read()
+                    mode = stat.S_IMODE(os.fstat(file.fileno()).st_mode)
+            except FileNotFoundError:
+                raw, mode = b"", 0o600
+            try:
+                source = raw.decode("utf-8")
+                data = _parse_toml(source)
+            except ValueError as error:
+                raise ConfigError("Invalid TOML in the configuration file.") from error
+            try:
+                current = parse_settings(data)
+            except ConfigError as error:
+                raise ConfigError("Invalid settings. Run cat-herdr config --check for details.") from error
+
+            enabled = not getattr(current, key)
+            updated = _edit_integration(source, data, key, enabled)
+            expected = replace(current, **{key: enabled})
+            try:
+                result = parse_settings(_parse_toml(updated))
+            except ValueError as error:
+                raise ConfigError("The settings edit did not produce valid TOML.") from error
+            if result != expected:
+                raise ConfigError("The settings edit would change other values.")
+            _atomic_config_write(path, updated, mode)
+            return result
+        finally:
+            os.close(directory)
+    except PermissionError as error:
+        raise ConfigError("Permission denied while saving settings.") from error
+    except OSError as error:
+        raise ConfigError("Could not read or write the configuration file.") from error
 
 
 def dashboard_settings():

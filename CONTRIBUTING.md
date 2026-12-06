@@ -27,6 +27,14 @@ The unit tests run with `XDG_STATE_HOME` set to an empty directory so they never
 Test interactive changes by opening the dashboard in a terminal with an agent
 running in tmux. Read `AGENTS.md` for the source entry points.
 
+To install from the checkout's committed `main`, replace `<checkout>` with
+the absolute checkout path. Quote the `git+file://` URL if the path contains
+spaces.
+
+```sh
+uv tool install git+file://<checkout>@main && cat-herdr install-shortcut
+```
+
 ## Keep a fork or submit a change
 
 You can keep your changes in your clone or fork for your own use. Forking is
