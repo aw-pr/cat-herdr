@@ -758,7 +758,7 @@ def show_settings(screen, running_settings):
             for y, line in enumerate(status, height - 1 - len(status)):
                 screen.addstr(y, 0, fit(line, room), curses.A_BOLD)
             if height >= 2:
-                screen.addstr(height - 1, 0, fit("Esc back · ↑↓ select · Space toggle", room), curses.A_DIM)
+                screen.addstr(height - 1, 0, fit("Esc back · ↑↓ select · Space or Return toggle", room), curses.A_DIM)
         screen.refresh()
         pressed = screen.getch()
         if pressed in (*BACK_KEYS, ord("q")):
@@ -767,7 +767,7 @@ def show_settings(screen, running_settings):
             selected = max(0, selected - 1)
         elif pressed in (curses.KEY_DOWN, ord("j")):
             selected = min(len(options) - 1, selected + 1)
-        elif pressed == ord(" "):
+        elif pressed in (ord(" "), curses.KEY_ENTER, 10, 13):
             try:
                 saved_settings = toggle_integration(options[selected][0])
             except ConfigError as error:

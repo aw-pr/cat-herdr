@@ -185,6 +185,16 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(any("Could not read or write" in line for line in shown))
         self.assertFalse(any("private failure detail" in line or "Restart" in line for line in shown))
 
+    def test_return_toggles_the_selected_integration_like_space(self):
+        screen = Mock()
+        screen.getmaxyx.return_value = (24, 80)
+        screen.getch.side_effect = [10, curses.KEY_DOWN, curses.KEY_ENTER, curses.KEY_DOWN, 13, 27]
+        als_pane.show_settings(screen, config.Settings())
+        self.assertEqual(config.load_settings(self.path),
+                         config.Settings(subscription_usage=True, cctop=False, autometta=False))
+        shown = [call.args[2] for call in screen.addstr.call_args_list]
+        self.assertTrue(any("Space or Return toggle" in line for line in shown))
+
     def test_dashboard_applies_saved_integrations_only_on_restart(self):
         pages = dict(agents=[], all_agents=[], runs=[], finished=[], alerts=[], failures=[])
         self.enterContext(patch.object(curses, "curs_set"))
