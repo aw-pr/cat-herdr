@@ -96,7 +96,7 @@ The tables below list the same keys.
 | --- | --- |
 | `↑` `k`, `↓` `j` | Move the selection. The first `↓` on the top row opens its preview. |
 | `3j`, `3↓` | Type a count before a move to repeat it, as in vim. Works in every list, in Help and in a full card. |
-| `g`, `G` | First or last row. `5G` goes to row five. |
+| `g`, `G` | First or last row. On Agents and Runs, `12G` selects numbered item 12. A count with lowercase `g` works too. On Alerts and Notices a count goes to that row. |
 | `H`, `M`, `L` | Top, middle or bottom row on screen. |
 | `Ctrl-u`, `Ctrl-d` | Half a screen up or down. |
 | `PgUp`, `PgDn` | A whole screen up or down. |
@@ -113,7 +113,10 @@ The tables below list the same keys.
 | `u` | Show or hide chats without a tmux pane. |
 | `t` | Switch Agents between the flat list and the repository tree for this dashboard session. |
 
-In the repository tree, ↑ and ↓ move between visible headings and chats.
+Jump numbers start at 1 on each page and include rows below the screen. In
+flat Agents, chats are numbered first, followed by live and finished runs.
+In the repository tree, repository headings take the place of individual
+chats in that numbering. Use ↑ and ↓ to move between visible headings and chats.
 On a heading, Enter toggles it, ← collapses it, and → expands it or selects
 its first chat if it is already expanded. On a chat, ← closes an open preview
 or returns to the heading. Linked worktrees share a heading with their main
@@ -210,9 +213,9 @@ its Help leave them out.
   done.
 - The runs view (`r`) is that same Autometta section on a page of its own,
   with every finished run where the main list keeps only the last 6 hours.
-  Its rows read and act exactly as they do on the main list, and it scrolls:
-  a `↓ N more` marker says how many rows lie below. Its Help explains each
-  column.
+  Only run rows get jump numbers. Select a run, press Enter to open it, and
+  use ↑ and ↓ to reach its cards and orchestrator. A `↓ N more` marker says
+  how many rows lie below. Its Help explains each column.
 
 ### Command line
 
