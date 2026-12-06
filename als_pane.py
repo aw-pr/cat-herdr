@@ -1692,7 +1692,9 @@ def card_tree(pages, records, run_row):
 def run_tree(runs, records, tree_cards, orch_rows):
     """The run sections' rows: the fleet orchestrator, then each run in the order given, an
     unfolded one followed by its repo's orchestrator and its cards."""
-    tree = [orch_rows["fleet"]] if "fleet" in orch_rows else []
+    fleet = orch_rows.get("fleet")
+    # A closed or expired fleet registration with no chat is a leftover, and reads as a stuck run.
+    tree = [fleet] if fleet and (fleet["listening"] or fleet.get("chat")) else []
     for run_row in runs:
         tree.append(run_row)
         ident = run_ident(records, run_row)

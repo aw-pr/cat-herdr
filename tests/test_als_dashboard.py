@@ -2328,6 +2328,17 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(pane.registered_chat("s-new", [renamed, working], named), "titled")
                 self.assertIsNone(pane.registered_chat("gone", agents, records))
 
+    def test_a_lapsed_fleet_orchestrator_without_a_chat_is_not_listed(self):
+        chat = dict(key="pane", name="orch-cxa", status="idle", section="agents", tmux={"session": "orch-cxa"})
+        for pane in (als_pane, packaged_pane):
+            for listening, has_chat, shown in ((False, False, False), (True, False, True),
+                                               (False, True, True), (True, True, True)):
+                with self.subTest(pane=pane.__name__, listening=listening, has_chat=has_chat):
+                    owner = dict(family="codex", session="01a24aa4-0000", listening=listening)
+                    row = pane.orchestrator_row("fleet", owner, chat if has_chat else None, {})
+                    tree = pane.run_tree([], {}, {}, {"fleet": row})
+                    self.assertEqual(tree, [row] if shown else [])
+
     def test_orchestrators_sit_in_the_autometta_section_and_enter_jumps_to_their_chat(self):
         chat = dict(key="pane", name="orch-cxa", status="idle", section="agents",
                     tmux={"session": "orch-cxa"})
