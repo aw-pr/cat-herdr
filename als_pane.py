@@ -124,7 +124,7 @@ PAGE_HELP = {
                  "a fork while it runs, a resume once it has exited."),
             ("", "The selected row says what Enter does there: ↵ jump, ↵ tmux, ↵ cards, ↵ fold or ↵ open."),
             ("", "On a run, Enter opens its cards beneath it; Enter again or ← h folds them away. On a card, "
-                 "Enter opens it and v opens it in nvim or vim. On a failure, Enter or → shows "
+                 "Enter opens it and v opens it in nvim or vim. On a halt, Enter or → shows "
                  "the detail and PgUp PgDn scroll it."),
             ("n", "split the chat into a pane beside this one"),
             ("m", "Manage tmux sessions, starting on the chat's session"),
@@ -135,8 +135,9 @@ PAGE_HELP = {
                  "Each group lists working, then reply, then idle."),
             SCROLL_HELP,
             ("", "Flat view numbers the Agents heading and live runs. Tree view numbers repo headings and live runs."),
-            ("", "Autometta runs and recent failures have their own sections. "
-                 "Select a chat without tmux to read its last prompt and reply."),
+            ("", "Failures on Agents lists repo-wide halts from the past 3 days. "
+                 "Find a failed card in its run's cards on Agents or Runs (r), or in Alerts (a)."),
+            ("", "Select a chat without tmux to read its last prompt and reply."),
             ("", "Press r for completed, failed or halted runs. Runs lists them newest first."),
             ("", "A run row ends with its stage's worker and verifier models. The one at work "
                  "shows in blue with the percentage of its own token estimate spent so far."),
@@ -1105,7 +1106,7 @@ def alert_timestamp(alert):
 def recent_failures(alerts, now):
     cutoff = now - timedelta(days=3)
     return [alert for alert in alerts
-            if (alert["kind"] in FAILURE_KINDS or (alert["kind"] == "halted" and not alert.get("stage")))
+            if alert["kind"] == "halted" and not alert.get("stage")
             and (stamp := alert_timestamp(alert)) is not None and cutoff <= stamp <= now]
 
 

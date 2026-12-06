@@ -1767,24 +1767,48 @@ class DashboardTests(unittest.TestCase):
         now = datetime(2026, 10, 27, 12, tzinfo=timezone.utc)
         cutoff = now - timedelta(hours=72)
         at_cutoff = cutoff.astimezone(timezone(timedelta(hours=1))).isoformat()
-        cases = [
-            ("verifier_failed", at_cutoff), ("failed", now.isoformat()),
-            ("failed", (cutoff - timedelta(microseconds=1)).isoformat()),
-            ("failed", (now + timedelta(seconds=1)).isoformat()),
-            ("failed", "unknown"), ("failed", "2026-10-27T11:00:00"),
-            ("halted", now.isoformat()), ("stalled", now.isoformat()), ("operator_input", now.isoformat()),
+        alerts = [
+            dict(kind="halted", created=at_cutoff, repo="/boundary"),
+            dict(kind="halted", created=now.isoformat(), repo="/recent", stage=""),
+            dict(kind="halted", created=(cutoff - timedelta(microseconds=1)).isoformat(), repo="/old"),
+            dict(kind="halted", created=(now + timedelta(seconds=1)).isoformat(), repo="/future"),
+            dict(kind="halted", created="unknown", repo="/unknown"),
+            dict(kind="halted", created="2026-10-27T11:00:00", repo="/naive"),
+            dict(kind="halted", created=now.isoformat(), repo="/stage", stage="42"),
+            dict(kind="failed", created=now.isoformat(), repo="/failed", stage="43"),
+            dict(kind="stalled", created=now.isoformat(), repo="/stalled"),
         ]
-        alerts = [dict(kind=k, created=t, repo="/repo", stage=str(i)) for i, (k, t) in enumerate(cases)]
-        self.assertEqual(als_pane.recent_failures(alerts, now), alerts[:2])
-        self.assertEqual(als_pane.recent_failures(alerts, now + timedelta(microseconds=1)), alerts[1:2])
-        with patch.object(als_pane, "session_snapshot", return_value=([], {}, "")), \
-             patch.object(als_pane, "active_runs", return_value=[]), \
-             patch.object(als_pane, "current_alerts", return_value=alerts), \
-             patch.object(als_pane, "datetime", wraps=datetime) as clock:
-            clock.now.return_value = now
-            pages, _, _ = als_pane.dashboard_snapshot(set())
-        self.assertEqual([row["stage"] for row in pages["failures"]], ["0", "1"])
-        self.assertEqual([row["stage"] for row in pages["alerts"]], [str(i) for i in range(len(cases))])
+        for pane in (als_pane, packaged_pane):
+            with self.subTest(module=pane.__name__):
+                self.assertEqual(pane.recent_failures(alerts, now), alerts[:2])
+                self.assertEqual(pane.recent_failures(alerts, now + timedelta(microseconds=1)), alerts[1:2])
+                with patch.object(pane, "session_snapshot", return_value=([], {}, "")), \
+                     patch.object(pane, "active_runs", return_value=[]), \
+                     patch.object(pane, "finished_runs", return_value=[]), \
+                     patch.object(pane, "orchestrators", return_value={}), \
+                     patch.object(pane, "current_alerts", return_value=alerts), \
+                     patch.object(pane, "datetime", wraps=datetime) as clock:
+                    clock.now.return_value = now
+                    pages, _, _ = pane.dashboard_snapshot(set())
+                self.assertEqual([row["repo"] for row in pages["failures"]], ["/boundary", "/recent"])
+                self.assertEqual([row["repo"] for row in pages["alerts"]], [alert["repo"] for alert in alerts])
+
+    def test_main_failures_exclude_card_failures_with_or_without_a_run_id(self):
+        now = datetime(2026, 10, 27, 12, tzinfo=timezone.utc)
+        for pane in (als_pane, packaged_pane):
+            for kind in ("failed", "verifier_failed"):
+                alert = dict(kind=kind, created=now.isoformat(), repo="/repo", stage="42")
+                for failure in (alert, dict(alert, run_id="run-1")):
+                    with self.subTest(module=pane.__name__, kind=kind, run_id=failure.get("run_id")):
+                        self.assertEqual(pane.recent_failures([failure], now), [])
+
+    def test_main_failures_keep_only_the_repo_halt_inside_the_window(self):
+        now = datetime(2026, 10, 27, 12, tzinfo=timezone.utc)
+        recent = dict(kind="halted", created=(now - timedelta(days=2)).isoformat(), repo="/recent")
+        old = dict(kind="halted", created=(now - timedelta(days=4)).isoformat(), repo="/old")
+        for pane in (als_pane, packaged_pane):
+            with self.subTest(module=pane.__name__):
+                self.assertEqual(pane.recent_failures([old, recent], now), [recent])
 
     def test_alert_detail_scrolls_and_closes_on_back_or_selection_change(self):
         failure = dict(key="failed", repo="/west/first", stage="42-report", kind="failed",

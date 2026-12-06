@@ -200,7 +200,7 @@ its Help leave them out.
 | `Enter` on a run | Open its cards beneath it, like a tree. `Enter` again, `←` or `h` folds them away. |
 | `Enter` on a card | Open the full card. Page with `PgUp`, `PgDn`, `Space`, `Ctrl-u`, `Ctrl-d`, `g` and `G`. |
 | `v` on a card | Open the card read-only in nvim or vim, when either is installed. |
-| `Enter`, `→` on a failure or alert | Show its detail below the list. `PgUp` and `PgDn` scroll it. `Esc` or `b` closes it and keeps the selection. |
+| `Enter`, `→` on a halt or alert | Show its detail below the list. `PgUp` and `PgDn` scroll it. `Esc` or `b` closes it and keeps the selection. Failures on Agents lists repo-wide halts from the past 72 hours. Find a card failure in its run's cards on Agents or Runs, or in Alerts. |
 
 ![The main list with an Autometta run unfolded into its stage cards](https://raw.githubusercontent.com/aw-pr/cat-herdr/main/assets/screenshots/runs.png)
 
