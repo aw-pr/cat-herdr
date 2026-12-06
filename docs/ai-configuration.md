@@ -13,6 +13,7 @@ preview = "open"
 [integrations]
 cctop = false
 autometta = false
+subscription_usage = false
 ```
 
 - `display.preview` defaults to `"hidden"`. `"open"` shows the preview as soon
@@ -23,10 +24,38 @@ autometta = false
 - `integrations.autometta` defaults to `true`. Set it to `false` to hide Runs
   and Alerts and show any live agent panes in the Agents list. With the
   defaults, absent integrations stay quiet.
+- `integrations.subscription_usage` defaults to `false`. Set it to `true`
+  for account-wide usage above the keyboard hints on Agents and Runs. Press
+  uppercase `U` for all reported windows, local reset times and observation
+  times. Use the arrow keys to scroll and Esc to return.
 
 Run `cat-herdr config --check` after an edit. The checker prints the file path
 and reports invalid TOML or unsupported settings without rewriting the file.
 Fix any error it reports before starting the dashboard.
+
+## Subscription accounts
+
+Codex usage comes from the installed Codex CLI in ChatGPT sign-in mode.
+The detail screen reports a missing CLI, signed-out account, API-key mode or
+an unavailable reading. These checks use the account and rate-limit endpoints
+and consume no billable turn. For Claude, follow the Subscription usage
+section of the Provider Hooks guide to forward the status-line feed.
+Claude subscription readings arrive after Claude Code reports its account
+windows. Until then Cat Herdr shows “awaiting Claude reading”. API-key sessions
+can still supply per-chat context through the same feed.
+
+Sign in through the provider CLI. Codex supports `cli_auth_credentials_store = "keyring"`
+in its own config if you want its login in OS storage such as macOS Keychain.
+Cat Herdr leaves provider settings and credential stores untouched. If you
+keep credentials in 1Password, use it separately from the dashboard and
+approve vault access outside agent terminals.
+[Codex credential storage](https://developers.openai.com/codex/auth) ·
+[1Password CLI app integration security](https://developer.1password.com/docs/cli/app-integration-security/)
+
+An agent running as your OS user can have access to that user's files and
+unlocked credential stores. Run unattended agents as a separate OS user,
+with a separate home and no access to your provider files or unlocked vault,
+to protect the login in your own account.
 
 ## Try a setting in isolation
 

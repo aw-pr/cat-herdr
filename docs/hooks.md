@@ -41,6 +41,23 @@ printf '%s\n' "$input" | cat-herdr statusline claude >/dev/null 2>&1 || true
 The command silently saves the session's remaining percentage under
 `${XDG_STATE_HOME:-$HOME/.local/state}/cat-herdr`. It ignores incomplete input.
 
+### Subscription usage
+
+With `integrations.subscription_usage = true` in Cat Herdr's configuration file,
+the same receiver accepts Claude Code's five-hour and seven-day account windows.
+The shipped status-line script already forwards the payload. If you only want
+to supply Cat Herdr with readings, set Claude Code's `statusLine.command` to
+`cat-herdr statusline claude` on the provider's PATH. The receiver is quiet
+and works without jq. To keep an existing visual status line, add the
+`printf` forwarding line above to its script after it reads stdin.
+[Claude Code status-line fields](https://code.claude.com/docs/en/statusline)
+
+The owner-private `claude-subscription.json` in Cat Herdr's state directory
+holds only the window labels, percentages, reset times and observation times.
+The separate per-chat context feed continues to work with subscription usage
+disabled. A missing provider needs no setup. Readings over five minutes old
+are marked stale in Details, and expired windows lose their percentages.
+
 ### Install one adapter
 
 1. Run `cat-herdr hook-adapter PROVIDER` to inspect the exact configuration or source. Replace `PROVIDER` with `claude`, `codex`, `opencode` or `pi`. This command prints the packaged asset and makes no changes.

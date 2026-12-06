@@ -24,10 +24,11 @@ from src.cat_herdr import saved
 from src.cat_herdr.als_pane import (CARD_STATES, RESTORE_HELP, SAVE_HELP, SCROLL_HELP, card_cells, card_header_text, card_layout,
                                     card_row_text, card_status, card_try, last_turn, open_chat_in_tmux,
                                     paint_card_header, paint_card_row, paint_orchestrator_row, reopen_identity, restore_page,
-                                    seat_states)
+                                    seat_states, show_subscription_usage)
 from src.cat_herdr.native import merge_rows, pane_hints, published_identity, snapshots
 from src.cat_herdr.usage import Usage, session_usage
 from src.cat_herdr.config import Settings, dashboard_settings
+from src.cat_herdr.subscription_usage import SubscriptionUsage
 
 
 CCTOP = Path.home() / ".cctop"
@@ -1371,7 +1372,7 @@ def paint_detail(put, divider, width, content):
 
 
 def draw(screen, rows, selected, records, message, empty, palette, pages, page, preview=None, *,
-         preview_open=False, autometta_available=True, failure_scroll=None, no_tmux_hint="", restore_hint=""):
+         preview_open=False, autometta_available=True, failure_scroll=None, no_tmux_hint="", restore_hint="", subscription_line=""):
     height, width = screen.getmaxyx()
     screen.erase()
 
@@ -1388,10 +1389,12 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     live_runs = groups[1]
     minimum = sum(1 + int(label is not None) for label, count in groups if count)
     header = height >= 4
-    footer = height >= 3 and height - int(header) > minimum
+    summary = bool(subscription_line) and height >= 5
+    footer = summary or (height >= 3 and height - int(header) > minimum)
+    reserved = int(footer) + int(summary)
     alerts = pages["failures"] if page == "agents" else pages["alerts"]
     first = int(header)
-    detail_budget = height - first - int(footer) - minimum
+    detail_budget = height - first - reserved - minimum
     details = bool(rows) and height >= 8 and detail_budget >= 3
     selected_page = row_page(pages, page, selected, rows)
     selected_usage = Usage()
@@ -1421,7 +1424,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     # rules give way; other sections may scroll, so moving between rows never toggles them.
     needed = sum((group[1] if group is live_runs else 1) + bool(group[0]) for group in groups if group[1])
     everything = sum(count + bool(label) for label, count in groups if count)
-    body = height - first - int(footer)
+    body = height - first - reserved
     previewable = bool(window and window["windows"] and width > 1)
 
     def list_room(cap):
@@ -1446,7 +1449,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         preview_space = min(height // 2, max(0, detail_budget - 1))
         can_preview = previewable and bool(preview_space)
         preview_height = preview_space if can_preview and preview_open else 0
-        end = height - int(footer) - preview_height
+        end = height - reserved - preview_height
         # Without a detail the preview comes and goes with the selection, so it does not count here.
         plain = end + preview_height - first - furniture < needed
     headed = 0 if plain else furniture
@@ -1610,6 +1613,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     mark_hidden_rows(marks, row_y, height, width, put)
     if content:
         paint_detail(put, end, width, content)
+    if summary:
+        put(height - 2, 0, subscription_line, muted)
     if footer:
         if not rows:
             keys = "m:manage r/a q"
@@ -1642,7 +1647,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             keys = f"{restore_hint}  {keys}"
         put(height - 1, 0, keys, ink if message else muted)
     if preview is not None:
-        top = height - int(footer) - preview_height
+        top = height - reserved - preview_height
         geometry = (top, height, width) if preview_height else None
         if geometry != preview.get("geometry"):
             screen.clearok(True)
@@ -1951,13 +1956,16 @@ def terminal_palette():
 
 def run(screen, settings=Settings()):
     autosave = saved.DashboardAutosave()
+    usage = SubscriptionUsage() if settings.subscription_usage else None
     try:
-        run_dashboard(screen, settings, autosave)
+        run_dashboard(screen, settings, autosave, usage)
     finally:
+        if usage is not None:
+            usage.close()
         autosave.save()
 
 
-def run_dashboard(screen, settings, autosave):
+def run_dashboard(screen, settings, autosave, usage=None):
     try:
         curses.curs_set(0)
     except curses.error:
@@ -1994,7 +2002,11 @@ def run_dashboard(screen, settings, autosave):
         return saved.restore_plan(pages.get("all_agents", pages["agents"]), records)
 
     while True:
+        if usage is not None:
+            usage.poll()
         if time.monotonic() >= refresh_at:
+            if usage is not None:
+                usage.read_statusline()
             pages, records, empty = take_snapshot()
             restorable, error = autosave.refresh()
             autosave_error = error or autosave_error
@@ -2075,8 +2087,10 @@ def run_dashboard(screen, settings, autosave):
                                            palette, pages, page, preview, preview_open=preview_mode == "open",
                                            autometta_available=autometta_available, failure_scroll=failure_scroll,
                                            no_tmux_hint=hint if other_chats or show_without_tmux else "",
-                                           restore_hint=f"R:restore {restorable}" if restorable else "")
-        screen.timeout(max(1, int((refresh_at - time.monotonic()) * 1000)))
+                                           restore_hint=f"R:restore {restorable}" if restorable else "",
+                                           subscription_line=usage.summary(screen.getmaxyx()[1]) if usage else "")
+        timeout = max(1, int((refresh_at - time.monotonic()) * 1000))
+        screen.timeout(min(timeout, 250) if usage and usage.refreshing else timeout)
         key = screen.getch()
         if key != -1:
             autosave_error = ""
@@ -2137,7 +2151,14 @@ def run_dashboard(screen, settings, autosave):
             count, message = 0, ""
         if key == ord("q"):
             return
-        if key == ord("?"):
+        if key == ord("U") and usage is not None and page in LIST_PAGES:
+            preview.clear()
+            screen.clearok(True)
+            if show_subscription_usage(screen, usage):
+                return
+            screen.clearok(True)
+            refresh_at = 0
+        elif key == ord("?"):
             show_help(screen, page, settings, autometta_available=autometta_available)
             preview.clear()
             screen.clearok(True)

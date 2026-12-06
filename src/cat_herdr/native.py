@@ -9,6 +9,8 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .config import ConfigError, config_path, load_settings
+
 PROVIDERS = ("claude", "codex", "opencode", "pi")
 ASSETS = Path(__file__).with_name("adapters")
 LABELS = {"reply": "waiting_input", "approve": "waiting_permission"}
@@ -94,18 +96,29 @@ def writable_db():
 def statusline_claude():
     try:
         event = json.load(sys.stdin)
-        if not isinstance(event, dict) or not isinstance(event.get("context_window"), dict):
+        if not isinstance(event, dict):
             return
-        sid = identifier(event.get("session_id"))
-        remaining = event["context_window"].get("remaining_percentage")
-        if not sid or type(remaining) not in (int, float) or not 0 <= remaining <= 100:
-            return
-        with closing(writable_db()) as db, db:
-            db.execute("CREATE TABLE IF NOT EXISTS claude_context (sid TEXT PRIMARY KEY, remaining INTEGER)")
-            db.execute("INSERT OR REPLACE INTO claude_context VALUES (?, ?)", (sid, round(remaining)))
-    except (ValueError, RecursionError, sqlite3.Error, OSError):
-        # A status line must keep working even when the feed is unavailable.
+    except (ValueError, RecursionError, OSError):
         return
+    context = event.get("context_window")
+    if isinstance(context, dict):
+        sid = identifier(event.get("session_id"))
+        remaining = context.get("remaining_percentage")
+        if sid and type(remaining) in (int, float) and 0 <= remaining <= 100:
+            try:
+                with closing(writable_db()) as db, db:
+                    db.execute("CREATE TABLE IF NOT EXISTS claude_context (sid TEXT PRIMARY KEY, remaining INTEGER)")
+                    db.execute("INSERT OR REPLACE INTO claude_context VALUES (?, ?)", (sid, round(remaining)))
+            except (sqlite3.Error, OSError):
+                pass
+    try:
+        settings = load_settings(config_path())
+        if settings and settings.subscription_usage:
+            from .subscription_usage import save_claude
+            save_claude(event.get("rate_limits"))
+    except (ConfigError, OSError):
+        # A status line must keep working even when the feed is unavailable.
+        pass
 
 
 def claude_context_left(sid):

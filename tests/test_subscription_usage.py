@@ -1,0 +1,327 @@
+import curses
+import json
+import os
+import stat
+import sys
+import time
+import unittest
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
+
+import als_pane as checkout_pane
+from src.cat_herdr import als_pane, native, subscription_usage as quota
+from src.cat_herdr.config import Settings
+from src.cat_herdr.usage import session_usage
+
+FAKE_CODEX = """
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+root = Path(__file__).parent
+mode = (root / "mode").read_text()
+(root / "pid").write_text(str(os.getpid()))
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    with (root / "calls").open("a") as calls:
+        print(method, file=calls)
+    if method == "initialize":
+        if mode == "stalled":
+            time.sleep(30)
+        result = {"userAgent": "fixture"}
+    elif method == "initialized":
+        continue
+    elif method == "account/read":
+        assert request["params"] == {"refreshToken": False}
+        email = "first" if mode == "notification" else mode
+        result = {"account": {"type": "chatgpt", "email": email + "@fixture.invalid", "planType": "plus"}}
+    elif method == "account/rateLimits/read":
+        if mode == "changed":
+            time.sleep(30)
+        if mode == "notification":
+            print(json.dumps({"method": "account/updated", "params": {"authMode": "apikey"}}), flush=True)
+        base = {"limitId": "codex", "primary": {"usedPercent": 23, "windowDurationMins": 10080}}
+        other = {"limitId": "other", "limitName": "Fast model",
+                 "primary": {"usedPercent": 61, "windowDurationMins": 300}}
+        result = {"rateLimits": base, "rateLimitsByLimitId": {"codex": base, "other": other}}
+    else:
+        raise AssertionError("unexpected request")
+    print(json.dumps({"id": request["id"], "result": result}), flush=True)
+"""
+
+
+class SubscriptionTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.home = Path(stack.enter_context(TemporaryDirectory()))
+        self.bin = self.home / "bin"
+        self.bin.mkdir()
+        self.config = self.home / "config/cat-herdr/config.toml"
+        self.config.parent.mkdir(parents=True)
+        stack.enter_context(patch.dict(os.environ, {
+            "HOME": str(self.home), "PATH": str(self.bin), "CODEX_HOME": str(self.home / "codex"),
+            "XDG_CONFIG_HOME": str(self.home / "config"), "XDG_STATE_HOME": str(self.home / "state"),
+        }, clear=True))
+
+    def opt_in(self, enabled=True):
+        self.config.write_text(f"[integrations]\nsubscription_usage = {str(enabled).lower()}\n")
+
+    def feed(self, event):
+        stdout, stderr = StringIO(), StringIO()
+        with patch("sys.stdin", StringIO(json.dumps(event))), redirect_stdout(stdout), redirect_stderr(stderr):
+            native.statusline_claude()
+        self.assertEqual((stdout.getvalue(), stderr.getvalue()), ("", ""))
+
+    def fake_codex(self, mode):
+        path = self.bin / "codex"
+        path.write_text(f"#!{sys.executable}\n" + FAKE_CODEX)
+        path.chmod(0o700)
+        (self.bin / "mode").write_text(mode)
+
+    def wait_until(self, condition):
+        deadline = time.monotonic() + 3
+        while not condition():
+            if time.monotonic() >= deadline:
+                self.fail("fixture did not reach its expected state")
+            time.sleep(0.01)
+
+    def calls(self):
+        path = self.bin / "calls"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def assert_reaped(self):
+        pid = int((self.bin / "pid").read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def dashboard(self, pane, screen, runs=()):
+        pages = dict(agents=[], all_agents=[], runs=list(runs), failures=[], alerts=[])
+        records = {row["key"]: {} for row in runs}
+        autosave = Mock()
+        autosave.refresh.return_value = 0, ""
+        screen.erase.side_effect = screen.addstr.reset_mock
+        with ExitStack() as stack:
+            for obj, name, value in (
+                (curses, "curs_set", None), (curses, "mousemask", None), (curses, "has_colors", False),
+                (pane, "dashboard_snapshot", (pages, records, "")), (pane, "tmux_sessions", ({}, False)),
+                (pane.saved, "DashboardAutosave", autosave),
+            ):
+                stack.enter_context(patch.object(obj, name, return_value=value))
+            pane.run(screen, Settings(subscription_usage=True))
+
+    def frame(self, screen):
+        height, width = screen.getmaxyx.return_value
+        rows = [[" "] * width for _ in range(height)]
+        for call in screen.addstr.call_args_list:
+            y, x, label = call.args[:3]
+            self.assertTrue(0 <= y < height)
+            self.assertTrue(0 <= x and x + len(label) <= width)
+            rows[y][x:x + len(label)] = label
+        screen.addstr.reset_mock()
+        return ["".join(row).rstrip() for row in rows]
+
+    def test_disabled_receiver_preserves_chat_context_and_does_not_store_quota(self):
+        sid = "fixture-session-id"
+        self.opt_in(False)
+        self.feed({"session_id": sid, "context_window": {"remaining_percentage": 54},
+                   "rate_limits": {"five_hour": {"used_percentage": 88}}})
+        self.opt_in()
+        collector = quota.SubscriptionUsage()
+        collector.poll()
+        collector.read_statusline()
+        self.assertIn("awaiting Claude reading", "\n".join(collector.detail()))
+        self.assertNotIn("88%", collector.summary(100))
+        self.assertFalse(quota.claude_path().exists())
+        self.assertEqual(session_usage({"source": "cc", "harness_session_id": sid}).remaining, 54)
+
+    def test_claude_fresh_stale_zero_missing_reset_and_private_schema(self):
+        self.opt_in()
+        now = int(time.time())
+        payload = {"session_id": "fixture-session-id", "email": "private@fixture.invalid",
+                   "title": "private title", "rate_limits": {
+                       "five_hour": {"used_percentage": 0, "account": "private account"},
+                       "seven_day": {"used_percentage": 61, "resets_at": now + 3600},
+                   }}
+        with patch.object(quota.time, "time", return_value=now):
+            self.feed(payload)
+        path = quota.claude_path()
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(json.loads(path.read_text()), {"five_hour": [0, None, now],
+                                                       "seven_day": [61, now + 3600, now]})
+        self.assertFalse(native.db_path().exists())
+        collector = quota.SubscriptionUsage()
+        collector.poll()
+        collector.read_statusline()
+        self.assertIn("Claude 5h 0% used", collector.summary(100, now))
+        self.assertNotIn("Codex 7d", collector.summary(100, now))
+        fresh = "\n".join(collector.detail(now))
+        self.assertIn("Reset: unknown", fresh)
+        self.assertNotIn("stale", fresh)
+        self.assertNotIn("0%", collector.summary(100, now + 301))
+        stale = "\n".join(collector.detail(now + 301))
+        self.assertIn("0% used · stale", stale)
+        self.assertIn("61% used · stale", stale)
+        self.assertIn("7d · expired", "\n".join(collector.detail(now + 3600)))
+        with patch.object(quota.time, "time", return_value=now + 302):
+            self.feed({"rate_limits": {"five_hour": {"used_percentage": 11}}})
+        collector.read_statusline()
+        self.assertIn("Claude 5h 11% used", collector.summary(100, now + 302))
+        self.assertNotIn("61%", "\n".join(collector.detail(now + 302)))
+
+    def test_claude_withholds_malformed_and_non_subscription_windows(self):
+        self.opt_in()
+        self.feed({"rate_limits": {"spend_limit": {"used_percentage": 4},
+                                   "five_hour": {"used_percentage": True},
+                                   "seven_day": {"used_percentage": 102}}})
+        self.assertFalse(quota.claude_path().exists())
+        self.feed({"rate_limits": {"five_hour": {"used_percentage": float("nan")},
+                                   "seven_day": {"used_percentage": 20, "resets_at": "invalid"}}})
+        self.assertFalse(quota.claude_path().exists())
+        self.feed({"rate_limits": {"five_hour": [], "seven_day": {"used_percentage": 20}}})
+        windows = quota.read_claude()
+        self.assertEqual([(item.duration(), item.percent) for item in windows], [("7d", 20)])
+
+    def test_runs_selection_footer_scroll_and_short_screen(self):
+        runs = [dict(key=name, name=name, status="working", section="runs") for name in ("first", "second")]
+        for pane in (checkout_pane, als_pane):
+            with self.subTest(pane=pane.__name__):
+                screen = Mock()
+                screen.getmaxyx.return_value = (5, 34)
+
+                def replay():
+                    yield ord("r")
+                    yield ord("j")
+                    selected = self.frame(screen)
+                    self.assertTrue(selected[0].startswith("RUNS"), selected)
+                    self.assertTrue(any(line.startswith("›") and "second" in line for line in selected))
+                    self.assertIn("U details", selected[-2])
+                    self.assertIn("? Help", selected[-1])
+                    yield ord("U")
+                    detail = self.frame(screen)
+                    self.assertIn("Subscription usage", detail[0])
+                    self.assertIn("scroll", detail[-1])
+                    yield curses.KEY_END
+                    self.assertIn("Codex", "\n".join(self.frame(screen)))
+                    yield 27
+                    self.assertEqual(self.frame(screen), selected)
+                    screen.getmaxyx.return_value = (4, 34)
+                    yield -1
+                    short = self.frame(screen)
+                    self.assertNotIn("U details", "\n".join(short))
+                    self.assertIn("? Help", short[-1])
+                    yield ord("U")
+                    self.assertIn("Subscription usage", self.frame(screen)[0])
+                    yield ord("q")
+
+                keys = replay()
+                screen.getch.side_effect = keys
+                self.dashboard(pane, screen, runs)
+                with self.assertRaises(StopIteration):
+                    next(keys)
+
+    def test_two_codex_buckets_and_confirmed_account_change(self):
+        self.fake_codex("first")
+        collector = quota.SubscriptionUsage()
+        self.addCleanup(collector.close)
+        collector.poll()
+        self.wait_until(lambda: not collector.refreshing)
+        observed = "\n".join(collector.detail())
+        self.assertEqual(observed.count("23%"), 1)
+        self.assertIn("codex · 7d · 23% used", observed)
+        self.assertIn("Fast model · 5h · 61% used", observed)
+        self.assertIn("Codex 5h 61% used", collector.summary(100))
+        self.assertNotIn("@fixture.invalid", observed)
+        (self.bin / "mode").write_text("changed")
+        collector.poll()
+        self.assertEqual(self.calls().count("initialize"), 1)
+        collector._refresh_at = time.monotonic()
+        collector.poll()
+        self.wait_until(lambda: self.calls().count("account/rateLimits/read") == 2)
+        self.assertEqual(collector.codex.status, "checking rate limits")
+        self.assertNotIn("23%", "\n".join(collector.detail()))
+        self.assertNotIn("61%", collector.summary(100))
+        collector.close()
+        self.assert_reaped()
+
+    def test_stalled_process_times_out_and_refresh_is_throttled(self):
+        self.fake_codex("stalled")
+        collector = quota.SubscriptionUsage()
+        self.addCleanup(collector.close)
+        self.assertEqual(quota.PROBE_TIMEOUT, 10)
+        with patch.object(quota, "PROBE_TIMEOUT", 0.5):
+            start = time.monotonic()
+            collector.poll()
+            self.wait_until(lambda: "initialize" in self.calls())
+            collector.poll()
+            self.wait_until(lambda: not collector.refreshing)
+            self.assertLess(time.monotonic() - start, 2)
+        self.assertEqual(collector.codex.status, "unavailable")
+        collector.poll()
+        self.assertEqual(self.calls(), ["initialize"])
+        self.assert_reaped()
+
+    def test_codex_discards_cached_windows_on_account_update_during_probe(self):
+        self.fake_codex("first")
+        collector = quota.SubscriptionUsage()
+        self.addCleanup(collector.close)
+        collector.poll()
+        self.wait_until(lambda: not collector.refreshing)
+        self.assertTrue(collector.codex.windows)
+        (self.bin / "mode").write_text("notification")
+        collector._refresh_at = time.monotonic()
+        collector.poll()
+        self.wait_until(lambda: not collector.refreshing)
+        self.assertFalse(collector.codex.windows)
+        self.assertEqual(collector.codex.status, "unavailable")
+
+    def test_child_environment_filters_relative_paths_and_connector_overrides(self):
+        project = self.home / "project"
+        project.mkdir()
+        untrusted = project / "codex"
+        untrusted.write_text("fixture")
+        untrusted.chmod(0o700)
+        self.fake_codex("first")
+        with patch("os.getcwd", return_value=str(project)), patch.dict(os.environ, {
+            "PATH": os.pathsep.join(("", ".", "relative", str(project), str(self.bin))),
+            "XDG_CACHE_HOME": "relative-cache", "XDG_DATA_HOME": str(self.home / "data"),
+            "OPENAI_BASE_URL": "untrusted endpoint", "CODEX_API_KEY": "private key",
+        }):
+            env = quota.child_environment()
+            self.assertEqual(env["PATH"], str(self.bin))
+            self.assertEqual(env["XDG_DATA_HOME"], str(self.home / "data"))
+            self.assertNotIn("XDG_CACHE_HOME", env)
+            self.assertNotIn("OPENAI_BASE_URL", env)
+            self.assertNotIn("CODEX_API_KEY", env)
+            self.assertEqual(quota.provider_cli("codex", env), str(self.bin / "codex"))
+
+    def test_back_and_quit_interrupt_an_in_flight_stalled_refresh(self):
+        self.fake_codex("stalled")
+        screen = Mock()
+        screen.getmaxyx.return_value = (12, 34)
+
+        def replay():
+            self.wait_until(lambda: "initialize" in self.calls())
+            self.frame(screen)
+            yield ord("U")
+            self.assertIn("Subscription usage", self.frame(screen)[0])
+            yield 27
+            self.assertIn("U details", self.frame(screen)[-2])
+            yield ord("q")
+
+        screen.getch.side_effect = replay()
+        start = time.monotonic()
+        self.dashboard(als_pane, screen)
+        self.assertLess(time.monotonic() - start, 2)
+        self.assertEqual(self.calls(), ["initialize"])
+        self.assert_reaped()
+
+
+if __name__ == "__main__":
+    unittest.main()

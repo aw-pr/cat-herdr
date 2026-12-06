@@ -11,6 +11,7 @@ class Settings:
     preview: str = "hidden"
     cctop: bool = True
     autometta: bool = True
+    subscription_usage: bool = False
 
 
 class ConfigError(ValueError):
@@ -25,7 +26,7 @@ def config_path():
 
 
 def parse_settings(data):
-    sections = {"display": {"preview"}, "integrations": {"cctop", "autometta"}}
+    sections = {"display": {"preview"}, "integrations": {"cctop", "autometta", "subscription_usage"}}
     for section, values in data.items():
         if section not in sections:
             raise ConfigError(f"unknown section or key {section!r}")
@@ -43,8 +44,7 @@ def parse_settings(data):
     for key, value in integrations.items():
         if not isinstance(value, bool):
             raise ConfigError(f"integrations.{key} must be true or false")
-    return Settings(preview=preview, cctop=integrations.get("cctop", defaults.cctop),
-                    autometta=integrations.get("autometta", defaults.autometta))
+    return Settings(preview=preview, **integrations)
 
 
 def load_settings(path):
