@@ -111,6 +111,13 @@ The tables below list the same keys.
 | `n` | Open the chat in a new split beside the dashboard. |
 | `m` | Manage tmux sessions, starting on the chat's session. |
 | `u` | Show or hide chats without a tmux pane. |
+| `t` | Switch Agents between the flat list and the repository tree for this dashboard session. |
+
+In the repository tree, ↑ and ↓ move between visible headings and chats.
+On a heading, Enter toggles it, ← collapses it, and → expands it or selects
+its first chat if it is already expanded. On a chat, ← closes an open preview
+or returns to the heading. Linked worktrees share a heading with their main
+repository. The `u` filter still controls which chats appear.
 
 The selected row says, dimmed, what `Enter` does there: `↵ jump`, `↵ tmux`,
 `↵ cards`, `↵ fold` or `↵ open`.
