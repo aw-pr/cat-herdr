@@ -1267,14 +1267,9 @@ def hidden_counts(groups, layout):
     return marks
 
 
-def mark_hidden_rows(marks, row_y, height, width, put):
-    """Say in plain text at a section's edge row how many rows lie past it; ↑ ↓ bring them in."""
-    for i, arrows in marks.items():
-        y = row_y.get(i)
-        if y is None or not 0 <= y < height:
-            continue
-        tag = " " + " ".join(f"{arrow} {count}" for arrow, count in arrows.items()) + " more"
-        put(y, max(0, width - 1 - len(tag)), tag)
+def scroll_marker(arrows):
+    """The right-hand field of a row with more rows above or below it."""
+    return "│ " + " ".join(f"{arrow} {count}" for arrow, count in arrows.items()) + " more"
 
 
 def alert_timestamp(alert):
@@ -1612,14 +1607,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     preview_height = 0
     previewing = False
     if details:
-        # The list is sized first, from the preview setting and never from the selected row,
-        # so it keeps its height while the selection moves.
         beside, beside_plain = list_room(body - 4 - height // 2)
-        offered = width > 1 and body - beside >= 5
-        sharing = offered and preview_open and any((row.get("preview") or {}).get("windows") for row in rows)
-        list_lines, plain = (beside, beside_plain) if sharing else list_room(body - 3)
-        can_preview = previewable and offered
-        previewing = sharing and can_preview
+        can_preview = previewable and body - beside >= 5
+        previewing = preview_open and can_preview
+        list_lines, plain = (beside, beside_plain) if previewing else list_room(body - 3)
         detail_limit = 3 if previewing else body - list_lines - 1
         end = first + list_lines
     else:
@@ -1640,18 +1631,43 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 stamp = records.get(rows[i]["key"], {}).get("last_activity")
                 ages[i] = list_age(stamp, now)
     age_room = 8 if any(ages.values()) else 0
-    label_x = status_column((rows[i] for i in layout if isinstance(i, int)
-                             and rows[i].get("run") is None
-                             and row_page(pages, page, i, rows) not in ("failures", "cards")),
-                            name_x, width, age_room)
-    name_room = width - name_x - 1 if label_x is None else label_x - name_x - 2 - age_room
+    status_rows = (rows[i] for i in layout if isinstance(i, int)
+                   and rows[i].get("run") is None
+                   and row_page(pages, page, i, rows) not in ("failures", "cards"))
+    status_x = status_column(status_rows, name_x, width, age_room)
+    marks = {}
+    for i, arrows in hidden_counts(groups, layout).items():
+        marker = scroll_marker(arrows)
+        marks[i] = (max(4, width - 1 - len(marker)), marker)
+
+    def row_end(i):
+        return marks[i][0] - 1 if i in marks else width - 1
+
+    def row_columns(i, label):
+        end = row_end(i)
+        label_x, age_width = status_x, age_room
+        if i in marks and label_x is not None:
+            label_x = min(label_x, end - len(label))
+            # Keep the name readable before spending cells on age or status.
+            label_min = name_x + 5 + 2
+            if label_x - age_width < label_min:
+                age_width = 0
+            if label_x < label_min:
+                label_x = None
+        name_room = end - name_x if label_x is None else label_x - name_x - 2 - age_width
+        return label_x, age_width, name_room
+
     content = []
     if details and failure_scroll is not None and selected_page == "failures":
         content = failure_content(rows[selected], width, height, detail_limit + 1, failure_scroll)
     elif details:
         row = rows[selected]
         # A name the list clips is given in full in the detail.
-        show_name = selected_page != "failures" and sum(map(cell_width, printable(row["name"]))) > name_room
+        show_name = False
+        if selected_page != "failures":
+            label = STATES.get(row.get("status"), UNKNOWN)[0]
+            _, _, name_room = row_columns(selected, label)
+            show_name = sum(map(cell_width, printable(row["name"]))) > name_room
         content = selection_details(row, records.get(row["key"], {}), selected_page,
                                     width, detail_limit, show_name, palette, selected_usage)
     if previewing:
@@ -1676,8 +1692,6 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     if not rows:
         put(first, 0, empty, muted)
     y = first
-    row_y = {}
-    marks = hidden_counts([group for group in groups if group[1]], layout)
     tree_cards = list(pages.get("tree", ()))
     orch_names = [row["name"] for row in rows if row.get("run") is not None]
     shared_layout = card_layout(tree_cards, {card["id"]: card.get("live") for card in tree_cards},
@@ -1696,30 +1710,36 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             continue
         row = rows[i]
         section = row_page(pages, page, i, rows)
-        room = width - 3
+        right_edge = row_end(i)
+        room = right_edge - 2
         in_card_table = in_run(i)
         if in_card_table and tree_cards and not header_drawn and not plain:
             header_drawn = True
             if y + 1 < height - 1 and width > 5:
-                paint_card_header(screen, y, 2, shared_layout, room)
+                paint_card_header(screen, y, 2, shared_layout, width - 3)
             y += 2
         hits[y] = i
-        row_y[i] = y
+        if i in marks:
+            marker_x, marker = marks[i]
+            put(y, marker_x, marker, ink, limit=width - 1 - marker_x)
         if section == "failures":
             put(y, 0, "›" if i == selected else " ", ink)
-            put(y, 2, alert_label(row, main_width=width - 2), palette.get(curses.COLOR_RED, 0))
+            label_room = room if i in marks else width - 2
+            put(y, 2, alert_label(row, main_width=label_room), palette.get(curses.COLOR_RED, 0), limit=label_room)
             y += 1
             continue
         if in_card_table:
             put(y, 0, "›" if i == selected else " ", ink)
             emphasis = ink if i == selected else 0
-            if row.get("run") is not None:
+            if row.get("run") is not None and (i not in marks or room > 3):
                 stamp = records.get(row["key"], {}).get("last_activity")
                 style = palette.get(ORCHESTRATOR_COLOUR, curses.A_UNDERLINE)
                 paint_orchestrator_row(put, y, 2, row, list_age(stamp, now), room, shared_layout, style | emphasis)
-            elif 0 <= y < height and width > 5:
-                paint_card_row(screen, y, 2, row, " ", room - int(y == height - 1), row.get("live"),
-                               shared_layout, palette, emphasis, "↵ open" if i == selected else "")
+            elif row.get("run") is None and 0 <= y < height and room > 3:
+                card_room = room - int(y == height - 1)
+                card_columns = edge_card_columns(shared_layout, card_room) if i in marks else shared_layout
+                paint_card_row(screen, y, 2, row, " ", card_room, row.get("live"),
+                               card_columns, palette, emphasis, "↵ open" if i == selected else "")
             y = faint_rules(i, y + 1)
             continue
         record = records.get(row["key"], {})
@@ -1730,17 +1750,17 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         put(y, 2, symbol, state_ink | ink)
         a_run = section in ("runs", "finished")
         shown = Path(record["repo"]).name if a_run and record.get("repo") else row["name"]
+        label_x, age_width, name_room = row_columns(i, label)
         name = name_layout(printable(shown), name_room)
-        if age_room and i in ages:
-            put(y, label_x - age_room, (ages[i] or "—").rjust(6), muted)
         if label_x is not None:
+            if age_width and i in ages:
+                put(y, label_x - age_width, (ages[i] or "—").rjust(6), muted)
             put(y, label_x, label, state_ink)
-        right_edge = width - 1
         text_end = label_x + len(label) if label_x is not None else 0
-        if section == "agents" and width >= 64:
+        if section == "agents" and label_x is not None and width >= 64:
             usage = selected_usage if chosen and details else session_usage(record)
             figure = "not listening" if row.get("listening") is False else usage.compact()
-            figure_x = width - 1 - len(figure)
+            figure_x = right_edge - len(figure)
             if figure and figure_x > label_x + len(label):
                 put(y, figure_x, figure, muted)
                 right_edge = figure_x
@@ -1748,26 +1768,32 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             segments = model_segments(record.get("models") or (), palette, muted)
 
             def span(parts):
-                return sum(len(text) for text, _ in parts) + 2 * max(0, len(parts) - 1)
+                return sum(sum(map(cell_width, text)) for text, _ in parts) + 2 * max(0, len(parts) - 1)
 
-            room = width - 1 - (label_x + len(label) + 2)
+            room = right_edge - (label_x + len(label) + 2)
             if span(segments) > room:
                 segments = [segment for segment in segments if segment[1] != muted]  # keep the active seat
             if span(segments) > room:
                 segments = []
-            x = width - 1 - span(segments)
+            x = right_edge - span(segments)
             if segments:
                 right_edge = x
             for text, style in segments:
                 put(y, x, text, style)
-                x += len(text) + 2
+                x += sum(map(cell_width, text)) + 2
         elif section == "finished" and label_x is not None:
             total, percent = record.get("figures") or (None, None)
-            figure = f"{fmt_percent(percent):>5}  {Usage(total).compact() or UNKNOWN_FIGURE:>6}"
-            figure_x = width - 1 - len(figure)
-            if figure_x > label_x + 8:
-                put(y, figure_x, figure, muted)
-                right_edge = figure_x
+            percent = fmt_percent(percent)
+            tokens = Usage(total).compact() or UNKNOWN_FIGURE
+            padded = f"{percent:>5}  {tokens:>6}"
+            figures = (padded, f"{percent}  {tokens}", tokens, percent) if i in marks else (padded,)
+            figure_min = text_end + 2 if i in marks else label_x + 8
+            for figure in figures:
+                figure_x = right_edge - len(figure)
+                if figure_x > figure_min:
+                    put(y, figure_x, figure, muted)
+                    right_edge = figure_x
+                    break
             note_x = label_x + len("halted") + 2
             note = finished_note(record, right_edge - note_x - 2)
             if note:
@@ -1780,14 +1806,14 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 provider = {"Claude": "CL", "Codex": "CX"}.get(provider, provider[:2])
             put(y, 4, provider, palette.get(("provider", source), muted), name_x - 5)
         name_ink = curses.A_DIM if row.get("listening") is False else attachment_ink(row.get("preview"), palette)
-        put(y, name_x, name, name_ink | (ink if chosen else 0))
+        if name:
+            put(y, name_x, name, name_ink | (ink if chosen else 0))
         # Say what Enter does in the room after the row's own text, never over a figure.
         hint = enter_hint(section, row, record, pages) if chosen and label_x is not None else ""
         hint_x = text_end + 2
         if hint and hint_x + len(hint) < right_edge - 1:
             put(y, hint_x, hint, muted)
         y = faint_rules(i, y + 1)
-    mark_hidden_rows(marks, row_y, height, width, put)
     if content:
         paint_detail(put, end, width, content)
     if summary:
@@ -1947,6 +1973,12 @@ def aligned(column, text, size):
     return text.rjust(size) if column in RIGHT_ALIGNED else fit(text, size)
 
 
+def edge_card_columns(layout, room):
+    """Keep the shared column starts and leave out cells cut off by a scroll marker."""
+    return [(column, x, min(size, room - x)) for column, x, size in layout
+            if x < room and (column == "stage" or x + size <= room)]
+
+
 def card_header_text(layout):
     line = ""
     for column, x, size in layout:
@@ -1959,7 +1991,8 @@ def card_row_text(card, marker, width, live=None, layout=None):
     cells = card_cells(card, live)
     line = f"{marker} {card_status(card, live)[1]} "
     for column, x, size in layout:
-        line = line.ljust(x) + aligned(column, cells[column], size)
+        gap = x - sum(map(cell_width, line))
+        line += " " * max(0, gap) + aligned(column, cells[column], size)
     return line.rstrip()
 
 
@@ -1983,12 +2016,14 @@ def paint_card_row(screen, y, x, card, marker, room, live, layout, palette, emph
     if room > 3:
         screen.addstr(y, x + 2, symbol, palette.get(colour, 0) | curses.A_BOLD)
     for column, cx, size in layout:
-        if column in inks and cx < len(text):
-            cell = text[cx:cx + size].rstrip()
+        if column in inks and cx < room:
+            cell = fit(aligned(column, cells[column], size), room - cx).rstrip()
             if cell:
                 screen.addstr(y, x + cx, cell, inks[column] | emphasis)
-    if hint and len(text) + 2 + len(hint) <= room:
-        screen.addstr(y, x + len(text) + 2, hint, curses.A_DIM)
+    if hint:
+        hint_x = sum(map(cell_width, text)) + 2
+        if hint_x + len(hint) <= room:
+            screen.addstr(y, x + hint_x, hint, curses.A_DIM)
 
 
 def paint_orchestrator_row(put, y, x, row, age, room, layout, style):
