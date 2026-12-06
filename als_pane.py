@@ -28,7 +28,7 @@ from src.cat_herdr.als_pane import (CARD_COLUMNS_HELP, CARD_STATES, MODEL_HELP, 
                                     list_row_gutter, model_span, open_chat_in_tmux, run_row_models,
                                     paint_card_header, paint_card_row, paint_orchestrator_row, paint_subscription_header,
                                     reopen_identity, restore_page, run_model_details,
-                                    seat_states, show_settings, show_subscription_usage)
+                                    seat_states, select_node, show_settings, show_subscription_usage)
 from src.cat_herdr.native import merge_rows, pane_hints, published_identity, snapshots
 from src.cat_herdr.usage import Usage, session_usage
 from src.cat_herdr.config import Settings, dashboard_settings
@@ -2053,6 +2053,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
     count_origin = None
     count_until = 0.0
     pending_line = 0
+    folds_before_count = set()
+    deferred_motion = None
     expanded = set()
     tree_cards = {}
     orch_rows = {}
@@ -2189,11 +2191,13 @@ def run_dashboard(screen, settings, autosave, usage=None):
         if page == "agents" and repo_tree.active and repo_tree.pending:
             timeout = min(timeout, 125)
         screen.timeout(min(timeout, 250) if usage and usage.refreshing else timeout)
-        key = screen.getch()
+        replaying = deferred_motion is not None
+        key = deferred_motion if replaying else screen.getch()
+        deferred_motion = None
         if key == curses.KEY_RESIZE:
             screen.clearok(True)
             continue
-        expired = time.monotonic() >= count_until
+        expired = not replaying and time.monotonic() >= count_until
         if count and page in LIST_PAGES and (expired or key == curses.KEY_MOUSE):
             count, count_origin, message = 0, None, ""
         if pending_line and (expired or key not in (-1, ord("g"))):
@@ -2247,6 +2251,16 @@ def run_dashboard(screen, settings, autosave, usage=None):
             key = curses.KEY_ENTER
         if key == -1:
             continue
+        # Digits act immediately, but a completed Vim motion uses the list as
+        # it was before the prefix. Rebuild it before resolving row positions.
+        if (page in LIST_PAGES and (count or pending_line) and expanded != folds_before_count
+                and key in (*LIST_JUMP_KEYS, ord("j"), ord("k"), curses.KEY_DOWN, curses.KEY_UP)):
+            expanded = folds_before_count.copy()
+            if count_origin is not None:
+                cursors[page] = count_origin
+            deferred_motion = key
+            refresh_at = 0
+            continue
         section = row_page(pages, page, selected, rows) if rows else None
         limit = sys.maxsize if page in LIST_PAGES else 999
         if pending_line and key == ord("g") and page in LIST_PAGES:
@@ -2256,14 +2270,16 @@ def run_dashboard(screen, settings, autosave, usage=None):
             continue
         new_count = count_digit(count, key, limit=limit)
         if page in LIST_PAGES and (new_count is not None or key == ord("0")):
-            if not count and rows:
-                count_origin = keys[selected]
+            if not count:
+                count_origin = keys[selected] if rows else None
+                folds_before_count = expanded.copy()
             # Single keys act now. A following Vim motion still uses its original row.
             digit = key - ord("0")
             targets = tuple(jump_numbers)
             target = digit or 10
             if target <= len(targets):
-                cursors[page] = keys[targets[target - 1]]
+                if select_node(pages, page, rows, targets[target - 1], records, cursors, expanded):
+                    refresh_at = 0
             count = new_count or 0
             count_until = time.monotonic() + 1.0
             message = str(count) if count >= 10 else ""
@@ -2274,6 +2290,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
             continue
         counted, repeat = count, max(1, min(count, 999))
         if count:
+            if page in LIST_PAGES and key == ord("g") and count_origin in keys:
+                cursors[page] = count_origin
             if key in (ord("j"), ord("k"), curses.KEY_DOWN, curses.KEY_UP, 4, 21, curses.KEY_NPAGE, curses.KEY_PPAGE):
                 if count_origin in keys:
                     selected = keys.index(count_origin)
@@ -2387,7 +2405,9 @@ def run_dashboard(screen, settings, autosave, usage=None):
             pending_line = counted
             count_until = time.monotonic() + 1.0
             if jump_numbers:
-                cursors[page] = keys[tuple(jump_numbers)[min(counted, len(jump_numbers)) - 1]]
+                index = tuple(jump_numbers)[min(counted, len(jump_numbers)) - 1]
+                if select_node(pages, page, rows, index, records, cursors, expanded):
+                    refresh_at = 0
             message = ""
         elif rows and page != "card" and key in LIST_JUMP_KEYS:
             cursors[page] = keys[list_jump(key, selected, set(hits.values()), len(rows), counted)]

@@ -103,7 +103,7 @@ JUMP_HELP = (("g  G", "first or last row; 5G goes to row five"),
              ("C-u C-d", "half a screen up or down; PgUp PgDn a whole screen"))
 NUMBERED_JUMP_HELP = (("g  G", "first/last row; 10G selects row ten"), *JUMP_HELP[1:])
 NODE_HELP = ("Node shortcuts", (
-    ("1–9  0", "jump straight to a heading; 0 selects node ten"),
+    ("1–9  0", "jump to a heading; a run opens its cards. Press its number again to fold. 0 selects node ten."),
     ("10g", "select node ten"),
     ("10G  10gg", "select row ten, including unnumbered chats and children"),
     ("10j  10k", "move ten rows down or up from the start of the count"),
@@ -1826,6 +1826,23 @@ def list_jump_numbers(pages, page, rows):
     return nodes
 
 
+def select_node(pages, page, rows, index, records, cursors, expanded):
+    """Focus the node; report whether its run tree needs refreshing."""
+    row = rows[index]
+    same_node = cursors.get(page) == row["key"]
+    cursors[page] = row["key"]
+    if row_page(pages, page, index, rows) not in ("runs", "finished"):
+        return False
+    ident = run_ident(records, row)
+    if ident not in expanded:
+        expanded.add(ident)
+        return True
+    if same_node:
+        expanded.remove(ident)
+        return True
+    return False
+
+
 def list_row_gutter(indent, name_x, width, source):
     """Place the status cue, provider and name within the row indentation."""
     cue_x = 2 + indent
@@ -2989,6 +3006,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
     count_origin = None
     count_until = 0.0
     pending_line = 0
+    folds_before_count = set()
+    deferred_motion = None
     expanded = set()
     tree_cards = {}
     orch_rows = {}
@@ -3125,11 +3144,13 @@ def run_dashboard(screen, settings, autosave, usage=None):
         if page == "agents" and repo_tree.active and repo_tree.pending:
             timeout = min(timeout, 125)
         screen.timeout(min(timeout, 250) if usage and usage.refreshing else timeout)
-        key = screen.getch()
+        replaying = deferred_motion is not None
+        key = deferred_motion if replaying else screen.getch()
+        deferred_motion = None
         if key == curses.KEY_RESIZE:
             screen.clearok(True)
             continue
-        expired = time.monotonic() >= count_until
+        expired = not replaying and time.monotonic() >= count_until
         if count and page in LIST_PAGES and (expired or key == curses.KEY_MOUSE):
             count, count_origin, message = 0, None, ""
         if pending_line and (expired or key not in (-1, ord("g"))):
@@ -3183,6 +3204,16 @@ def run_dashboard(screen, settings, autosave, usage=None):
             key = curses.KEY_ENTER
         if key == -1:
             continue
+        # Digits act immediately, but a completed Vim motion uses the list as
+        # it was before the prefix. Rebuild it before resolving row positions.
+        if (page in LIST_PAGES and (count or pending_line) and expanded != folds_before_count
+                and key in (*LIST_JUMP_KEYS, ord("j"), ord("k"), curses.KEY_DOWN, curses.KEY_UP)):
+            expanded = folds_before_count.copy()
+            if count_origin is not None:
+                cursors[page] = count_origin
+            deferred_motion = key
+            refresh_at = 0
+            continue
         section = row_page(pages, page, selected, rows) if rows else None
         limit = sys.maxsize if page in LIST_PAGES else 999
         if pending_line and key == ord("g") and page in LIST_PAGES:
@@ -3192,14 +3223,16 @@ def run_dashboard(screen, settings, autosave, usage=None):
             continue
         new_count = count_digit(count, key, limit=limit)
         if page in LIST_PAGES and (new_count is not None or key == ord("0")):
-            if not count and rows:
-                count_origin = keys[selected]
+            if not count:
+                count_origin = keys[selected] if rows else None
+                folds_before_count = expanded.copy()
             # Single keys act now. A following Vim motion still uses its original row.
             digit = key - ord("0")
             targets = tuple(jump_numbers)
             target = digit or 10
             if target <= len(targets):
-                cursors[page] = keys[targets[target - 1]]
+                if select_node(pages, page, rows, targets[target - 1], records, cursors, expanded):
+                    refresh_at = 0
             count = new_count or 0
             count_until = time.monotonic() + 1.0
             message = str(count) if count >= 10 else ""
@@ -3210,6 +3243,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
             continue
         counted, repeat = count, max(1, min(count, 999))
         if count:
+            if page in LIST_PAGES and key == ord("g") and count_origin in keys:
+                cursors[page] = count_origin
             if key in (ord("j"), ord("k"), curses.KEY_DOWN, curses.KEY_UP, 4, 21, curses.KEY_NPAGE, curses.KEY_PPAGE):
                 if count_origin in keys:
                     selected = keys.index(count_origin)
@@ -3323,7 +3358,9 @@ def run_dashboard(screen, settings, autosave, usage=None):
             pending_line = counted
             count_until = time.monotonic() + 1.0
             if jump_numbers:
-                cursors[page] = keys[tuple(jump_numbers)[min(counted, len(jump_numbers)) - 1]]
+                index = tuple(jump_numbers)[min(counted, len(jump_numbers)) - 1]
+                if select_node(pages, page, rows, index, records, cursors, expanded):
+                    refresh_at = 0
             message = ""
         elif rows and page != "card" and key in LIST_JUMP_KEYS:
             cursors[page] = keys[list_jump(key, selected, set(hits.values()), len(rows), counted)]

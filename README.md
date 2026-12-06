@@ -118,8 +118,9 @@ selects the first listed chat; live run headings are numbered after it. Tree
 view numbers the repo headings instead, followed by the live runs. Individual
 chats, fleet/child orchestrators and cards have no labels. On Runs the labels
 belong to run headings. Press 1–9 to select that node immediately, 0 for node
-10, or a count followed by lowercase g for any node. Enter acts on the selected
-item. Use ↑ and ↓ to move between visible headings and chats.
+10, or a count followed by lowercase g for any node. A run shortcut selects
+the run and opens its cards. Press it again on the selected run to fold them.
+Enter still toggles the selected run. Use ↑ and ↓ to move between visible headings and chats.
 On a heading, Enter toggles it, ← collapses it, and → expands it or selects
 its first chat if it is already expanded. On a chat, ← closes an open preview
 or returns to the heading. Linked worktrees share a heading with their main
