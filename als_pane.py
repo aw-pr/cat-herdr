@@ -22,13 +22,13 @@ from als_runs import (active_runs, card_progress, failure_card, finished_runs, o
                       run_figures, stage_models)
 from src.cat_herdr import saved
 from src.cat_herdr.als_pane import (CARD_COLUMNS_HELP, CARD_STATES, MODEL_HELP, NODE_HELP, NUMBERED_JUMP_HELP, REPO_TREE_HELP, RESTORE_HELP, SAVE_HELP, SCROLL_HELP,
-                                    AgentRepoTree, agent_row_fields,
+                                    SESSION_COLUMNS_HELP, AgentRepoTree, agent_row_fields,
                                     card_cells, card_detail_lines, card_header_text, card_layout, chat_detail_fields,
                                     card_row_text, card_status, card_try, edge_card_columns, last_turn, list_jump_numbers,
                                     list_row_gutter, model_span, open_chat_in_tmux, run_row_models,
                                     paint_card_header, paint_card_row, paint_orchestrator_row, paint_subscription_header,
-                                    reopen_identity, restore_page, run_model_details,
-                                    seat_states, select_node, show_settings, show_subscription_usage)
+                                    paint_session_rows, read_tmux_sessions, reopen_identity, restore_page, run_model_details,
+                                    seat_states, select_node, session_caption, session_chats, show_settings, show_subscription_usage)
 from src.cat_herdr.native import merge_rows, pane_hints, published_identity, snapshots
 from src.cat_herdr.usage import Usage, session_usage
 from src.cat_herdr.config import Settings, dashboard_settings
@@ -201,6 +201,7 @@ PAGE_HELP = {
             ("x", "close the session, after y/n"),
             ("", "The dashboard's own session is protected."),
         )),
+        SESSION_COLUMNS_HELP,
         BACK_TMUX_HELP,
         TMUX_HELP,
     ),
@@ -469,28 +470,7 @@ def paint_window(panes, caller, top, height, width, previous):
 
 
 def tmux_sessions():
-    caller = os.environ.get("TMUX_PANE") if os.environ.get("TMUX") else None
-    fields = ("session_id", "session_name", "session_attached", "window_index", "window_name",
-              "window_active", "pane_id", "pane_index", "pane_active", "pane_current_command", "pane_left", "pane_top", "pane_width", "pane_height", "window_zoomed_flag")
-    fmt = "\t".join("#{" + field + "}" for field in fields)
-    sessions = {}
-    protected = set()
-    for row in output("tmux", "list-panes", "-aF", fmt).splitlines():
-        parts = row.split("\t", len(fields) - 1)
-        if len(parts) != len(fields):
-            continue
-        sid, name, attached, wi, window, active, pane, pi, foremost, command, x, y, w, h, zoomed = parts
-        item = sessions.setdefault(sid, dict(name=name, attached=attached, windows={}, pane=None))
-        if active == "1":
-            item["window"] = f"{wi}: {window}"
-            if zoomed != "1" or foremost == "1":
-                item["windows"][pane] = (pane, int(x), int(y), int(w), int(h))
-        if active == foremost == "1":
-            item["pane"] = pane
-            item["command"] = command
-        if pane == caller:
-            protected.add(sid)
-    return sessions, protected
+    return read_tmux_sessions(output)
 
 
 def attachment_ink(item, palette):
@@ -658,11 +638,8 @@ def manage_sessions(screen, palette, cctop=True, preselect=None):
     preselect_pending = preselect is not None
     while True:
         if time.monotonic() >= refresh_activity:
-            activity = {}
-            for row in session_snapshot(cctop)[0]:
-                pane = row.get("tmux")
-                if pane:
-                    activity.setdefault(pane["session"], set()).add(row["status"])
+            rows, records, _ = session_snapshot(cctop)
+            chats = session_chats(rows, records)
             refresh_activity = time.monotonic() + 2
         sessions, protected = tmux_sessions()
         ids = list(sessions)
@@ -688,35 +665,15 @@ def manage_sessions(screen, palette, cctop=True, preselect=None):
         stride = 2 if width < 26 and height >= 4 else 1
         capacity = min(len(ids), max(1, (height // 2 if height >= 8 else height - 2) // stride))
         start = max(0, index - capacity + 1)
-        name_x = 11 if width >= 40 else 4
-        status_x = max(name_x + 2, min(name_x + 28, width - 18))
-        for offset, sid in enumerate(ids[start:start + capacity]):
-            y = 1 + offset * stride
-            item = sessions[sid]
-            states = activity.get(item["name"], set())
-            status = next((key for key in STATES if key in states), None)
-            label, symbol, color = STATES.get(status, UNKNOWN) if states else ("", "·", curses.COLOR_WHITE)
-            attachment = "detached" if item["attached"] == "0" else "attached"
-            name_room = (width if stride == 2 else status_x - 1) - name_x
-            name = fit(item["name"], max(1, name_room))
-            line(y, 0, "›" if sid == selected else "", bold)
-            line(y, 2, symbol, palette.get(color, 0))
-            if name_x == 11:
-                command = item.get("command", "")
-                line(y, 4, fit(PROVIDERS.get(command, command), 6), dim)
-            line(y, name_x, name, palette.get(color, 0) | (bold if sid == selected else 0))
-            x = 0 if stride == 2 else status_x
-            line(y + stride - 1, x, label, palette.get(color, 0))
-            line(y + stride - 1, x + 9, attachment, attachment_ink(item, palette))
+        now = datetime.now(timezone.utc)
+        visible = [(sid, sessions[sid]) for sid in ids[start:start + capacity]]
+        paint_session_rows(line, visible, selected, chats, palette, width, stride, now)
         if not selected:
             line(1, 0, "No tmux sessions", dim)
         elif height >= 8:
             item = sessions[selected]
             y = capacity * stride + 1
-            caption = f"─ {item['name']} · {item.get('window', '')} "
-            if selected in protected:
-                caption += "· here "
-            line(y, 0, caption.ljust(width, "─"), dim)
+            line(y, 0, session_caption(item, selected in protected, width, now), dim)
         prompt = f"Kill {pending[1]}? y/n" if pending else "? Help  " + (notice or "Esc back  x close ↵ jump q")
         line(height - 1, 0, prompt)
         layout = (height, width, capacity)

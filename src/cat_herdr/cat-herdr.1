@@ -69,7 +69,13 @@ Manage's first session, falling back there too if that session has since
 gone. Manage lists every tmux session, with or without an agent. Up/Down or
 k/j select a session and its preview follows, Enter jumps to or attaches it,
 x then y closes it, and Esc or b goes back. The session hosting the dashboard
-is protected.
+is protected. Rows show the provider or pane command, name, activity age, model
+and effort, status, tokens, context left and attachment where available. The
+active pane's chat supplies the age, model and figures, with the most recent chat
+in the session used when that pane has no chat. Status is the most urgent chat
+status. Sessions without a chat use tmux activity for age. Narrow panes hide some
+columns. The selected session's caption shows how long ago it was last attached,
+when known.
 By default the chat list shows chats with a tmux pane. Press
 .B u
 to show or hide the other chats. Tmux chats come first, and each group

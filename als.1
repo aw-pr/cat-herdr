@@ -41,9 +41,13 @@ pane, n to open the selected session in a new tmux split, and q to quit.
 Press
 .B S
 on the Agents page to save chats with a tmux pane.
-The main view colours session names by attachment. Management colours names by
-agent activity and shows the activity followed by attached (green) or detached
-(orange, or yellow on basic terminals).
+The main view colours session names by attachment. Manage colours names by
+agent status and shows the provider or pane command, name, activity age,
+model and effort, status, tokens, context left and attachment where available.
+Attached is green and detached is orange (yellow on basic terminals).
+Age, model and figures come from the active pane's chat or the most recent chat
+in the session. Status is the most urgent chat status. Sessions without a chat
+use tmux activity for age. Narrow panes hide some columns.
 The live tmux preview starts hidden. The first Down or j on the top row opens
 it without moving the selection when a preview fits. Further presses move the
 selection and the preview follows. Right opens the preview. Left hides it and
@@ -112,7 +116,8 @@ H, M and L to the top, middle and bottom row on screen, Ctrl-u and Ctrl-d
 half a screen, and PgUp and PgDn a whole screen.
 Press m to manage all tmux sessions, opening on the selected chat's own
 session when it has one. Use j/k or the arrows to inspect a
-session's windows, panes and live preview. Use x then y to close the selected session,
+session's windows, panes and live preview. The caption shows how long ago the
+selected session was last attached, when known. Use x then y to close the selected session,
 Enter to jump, and Esc or b to go back. The session hosting the dashboard is protected.
 Alerts show local date and time (DD/MM HH:MM). Press r for the runs view, which lists every finished run
 below the live ones, a for all outstanding alerts of any age, or o for

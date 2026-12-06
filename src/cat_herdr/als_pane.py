@@ -97,6 +97,13 @@ TMUX_HELP = ("Tmux", (
     ("C-b C-b d", "detach a nested view: send the outer prefix (Ctrl-b by default) first"),
     ("", "Check your bindings with tmux list-keys -T prefix."),
 ))
+SESSION_COLUMNS_HELP = ("Session rows", (
+    ("", "Rows show the provider or pane command, name, activity age, model and effort, status, "
+         "tokens, context left and attachment where available. Narrow panes hide some columns."),
+    ("", "Chat details come from the active pane's chat, or the most recent chat in the session. "
+         "Status shows the most urgent chat. Sessions without a chat use tmux activity for age."),
+    ("", "The selected session's caption shows when it was last attached, when known."),
+))
 COUNT_HELP = ("3j  3↓", "a count before a move repeats it, as in vim")
 JUMP_HELP = (("g  G", "first or last row; 5G goes to row five"),
              ("H M L", "top, middle or bottom row on screen"),
@@ -265,6 +272,7 @@ PAGE_HELP = {
             ("x", "close the session, after y/n"),
             ("", "The dashboard's own session is protected."),
         )),
+        SESSION_COLUMNS_HELP,
         BACK_TMUX_HELP,
         TMUX_HELP,
     ),
@@ -633,9 +641,14 @@ def paint_window(panes, caller, top, height, width, previous):
 
 
 def tmux_sessions():
+    return read_tmux_sessions(output)
+
+
+def read_tmux_sessions(output):
     caller = os.environ.get("TMUX_PANE") if os.environ.get("TMUX") else None
-    fields = ("session_id", "session_name", "session_attached", "window_index", "window_name",
-              "window_active", "pane_id", "pane_index", "pane_active", "pane_current_command", "pane_left", "pane_top", "pane_width", "pane_height", "window_zoomed_flag")
+    fields = ("session_id", "session_name", "session_attached", "session_activity", "session_last_attached",
+              "window_index", "window_name", "window_active", "pane_id", "pane_index", "pane_active",
+              "pane_current_command", "pane_left", "pane_top", "pane_width", "pane_height", "window_zoomed_flag")
     fmt = "\t".join("#{" + field + "}" for field in fields)
     sessions = {}
     protected = set()
@@ -643,8 +656,10 @@ def tmux_sessions():
         parts = row.split("\t", len(fields) - 1)
         if len(parts) != len(fields):
             continue
-        sid, name, attached, wi, window, active, pane, pi, foremost, command, x, y, w, h, zoomed = parts
-        item = sessions.setdefault(sid, dict(name=name, attached=attached, windows={}, pane=None))
+        (sid, name, attached, activity, last_attached, wi, window, active, pane, _pi, foremost,
+         command, x, y, w, h, zoomed) = parts
+        item = sessions.setdefault(sid, dict(name=name, attached=attached, windows={}, pane=None,
+                                             activity=activity, last_attached=last_attached))
         if active == "1":
             item["window"] = f"{wi}: {window}"
             if zoomed != "1" or foremost == "1":
@@ -902,6 +917,105 @@ def restore_page(screen, plan_now, settings=Settings(), *, autometta_available=F
             offset = page_offset(key, offset, max(1, capacity), last)
 
 
+def session_chats(rows, records):
+    chats = defaultdict(list)
+    for row in rows:
+        pane = row.get("tmux")
+        if pane:
+            chats[pane["session"]].append((row, records.get(row["key"], {})))
+    return chats
+
+
+def tmux_session_age(value, now):
+    try:
+        seconds = int(value)
+        if seconds > 0:
+            return list_age(datetime.fromtimestamp(seconds, timezone.utc).isoformat(), now)
+    except (TypeError, ValueError, OverflowError, OSError):
+        pass
+    return ""
+
+
+def session_caption(item, protected, width, now):
+    title = f"─ {item['name']} · {item.get('window', '')}"
+    suffix = " · here" if protected else ""
+    last_attached = tmux_session_age(item.get("last_attached"), now)
+    if last_attached:
+        suffix += f" · last attached {last_attached} ago"
+        if width - len(suffix) > 3:
+            title = fit(title, width - len(suffix))
+    return (title + suffix + " ").ljust(width, "─")
+
+
+def session_row(item, chats, now):
+    name = item["name"]
+    if not chats:
+        command = item.get("command", "")
+        source = "" if re.fullmatch(r"[0-9.]+", command) else command
+        return dict(key=name, name=name, status=None), {}, source, tmux_session_age(item.get("activity"), now)
+    states = {row["status"] for row, _ in chats}
+    status = next((key for key in STATES if key in states), "unknown")
+    oldest = datetime.min.replace(tzinfo=timezone.utc)
+    _, record = max(chats, key=lambda chat: (
+        chat[0]["tmux"].get("pane") == item.get("pane"),
+        activity_time(chat[1].get("last_activity")) or oldest,
+    ))
+    return dict(key=name, name=name, status=status), record, record.get("source") or "", list_age(
+        record.get("last_activity"), now)
+
+
+def paint_session_rows(line, items, selected, chats, palette, width, stride, now):
+    rows, records, sources, ages = [], {}, {}, {}
+    for i, (_, item) in enumerate(items):
+        row, record, sources[i], ages[i] = session_row(item, chats.get(item["name"], ()), now)
+        rows.append(row)
+        records[row["key"]] = record
+
+    name_x = 11 if width >= 40 else 4
+    attachment_x = width - len("detached") - 1
+    narrow = width < 26
+    if not narrow:
+        end = attachment_x - 1
+        label_width = max((len(STATES.get(row["status"], UNKNOWN)[0]) for row in rows), default=0)
+        status_x = min(name_x + 28, end - label_width)
+        age_room = min(8, max(0, status_x - name_x - 2 - 8)) if any(ages.values()) else 0
+        name_room = status_x - name_x - age_room - 2
+        figures, models, columns = agent_row_fields(
+            range(len(rows)), rows, records, lambda i: name_x, width, {}, lambda i: end,
+            lambda i, label: (status_x, age_room, name_room),
+            lambda i: session_usage(records[rows[i]["key"]]), ages, uniform=True)
+
+    bold, dim = curses.A_BOLD, curses.A_DIM
+    for i, (sid, item) in enumerate(items):
+        y = 1 + i * stride
+        row = rows[i]
+        status = row["status"]
+        label, symbol, color = STATES.get(status, UNKNOWN) if status else ("", "·", curses.COLOR_WHITE)
+        ink = palette.get(color, 0)
+        attachment = "detached" if item["attached"] == "0" else "attached"
+        line(y, 0, "›" if sid == selected else "", bold)
+        line(y, 2, symbol, ink)
+        if narrow:
+            x = 0 if stride == 2 else max(name_x + 2, width - 18)
+            room = width - name_x if stride == 2 else x - 1 - name_x
+            line(y, name_x, fit(row["name"], max(1, room)), ink | (bold if sid == selected else 0))
+            line(y + stride - 1, x, label, ink)
+            line(y + stride - 1, x + 9, attachment, attachment_ink(item, palette))
+            continue
+        if name_x == 11:
+            line(y, 4, fit(PROVIDERS.get(sources[i], sources[i]), 6), dim)
+        line(y, name_x, name_layout(printable(row["name"]), name_room), ink | (bold if sid == selected else 0))
+        label_x, age_x = columns.get(i, (status_x, status_x - age_room))
+        if age_room == 8 and ages[i]:
+            line(y, age_x + 6 - len(ages[i]), ages[i], dim)
+        if i in models:
+            line(y, *models[i], dim)
+        line(y, label_x, label, ink)
+        if i in figures:
+            line(y, *figures[i], dim)
+        line(y, attachment_x, attachment, attachment_ink(item, palette))
+
+
 def manage_sessions(screen, palette, cctop=True, preselect=None):
     caller = os.environ.get("TMUX_PANE")
     previous = {}
@@ -913,11 +1027,8 @@ def manage_sessions(screen, palette, cctop=True, preselect=None):
     preselect_pending = preselect is not None
     while True:
         if time.monotonic() >= refresh_activity:
-            activity = {}
-            for row in session_snapshot(cctop)[0]:
-                pane = row.get("tmux")
-                if pane:
-                    activity.setdefault(pane["session"], set()).add(row["status"])
+            rows, records, _ = session_snapshot(cctop)
+            chats = session_chats(rows, records)
             refresh_activity = time.monotonic() + 2
         sessions, protected = tmux_sessions()
         ids = list(sessions)
@@ -943,35 +1054,15 @@ def manage_sessions(screen, palette, cctop=True, preselect=None):
         stride = 2 if width < 26 and height >= 4 else 1
         capacity = min(len(ids), max(1, (height // 2 if height >= 8 else height - 2) // stride))
         start = max(0, index - capacity + 1)
-        name_x = 11 if width >= 40 else 4
-        status_x = max(name_x + 2, min(name_x + 28, width - 18))
-        for offset, sid in enumerate(ids[start:start + capacity]):
-            y = 1 + offset * stride
-            item = sessions[sid]
-            states = activity.get(item["name"], set())
-            status = next((key for key in STATES if key in states), None)
-            label, symbol, color = STATES.get(status, UNKNOWN) if states else ("", "·", curses.COLOR_WHITE)
-            attachment = "detached" if item["attached"] == "0" else "attached"
-            name_room = (width if stride == 2 else status_x - 1) - name_x
-            name = fit(item["name"], max(1, name_room))
-            line(y, 0, "›" if sid == selected else "", bold)
-            line(y, 2, symbol, palette.get(color, 0))
-            if name_x == 11:
-                command = item.get("command", "")
-                line(y, 4, fit(PROVIDERS.get(command, command), 6), dim)
-            line(y, name_x, name, palette.get(color, 0) | (bold if sid == selected else 0))
-            x = 0 if stride == 2 else status_x
-            line(y + stride - 1, x, label, palette.get(color, 0))
-            line(y + stride - 1, x + 9, attachment, attachment_ink(item, palette))
+        now = datetime.now(timezone.utc)
+        visible = [(sid, sessions[sid]) for sid in ids[start:start + capacity]]
+        paint_session_rows(line, visible, selected, chats, palette, width, stride, now)
         if not selected:
             line(1, 0, "No tmux sessions", dim)
         elif height >= 8:
             item = sessions[selected]
             y = capacity * stride + 1
-            caption = f"─ {item['name']} · {item.get('window', '')} "
-            if selected in protected:
-                caption += "· here "
-            line(y, 0, caption.ljust(width, "─"), dim)
+            line(y, 0, session_caption(item, selected in protected, width, now), dim)
         prompt = f"Kill {pending[1]}? y/n" if pending else "? Help  " + (notice or "Esc back  x close ↵ jump q")
         line(height - 1, 0, prompt)
         layout = (height, width, capacity)
@@ -1905,7 +1996,8 @@ class AgentFieldSpace(NamedTuple):
     options: list
 
 
-def agent_row_fields(indices, rows, records, name_start, width, marks, row_end, row_columns, usage_for, ages):
+def agent_row_fields(indices, rows, records, name_start, width, marks, row_end, row_columns, usage_for, ages,
+                     *, uniform=False):
     """Fit complete chat fields with common model and status columns off the scroll edges."""
     figures, models, columns = {}, {}, {}
     ordinary, marked = {}, {}
@@ -1917,7 +2009,7 @@ def agent_row_fields(indices, rows, records, name_start, width, marks, row_end, 
         if status is None:
             continue
         listening = row.get("listening") is not False
-        usage = usage_for(i) if width >= 64 and listening else Usage()
+        usage = usage_for(i) if (uniform or width >= 64) and listening else Usage()
         figure = usage.compact() if listening else "not listening"
         context = Usage(remaining=usage.remaining).compact() if listening else figure
         edge = row_end(i)
@@ -1960,6 +2052,7 @@ def agent_row_fields(indices, rows, records, name_start, width, marks, row_end, 
         original = max(space.original_status for space in group.values())
         widths = {option.model_width for space in group.values() for option in space.options if option.model}
         candidates = widths | {max(size, original - start - 1) for size in widths}
+        has_model = [any(option.model for option in space.options) for space in group.values()]
         best = (0,)
         for size in sorted(candidates):
             status = start + size + 1
@@ -1972,6 +2065,13 @@ def agent_row_fields(indices, rows, records, name_start, width, marks, row_end, 
                 selected.append(choice)
             if len(selected) != len(group):
                 continue
+            if uniform:
+                # Resize the model column as a whole so neighbouring rows cannot trade detail.
+                rank = max((choice.rank for choice, modeled in zip(selected, has_model) if modeled), default=4)
+                if rank == 4:
+                    continue
+                selected = [next(option for option in space.options if option.rank == rank) if modeled else choice
+                            for space, choice, modeled in zip(group.values(), selected, has_model)]
             ranks = [option.rank for option in selected if option.model]
             score = (len(ranks), *(ranks.count(rank) for rank in range(4)), -abs(status - original))
             if score > best and ranks:

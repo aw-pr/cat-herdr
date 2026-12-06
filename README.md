@@ -180,6 +180,14 @@ cat-herdr restore
 
 `m` lists every tmux session, with or without an agent in it.
 
+Rows show the provider or pane command, session name, activity age, model and
+effort, status, tokens, context left and attachment, where available. The active
+pane's chat supplies the age, model and figures. If that pane has no chat, the
+most recent chat in the session supplies them. Status reflects the most urgent
+chat. Sessions without a chat use tmux activity for age. Narrow panes hide some
+columns. The selected session's caption shows how long ago it was last attached,
+when known.
+
 | Key | Action |
 | --- | --- |
 | `↑` `k`, `↓` `j` | Select a session. The preview follows. |

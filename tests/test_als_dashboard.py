@@ -2578,6 +2578,88 @@ class DashboardTests(unittest.TestCase):
                     pane.manage_sessions(screen, {}, preselect="ghost")
                 self.assertEqual(self.selected_session_name(screen), "alpha")
 
+    def manage_session_frame(self, pane, item, snapshot=((), {}, ""), width=100):
+        screen = Mock()
+        screen.getmaxyx.return_value = (12, width)
+        screen.getch.return_value = ord("q")
+        with patch.object(pane, "tmux_sessions", return_value=({"$1": item}, set())), \
+             patch.object(pane, "session_snapshot", return_value=snapshot), \
+             patch.object(pane, "paint_window"), \
+             patch.object(packaged_pane, "session_model", side_effect=lambda record: record.get("model", "")), \
+             patch.object(packaged_pane, "session_usage", side_effect=lambda record: record.get("usage", Usage())):
+            pane.manage_sessions(screen, {})
+        return painted(screen, width)
+
+    def test_manage_sessions_reads_plain_session_activity_and_last_attachment(self):
+        now = datetime.now(timezone.utc)
+        for pane in (als_pane, packaged_pane):
+            with self.subTest(renderer=pane.__name__):
+                fields = dict(session_id="$1", session_name="shell", session_attached="0", window_index="0",
+                              window_name="main", window_active="1", pane_id="%1", pane_index="0", pane_active="1",
+                              pane_current_command="zsh", pane_left="0", pane_top="0", pane_width="60",
+                              pane_height="20", window_zoomed_flag="0",
+                              session_activity=str(int((now - timedelta(hours=2, seconds=10)).timestamp())),
+                              session_last_attached=str(int((now - timedelta(days=1, seconds=10)).timestamp())))
+                with patch.object(pane, "output", side_effect=lambda *args: "\t".join(
+                        fields[field[2:-1]] for field in args[-1].split("\t"))):
+                    sessions, _ = pane.tmux_sessions()
+                frame = self.manage_session_frame(pane, sessions["$1"])
+                self.assertRegex(frame[1], r"zsh\s+shell\s+2h0m\s+detached$")
+                self.assertIn("last attached 1d0h ago", frame[2])
+
+    def test_manage_sessions_renders_claude_and_codex_observations(self):
+        stamp = (datetime.now(timezone.utc) - timedelta(minutes=3, seconds=10)).isoformat()
+        for source, provider, command, model in (
+            ("cc", "Claude", "2.1.34", "Opus 5.5 H"),
+            ("codex", "Codex", "node", "GPT-6.2 Sol M"),
+        ):
+            for pane in (als_pane, packaged_pane):
+                with self.subTest(provider=provider, renderer=pane.__name__):
+                    item = dict(name="work", command=command, attached="1", pane="%1", windows={},
+                                activity="1", last_attached="0")
+                    rows = [dict(key="chat", status="waiting_input", tmux=dict(session="work", pane="%1"))]
+                    records = {"chat": dict(source=source, model=model, usage=Usage(1200, 60), last_activity=stamp)}
+                    snapshot = (rows, records, "")
+                    frame = self.manage_session_frame(pane, item, snapshot)
+                    self.assertIn(provider, frame[1])
+                    self.assertNotIn(command, frame[1])
+                    self.assertIn(f"3m {model}", frame[1])
+                    self.assertRegex(frame[1], r"reply\s+1k 60% attached$")
+                    self.assertNotIn("last attached", frame[2])
+
+    def test_manage_sessions_uses_most_recent_chat_when_active_pane_is_a_shell(self):
+        now = datetime.now(timezone.utc)
+        item = dict(name="work", command="zsh", attached="0", pane="%1", windows={})
+        rows = [dict(key="recent", status="idle", tmux=dict(session="work", pane="%2")),
+                dict(key="urgent", status="working", tmux=dict(session="work", pane="%3"))]
+        records = {
+            "recent": dict(source="cc", model="Opus 5.5 L", usage=Usage(800, 78),
+                           last_activity=(now - timedelta(minutes=8, seconds=10)).isoformat()),
+            "urgent": dict(source="codex", model="GPT-6.2 Sol H",
+                           last_activity=(now - timedelta(hours=1)).isoformat()),
+        }
+        frame = self.manage_session_frame(packaged_pane, item, (rows, records, ""))
+        self.assertRegex(frame[1], r"Claude\s+work\s+8m\s+Opus 5\.5 L\s+working\s+800 78% detached$")
+
+    def test_manage_sessions_leaves_missing_tmux_times_blank(self):
+        item = dict(name="shell", command="zsh", attached="0", pane="%1", windows={})
+        frame = self.manage_session_frame(packaged_pane, item)
+        self.assertRegex(frame[1], r"zsh\s+shell\s+detached$")
+        self.assertNotIn("last attached", frame[2])
+
+    def test_manage_sessions_reserves_attachment_on_narrow_panes(self):
+        item = dict(name="work", attached="0", pane="%1", windows={})
+        rows = [dict(key="chat", status="waiting_input", tmux=dict(session="work", pane="%1"))]
+        records = {"chat": dict(source="codex", model="GPT-6.2 Sol M", usage=Usage(46_700_000, 61))}
+        snapshot = (rows, records, "")
+        for width in (40, 26):
+            with self.subTest(width=width):
+                frame = self.manage_session_frame(packaged_pane, item, snapshot, width)
+                self.assertRegex(frame[1], r"work\s+.*reply\s+detached$")
+        frame = self.manage_session_frame(packaged_pane, item, snapshot, 24)
+        self.assertTrue(frame[1].endswith("work"))
+        self.assertEqual(frame[2], "reply    detached")
+
     def _write_cost_log(self, repo, receipts):
         (repo / "state").mkdir(parents=True, exist_ok=True)
         (repo / "state/cost-log.jsonl").write_text("".join(json.dumps(r) + "\n" for r in receipts))
