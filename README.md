@@ -132,6 +132,10 @@ A Codex chat is saved only when a status feed reports it. Press `s` in Help
 to set one up. OpenCode and Pi chats are skipped. The file is
 `saved-chats.json` in Cat Herdr's state directory.
 
+The dashboard saves automatically when it starts, when it quits and every
+half hour. After a reboot it keeps the earlier save until you restore the
+waiting chats with `R` or make a new save with `S`.
+
 `R` lists the saved chats first and opens nothing until you press `y`. Each chat
 reopens in a tmux session of its old name and in its old folder. When a session
 of that name already exists, the chat opens in a new window of it, and nothing

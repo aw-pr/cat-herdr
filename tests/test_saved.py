@@ -37,6 +37,8 @@ class Tmux:
             out = "".join(f"{pane}\n" for pane in self.created if pane not in self.closes)
         elif words[0] == "list-panes":
             out = "".join(f"{pane} {mark}\n" for pane, mark in self.marks.items())
+        elif words[0] == "display-message":
+            out = " sock:1 \n"
         elif words[0] in ("new-session", "new-window"):
             if words[0] == "new-window" and words[words.index("-t") + 1].strip("=:") not in self.sessions:
                 return subprocess.CompletedProcess(argv, 1, "", "no session")
@@ -163,7 +165,9 @@ class RestoreTests(unittest.TestCase):
         tmux = self.tmux()
         saved.restore_chats(saved.restore_plan([], {}))
         self.assertEqual({call[1] for call in tmux.calls},
-                         {"list-panes", "list-sessions", "new-session", "set-option"})
+                         {"list-panes", "list-sessions", "new-session", "set-option", "display-message"})
+        self.assertEqual([call for call in tmux.calls if call[1] == "display-message"],
+                         [["tmux", "display-message", "-p", "#{socket_path}:#{pid}"]])
         self.assertEqual(json.loads(self.path.read_text())["chats"], saved.read_save()[1])
 
     def test_check_waits_one_second_and_counts_closed_panes(self):
@@ -258,16 +262,19 @@ class RestoreTests(unittest.TestCase):
         code, _, err = self.command()
         self.assertEqual((code, err), (1, "No saved chats\n"))
         self.seed([self.chat("claude", A, "web", "a", "one"), self.chat("claude", B, "web", "gone", "two")])
+        before = self.path.read_text()
         tmux = self.tmux()
         code, out, _ = self.command("-n")
         self.assertEqual(code, 0)
         self.assertEqual(tmux.changes(), [])
+        self.assertEqual(self.path.read_text(), before)
         self.assertTrue(out.splitlines()[0].startswith("open ") and out.splitlines()[1].startswith("no folder"))
         code, out, _ = self.command()
         lines = out.splitlines()
         self.assertEqual(code, 0)
         self.assertTrue(lines[0].startswith("opened") and lines[1].startswith("no folder"))
         self.assertEqual(lines[-2:], ["Opened 1 chat", "tmux attach -t web"])
+        self.assertEqual(json.loads(self.path.read_text()), dict(json.loads(before), tmux_server="sock:1"))
 
 
 if __name__ == "__main__":

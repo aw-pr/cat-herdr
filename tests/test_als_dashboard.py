@@ -190,7 +190,7 @@ class SaveChatsTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), b"old save\n")
         self.assertEqual(list(self.state.iterdir()), [self.path])
 
-    def dashboard(self, pane, rows, records, keys, *, autometta=False):
+    def dashboard(self, pane, rows, records, keys, *, autometta=False, clock=None):
         screen = Mock()
         screen.getmaxyx.return_value = (24, 100)
         frames, pending = [], iter(keys)
@@ -198,7 +198,10 @@ class SaveChatsTests(unittest.TestCase):
         def read_key():
             frames.append(painted(screen, 100))
             screen.addstr.reset_mock()
-            return next(pending, ord("q"))
+            key = next(pending, ord("q"))
+            if isinstance(key, KeyboardInterrupt):
+                raise key
+            return key
 
         screen.getch.side_effect = read_key
         with patch.object(pane.curses, "curs_set"), patch.object(pane.curses, "mousemask"), \
@@ -210,9 +213,10 @@ class SaveChatsTests(unittest.TestCase):
              patch.object(pane, "finished_runs", return_value=[]), \
              patch.object(pane, "current_alerts", return_value=[]), \
              patch.object(pane, "orchestrators", return_value={}), \
-             patch.object(pane.time, "monotonic", return_value=0):
+             patch.object(pane.time, "monotonic", side_effect=clock, return_value=0):
             pane.run(screen, pane.Settings(autometta=autometta))
-        snapshot.assert_called_once()
+        if clock is None:
+            snapshot.assert_called_once()
         return ["\n".join(frame.values()) for frame in frames]
 
     def test_dashboard_save_messages(self):
@@ -238,12 +242,119 @@ class SaveChatsTests(unittest.TestCase):
     def test_save_key_does_nothing_on_the_runs_page(self):
         row = self.row("dev", source="codex", cwd="/project")
         for pane in (als_pane, packaged_pane):
-            with self.subTest(pane=pane.__name__):
-                _, runs, after = self.dashboard(pane, [row], {"dev": dict(harness_session_id="feed-id")},
-                                                list(map(ord, "rS")), autometta=True)
+            with self.subTest(pane=pane.__name__), patch.object(saved, "write_save", wraps=saved.write_save) as write:
+                def keys():
+                    yield ord("r")
+                    yield ord("S")
+                    write.assert_called_once()
+                    yield ord("q")
+
+                _, runs, after = self.dashboard(pane, [row], {"dev": dict(harness_session_id="feed-id")}, keys(),
+                                                autometta=True)
                 self.assertIn("No Autometta runs", runs)
                 self.assertEqual(runs, after)
-                self.assertFalse(self.path.exists())
+                self.assertEqual(write.call_count, 2)
+
+    def test_start_half_hour_and_manual_save_reset(self):
+        row = self.row("dev", source="codex", cwd="/project")
+        records = {"dev": dict(harness_session_id="feed-id")}
+        for pane in (als_pane, packaged_pane):
+            clock = Mock(return_value=0)
+            with self.subTest(pane=pane.__name__), patch.object(saved, "write_save", wraps=saved.write_save) as write:
+                def keys():
+                    write.assert_called_once()
+                    for when, key, writes in ((1798, -1, 1), (1800, -1, 2), (1900, ord("S"), 3),
+                                              (3698, -1, 3), (3700, -1, 4)):
+                        clock.return_value = when
+                        yield key
+                        self.assertEqual(write.call_count, writes)
+                    yield ord("q")
+
+                frames = self.dashboard(pane, [row], records, keys(), clock=clock)
+                self.assertEqual(write.call_count, 5)
+                self.assertNotIn("Saved", frames[0])
+                self.assertNotIn("Saved", frames[2])
+
+    def test_quit_and_interrupt_save_from_the_last_snapshot(self):
+        row = self.row("dev", source="codex", cwd="/project")
+        records = {"dev": dict(harness_session_id="feed-id")}
+        for pane in (als_pane, packaged_pane):
+            for key in (ord("q"), 3, KeyboardInterrupt()):
+                raised = isinstance(key, KeyboardInterrupt)
+                with (
+                    self.subTest(pane=pane.__name__, key=key),
+                    patch.object(saved, "write_save", wraps=saved.write_save) as write,
+                ):
+                    def run():
+                        self.dashboard(pane, [row], records, [ord("r"), key], autometta=True)
+
+                    if raised:
+                        with self.assertRaises(KeyboardInterrupt):
+                            run()
+                    else:
+                        run()
+                    self.assertEqual(write.call_count, 2)
+                    self.assertEqual(write.call_args.args[1]["chats"][0]["session_id"], "feed-id")
+
+    def test_automatic_save_guards_and_manual_overwrite(self):
+        row = self.row("dev", source="codex", cwd="/project", key="tmux:sock:1:%1:4000")
+        records = {"dev": dict(harness_session_id="feed-id")}
+        for pane in (als_pane, packaged_pane):
+            for rows, server, session_id, manual, allowed in (
+                ([], "sock:1", "old-id", False, False),
+                ([row], "elsewhere:2", "old-id", False, False),
+                ([row], "elsewhere:2", "old-id", True, False),
+                ([row], "elsewhere:2", "feed-id", False, True),
+                ([row], "sock:1", "old-id", False, True),
+            ):
+                with (
+                    self.subTest(pane=pane.__name__, server=server, session_id=session_id, manual=manual),
+                    patch.object(saved, "pane_marks", return_value={}),
+                    patch.object(saved, "write_save", wraps=saved.write_save) as write,
+                ):
+                    chat = dict(provider="codex", session_id=session_id, tmux_session="dev", folder="/missing", name="dev")
+                    self.state.mkdir(parents=True, exist_ok=True)
+                    self.path.write_text(json.dumps(dict(version=1, tmux_server=server, chats=[chat], not_saved=[])))
+                    before = self.path.read_bytes()
+                    clock = Mock(return_value=0)
+
+                    def keys():
+                        self.assertEqual(write.call_count, int(allowed))
+                        clock.return_value = 1800
+                        yield -1
+                        self.assertEqual(write.call_count, 2 * int(allowed))
+                        if manual:
+                            yield ord("S")
+                            write.assert_called_once()
+                        yield ord("q")
+
+                    self.dashboard(pane, rows, records, keys(), clock=clock)
+                    if allowed or manual:
+                        self.assertEqual(json.loads(self.path.read_text())["chats"][0]["session_id"], "feed-id")
+                    else:
+                        write.assert_not_called()
+                        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_automatic_save_error_clears_at_the_next_key_and_is_shown_once(self):
+        row = self.row("dev", source="codex", cwd="/project")
+        for pane in (als_pane, packaged_pane):
+            clock = Mock(return_value=0)
+
+            def keys():
+                yield -1
+                yield ord("u")
+                clock.return_value = 1800
+                yield -1
+                yield ord("q")
+
+            with (
+                self.subTest(pane=pane.__name__),
+                patch.object(saved, "write_save", side_effect=PermissionError("permission denied")) as write,
+            ):
+                frames = self.dashboard(pane, [row], {"dev": dict(harness_session_id="feed-id")}, keys(), clock=clock)
+                self.assertEqual(write.call_count, 3)
+                message = "Could not save chats: permission denied"
+                self.assertEqual([message in frame for frame in frames], [True, True, False, False])
 
 
 class SessionUsageTests(unittest.TestCase):

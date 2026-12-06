@@ -98,27 +98,32 @@ def row_chat(row, record, marks=None):
     return provider, session_id, registry
 
 
-def save_chats(rows, records):
+def save_chats(rows, records, *, automatic_plan=None):
     path = save_path()
     chats, not_saved = [], []
     server = ""
-    marks = None
+    marks = automatic_plan.get("marks") if automatic_plan is not None else None
+    live = set()
     for row in sorted((row for row in rows if row.get("tmux")), key=pane_order):
         pane = row["tmux"]
         record = records.get(row["key"], {})
-        provider, session_id, registry = row_chat(row, record, marks)
+        # Pane IDs are local to a server. A thin snapshot can supply a feed ID
+        # without enough information to attribute a tmux mark to its pane.
+        can_read_mark = automatic_plan is None or bool(tmux_server(pane))
+        provider, session_id, registry = row_chat(row, record, marks if can_read_mark else None)
         chat = dict(provider=provider, tmux_session=pane.get("session") or "", name=row["name"])
         if provider not in ("claude", "codex"):
             not_saved.append(dict(chat, reason="provider not covered"))
             continue
 
-        if not session_id and marks is None and path.exists():
+        if not session_id and can_read_mark and marks is None and path.exists():
             marks = pane_marks()
             provider, session_id, registry = row_chat(row, record, marks)
         if not session_id:
             not_saved.append(dict(chat, reason="no session id"))
             continue
 
+        live.add(f"{provider}:{session_id}")
         folders = (registry.get("cwd"), record.get("project_path"), pane.get("cwd"))
         folder = next((value for value in folders if isinstance(value, str) and os.path.isabs(value)), "")
         if not folder:
@@ -129,28 +134,63 @@ def save_chats(rows, records):
             server = tmux_server(pane)
         chats.append(dict(chat, session_id=session_id, folder=folder))
 
+    if chats and automatic_plan is not None and waiting_chats(path, server, automatic_plan, live, marks):
+        return path, [], not_saved
     if chats:
         saved_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
         write_save(path, dict(version=1, saved_at=saved_at, tmux_server=server, chats=chats, not_saved=not_saved))
     return path, chats, not_saved
 
 
+class DashboardAutosave:
+    def __init__(self):
+        self.snapshot = None
+        self.plan = {}
+        self.last_attempt = None
+        self.error_shown = False
+
+    def remember(self, rows, records):
+        self.snapshot = rows, records
+        self.plan = {}
+
+    def refresh(self):
+        self.plan = restore_plan(*self.snapshot)
+        if self.last_attempt is not None and time.monotonic() - self.last_attempt < 1800:
+            return len(openable(self.plan)), ""
+        written, error = self.save()
+        return (0 if written else len(openable(self.plan))), error
+
+    def save(self):
+        if self.snapshot is None:
+            return False, ""
+        try:
+            _, chats, _ = save_chats(*self.snapshot, automatic_plan=self.plan)
+            return bool(chats), ""
+        except Exception as error:
+            if not self.error_shown:
+                self.error_shown = True
+                return False, f"Could not save chats: {error}"
+            return False, ""
+        finally:
+            self.last_attempt = time.monotonic()
+
+    def manual_save(self, rows, records):
+        try:
+            _, chats, not_saved = save_chats(rows, records)
+        except OSError as error:
+            return f"Could not save chats: {error}"
+        if chats:
+            self.last_attempt = time.monotonic()
+        if not chats and not not_saved:
+            return "No chats to save"
+        message = f"Saved {chat_count(len(chats))}" if chats else "No chats saved"
+        if not_saved:
+            message += f" · {len(not_saved)} not saved · ? explains"
+        return message
+
+
 def chat_count(count):
     return f"{count} chat" if count == 1 else f"{count} chats"
-
-
-def dashboard_message(rows, records):
-    try:
-        _, chats, not_saved = save_chats(rows, records)
-    except OSError as error:
-        return f"Could not save chats: {error}"
-    if not chats and not not_saved:
-        return "No chats to save"
-    message = f"Saved {chat_count(len(chats))}" if chats else "No chats saved"
-    if not_saved:
-        message += f" · {len(not_saved)} not saved · ? explains"
-    return message
-
 
 def command(args, pane):
     if args:
@@ -177,24 +217,44 @@ def command(args, pane):
     return 0
 
 
-def read_save():
-    """(saved_at, chats) from the save file; no chats when it is missing, unreadable or not version 1."""
+def load_save(path):
     try:
-        data = json.loads(save_path().read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return "", []
+        return {}
     if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("chats"), list):
-        return "", []
+        return {}
+    return data
+
+
+def saved_entries(data):
     fields = ("session_id", "tmux_session", "folder", "name")
-    chats = [chat for chat in data["chats"]
-             if isinstance(chat, dict) and chat.get("provider") in PROGRAMS
+    return [chat for chat in data.get("chats", ())
+             if isinstance(chat, dict) and chat.get("provider") in ("claude", "codex")
              and all(isinstance(chat.get(field), str) and (chat[field] or field == "name") for field in fields)]
+
+
+def read_save(data=None):
+    if data is None:
+        data = load_save(save_path())
     saved_at = data.get("saved_at")
-    return saved_at if isinstance(saved_at, str) else "", chats
+    return saved_at if isinstance(saved_at, str) else "", saved_entries(data)
 
 
 def chat_mark(chat):
     return f"{chat['provider']}:{chat['session_id']}"
+
+
+def waiting_chats(path, server, plan, live, marks):
+    data = load_save(path)
+    previous = data.get("tmux_server")
+    if not isinstance(previous, str) or not previous or previous == server:
+        return False
+    if data["chats"] == plan.get("data", {}).get("chats"):
+        return any(state != "running" for _, state in plan["entries"])
+    # The save can change between the refresh and the quit trigger.
+    known = live.union((marks or {}).values())
+    return any(chat_mark(chat) not in known for chat in saved_entries(data))
 
 
 def restore_plan(rows, records):
@@ -202,21 +262,23 @@ def restore_plan(rows, records):
 
     Marked panes are read only when a saved chat is not matched by id in the rows.
     """
-    saved_at, chats = read_save()
+    data = load_save(save_path())
+    saved_at, chats = read_save(data)
+    plan = dict(data=data, saved_at=saved_at, entries=[], marks=None)
     if not chats:
-        return dict(saved_at=saved_at, entries=[])
+        return plan
     live = set()
     for row in rows:
         if row.get("tmux"):
             provider, session_id, _ = row_chat(row, records.get(row["key"], {}))
             live.add((provider, session_id))
     marked = None
-    entries = []
     for chat in chats:
         running = (chat["provider"], chat["session_id"]) in live
         if not running:
             if marked is None:
-                marked = set(pane_marks().values())
+                plan["marks"] = pane_marks()
+                marked = set(plan["marks"].values())
             running = chat_mark(chat) in marked
         program = PROGRAMS[chat["provider"]]
         if running:
@@ -227,8 +289,8 @@ def restore_plan(rows, records):
             state = f"no {program}"
         else:
             state = "open"
-        entries.append((chat, state))
-    return dict(saved_at=saved_at, entries=entries)
+        plan["entries"].append((chat, state))
+    return plan
 
 
 def openable(plan):
@@ -255,15 +317,31 @@ def open_chat(chat, sessions):
 
 def restore_chats(plan):
     """Open the chats in the open state, in file order; [(chat, state, opened)] for every saved chat."""
-    sessions = set(tmux_lines("list-sessions", "-F", "#{session_name}")) if openable(plan) else set()
+    chats = openable(plan)
+    sessions = set(tmux_lines("list-sessions", "-F", "#{session_name}")) if chats else set()
     panes = {}
-    for chat in openable(plan):
+    for chat in chats:
         panes[id(chat)] = open_chat(chat, sessions)
     if any(panes.values()):
         time.sleep(1)
         existing = set(tmux_lines("list-panes", "-a", "-F", "#{pane_id}"))
         panes = {key: pane_id if pane_id in existing else "" for key, pane_id in panes.items()}
+    if chats:
+        release_restore_guard(plan)
     return [(chat, state, bool(panes.get(id(chat)))) for chat, state in plan["entries"]]
+
+
+def release_restore_guard(plan):
+    done = run_tmux("display-message", "-p", "#{socket_path}:#{pid}")
+    server = done.stdout.strip() if done is not None and done.returncode == 0 else ""
+    data = plan["data"]
+    if server and server != data.get("tmux_server"):
+        path = save_path()
+        if load_save(path) == data:
+            try:
+                write_save(path, dict(data, tmux_server=server))
+            except OSError:
+                pass
 
 
 def restore_message(results):

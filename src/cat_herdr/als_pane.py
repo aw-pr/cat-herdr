@@ -112,6 +112,9 @@ SAVE_HELP = ("Save and restore", (
     ("S", "Save Claude Code and Codex chats with a tmux pane so you can reopen them after a reboot."),
     ("", "A Codex chat is saved only when a status feed reports it. Press s in Help to set one up."),
     ("", "OpenCode and Pi chats are skipped. The file is in Cat Herdr's state directory."),
+    ("", "The dashboard saves automatically when it starts, when it quits and every half hour."),
+    ("", "After a reboot it keeps the earlier save until you restore the waiting chats with R "
+         "or make a new save with S."),
     ("R", "List the saved chats and what each would do. Nothing opens until you press y."),
     ("", "Each chat reopens in a tmux session of its old name and in its old folder. When a session "
          "of that name already exists, the chat opens in a new window of it and nothing already there "
@@ -2264,6 +2267,14 @@ def terminal_palette():
 
 
 def run(screen, settings=Settings()):
+    autosave = saved.DashboardAutosave()
+    try:
+        run_dashboard(screen, settings, autosave)
+    finally:
+        autosave.save()
+
+
+def run_dashboard(screen, settings, autosave):
     try:
         curses.curs_set(0)
     except curses.error:
@@ -2289,11 +2300,21 @@ def run(screen, settings=Settings()):
     tree_cards = {}
     orch_rows = {}
     restorable = 0
-    restore_plan_now = lambda: saved.restore_plan(pages.get("all_agents", pages["agents"]), records)
+    autosave_error = ""
+
+    def take_snapshot():
+        pages, records, empty = dashboard_snapshot(known_managed, settings)
+        autosave.remember(pages.get("all_agents", pages["agents"]), records)
+        return pages, records, empty
+
+    def restore_plan_now():
+        return saved.restore_plan(pages.get("all_agents", pages["agents"]), records)
+
     while True:
         if time.monotonic() >= refresh_at:
-            pages, records, empty = dashboard_snapshot(known_managed, settings)
-            restorable = len(saved.openable(restore_plan_now()))
+            pages, records, empty = take_snapshot()
+            restorable, error = autosave.refresh()
+            autosave_error = error or autosave_error
             pages = pages.copy()
             autometta_available = settings.autometta and autometta_live(pages)
             sessions, _ = tmux_sessions()
@@ -2338,7 +2359,7 @@ def run(screen, settings=Settings()):
                 cursors[page] = keys[selected]
         if failure_scroll is not None and (not rows or (page, keys[selected]) != failure_scroll["selection"]):
             failure_scroll = None
-        status = "Open in tmux? y/n" if pending_chat else message
+        status = autosave_error or ("Open in tmux? y/n" if pending_chat else message)
         if page == "alerts":
             can_preview = False
             if preview:
@@ -2374,13 +2395,17 @@ def run(screen, settings=Settings()):
                                            restore_hint=f"R:restore {restorable}" if restorable else "")
         screen.timeout(max(1, int((refresh_at - time.monotonic()) * 1000)))
         key = screen.getch()
+        if key != -1:
+            autosave_error = ""
+        if key == 3:
+            return
         if pending_chat:
             if key == -1:
                 continue
             chat_key, identity = pending_chat
             pending_chat, message = None, ""
             if key == ord("y"):
-                current, latest, _ = dashboard_snapshot(known_managed, settings)
+                current, latest, _ = take_snapshot()
                 record = latest.get(chat_key, {})
                 if reopen_identity(record) == identity and any(row["key"] == chat_key and not row.get("tmux")
                                                                for row in current["agents"]):
@@ -2427,7 +2452,7 @@ def run(screen, settings=Settings()):
         counted, repeat = count, max(1, count)
         if count:
             count, message = 0, ""
-        if key in (ord("q"), 3):
+        if key == ord("q"):
             return
         if key == ord("?"):
             show_help(screen, page, settings, autometta_available=autometta_available)
@@ -2475,7 +2500,7 @@ def run(screen, settings=Settings()):
             show_without_tmux = not show_without_tmux
             message = ""
         elif page == "agents" and key == ord("S"):
-            message = saved.dashboard_message(pages["all_agents"], records)
+            message = autosave.manual_save(pages["all_agents"], records)
         elif page == "agents" and key == ord("R"):
             message = saved.restore_notice(restore_plan_now())
             if not message:
@@ -2546,7 +2571,7 @@ def run(screen, settings=Settings()):
             if key == ord("n") and section != "agents":
                 message = "Select an agent to split"
                 continue
-            current, _, _ = dashboard_snapshot(known_managed, settings)
+            current, _, _ = take_snapshot()
             chosen_key = rows[selected].get("chat") or keys[selected]
             target = next((row for row in current[section] if row["key"] == chosen_key), None)
             if not target:
