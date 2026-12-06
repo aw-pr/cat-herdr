@@ -42,6 +42,30 @@ def card_ceiling(path):
         return None
 
 
+EFFORT_TAGS = {"minimal": "min", "low": "L", "medium": "M", "high": "H", "xhigh": "xH", "max": "max"}
+
+
+@lru_cache(maxsize=64)
+def read_card_efforts(path, mtime_ns, size):
+    text = path.read_text(encoding="utf-8")
+    efforts = {}
+    for seat in ("worker", "verifier"):
+        found = re.search(rf"^\s*[-*]?\s*\*\*{seat} effort:\*\*\s*([a-z]+)\b", text, re.M | re.I)
+        tag = EFFORT_TAGS.get(found[1].lower()) if found else None
+        if tag:
+            efforts[seat] = tag
+    return efforts
+
+
+def card_efforts(path):
+    """{seat: short effort tag} from the card's Worker effort and Verifier effort fields."""
+    try:
+        stat = path.stat()
+        return read_card_efforts(path, stat.st_mtime_ns, stat.st_size)
+    except (OSError, ValueError):
+        return {}
+
+
 def card_parts(path):
     try:
         stat = path.stat()
@@ -348,9 +372,11 @@ def run_card_rows(repo, run_id):
         percent = round(100 * uncached / estimate) if uncached is not None and estimate else None
         path = card_file(repo, card)
         objective = card_parts(repo / path)[1] if path else ""
+        efforts = card_efforts(repo / path) if path else {}
         rows.append(dict(id=card["id"], state=card_state(card), total=total, percent=percent,
                          attempts=attempts, ceiling=card_ceiling(repo / path) if path else None,
-                         worker=short_model(card.get("worker")), verifier=short_model(card.get("verifier")),
+                         worker=seat_label(card.get("worker"), efforts.get("worker")),
+                         verifier=seat_label(card.get("verifier"), efforts.get("verifier")),
                          path=path, objective=objective))
     return rows, card_progress(cards)
 
@@ -460,6 +486,12 @@ def short_model(identity):
     return name[len("Claude "):] if name.startswith("Claude ") else name
 
 
+def seat_label(identity, effort):
+    """A seat's short model name followed by its card's effort tag, such as "Opus 5.5 xH"."""
+    name = short_model(identity)
+    return f"{name} {effort}" if name and effort else name
+
+
 def stage_models(repo, run_id, stage_id, role=None, live_spent=None):
     """[(seat, model, percent of that seat's estimate, active)] for a stage's worker and verifier.
 
@@ -475,6 +507,8 @@ def stage_models(repo, run_id, stage_id, role=None, live_spent=None):
     if card is None:
         return []
     active = SEAT_OF_ROLE.get(role) if stage_id else None
+    path = card_file(repo, card)
+    efforts = card_efforts(repo / path) if path else {}
     models = []
     for seat in ("worker", "verifier"):
         identity = card.get(seat)
@@ -487,7 +521,7 @@ def stage_models(repo, run_id, stage_id, role=None, live_spent=None):
             spent.append(live_spent)
         estimate = role_estimate(repo, seat, identity)
         percent = round(100 * sum(spent) / estimate) if spent and None not in spent and estimate else None
-        models.append((seat, short_model(identity), percent, seat == active))
+        models.append((seat, seat_label(identity, efforts.get(seat)), percent, seat == active))
     return models
 
 

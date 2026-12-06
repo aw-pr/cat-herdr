@@ -969,6 +969,30 @@ class DashboardTests(unittest.TestCase):
                         self.assertIn(("Opus 5.5 40%", blue), [(t, style) for _, t, style in writes])
                         self.assertTrue(writes[-1][0] + len(writes[-1][1]) <= width - 1)
 
+    def test_card_rows_and_stage_models_tag_each_model_with_its_card_effort(self):
+        for runs in (als_runs, packaged_runs):
+            with self.subTest(module=runs), tempfile.TemporaryDirectory() as tmp:
+                repo = Path(tmp)
+                (repo / "state").mkdir()
+                (repo / "state/state.yaml").write_text(json.dumps({"stages": [
+                    dict(id=stage, run_id="run-x", status="pending", worker="GPT-6.2 Sol <w@local>",
+                         verifier="Claude Opus 5.5 <v@local>") for stage in ("01-a", "02-b", "03-c")]}))
+                (repo / "stage-cards").mkdir()
+                (repo / "stage-cards/01-a.md").write_text(
+                    "- **Worker effort:** xhigh\n- **Verifier effort:** low\n\n## Objective\n\nA.\n")
+                (repo / "stage-cards/02-b.md").write_text(
+                    "- **Worker effort:** medium\n- **Verifier effort:** <<low|medium|high>>\n")
+                rows, _ = runs.run_card_rows(repo, "run-x")
+                labels = {row["id"]: (row["worker"], row["verifier"]) for row in rows}
+                self.assertEqual(labels["01-a"], ("GPT-6.2 Sol xH", "Opus 5.5 L"))
+                # An unfilled template value or a card without the fields leaves the bare name.
+                self.assertEqual(labels["02-b"], ("GPT-6.2 Sol M", "Opus 5.5"))
+                self.assertEqual(labels["03-c"], ("GPT-6.2 Sol", "Opus 5.5"))
+                self.assertEqual([seat[1] for seat in runs.stage_models(repo, "run-x", "01-a", "worker")],
+                                 ["GPT-6.2 Sol xH", "Opus 5.5 L"])
+                self.assertEqual([runs.seat_label("Claude Sonnet 5.5 <s@local>", tag) for tag in ("H", "max", None)],
+                                 ["Sonnet 5.5 H", "Sonnet 5.5 max", "Sonnet 5.5"])
+
     def test_run_card_rows_finds_card_file_without_a_state_path(self):
         for runs in (als_runs, packaged_runs):
             with self.subTest(module=runs), tempfile.TemporaryDirectory() as tmp:
