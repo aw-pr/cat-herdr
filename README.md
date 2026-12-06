@@ -120,6 +120,17 @@ Chats without a tmux pane appear once a status feed reports them (see
 last prompt and reply. `Enter` asks `y` or `n`, then reopens it in a new tmux
 pane.
 
+### Save and restore
+
+| Key | Action |
+| --- | --- |
+| `S` | On the Agents page, save chats with a tmux pane. |
+
+Save Claude Code and Codex chats so you can reopen them after a reboot.
+A Codex chat is saved only when a status feed reports it. Press `s` in Help
+to set one up. OpenCode and Pi chats are skipped. The file is
+`saved-chats.json` in Cat Herdr's state directory.
+
 ### Help, back and quit
 
 | Key | Action |
@@ -182,6 +193,7 @@ its Help leave them out.
 | `cat-herdr -w` | Watch the plain table in place. `q` quits. |
 | `cat-herdr -a` | Also list tmux sessions with no agent in them. |
 | `cat-herdr -b` | A one-line `working/total` count for a status bar. Prints nothing when no agent is running. |
+| `cat-herdr save` | Save chats from tmux and print what was saved or skipped. |
 | `cat-herdr --session-state NAME` | The state of the named session's active pane. |
 | `cat-herdr config --check` | Validate your settings file. |
 

@@ -19,6 +19,7 @@ import als_runs
 import als_tmux
 from src.cat_herdr import als_pane as packaged_pane
 from src.cat_herdr import als_runs as packaged_runs
+from src.cat_herdr import saved
 from src.cat_herdr.usage import Usage, session_usage
 
 
@@ -81,6 +82,168 @@ def replay_runs(pane, keys, size=(24, 100)):
          patch.object(Path, "read_text", return_value="Full card body."):
         pane.run(screen)
     return frames, viewer, launcher
+
+
+class SaveChatsTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.home = Path(scratch.name).resolve()
+        self.state = self.home / "state" / "cat-herdr"
+        self.path = self.state / "saved-chats.json"
+        self.registry = self.home / ".claude" / "sessions"
+        self.registry.mkdir(parents=True)
+        env = patch.dict(os.environ, {"HOME": str(self.home), "XDG_STATE_HOME": str(self.state.parent)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def row(self, name, **pane):
+        return dict(key=name, name=name, status="idle", tmux=dict(session=name, **pane))
+
+    def test_claude_registry_id_and_folder_have_independent_fallbacks(self):
+        row = self.row("web", source="cc", pid=4321, cwd="/pane")
+        record = dict(harness_session_id="feed-id", project_path="/project")
+        path = self.registry / "4321.json"
+        for contents, session_id, folder in (
+            (None, "feed-id", "/project"),
+            (b"\xff", "feed-id", "/project"),
+            (b"[]", "feed-id", "/project"),
+            (b'{"cwd":"/registry"}', "feed-id", "/registry"),
+            (b'{"sessionId":"registry-id"}', "registry-id", "/project"),
+            (b'{"sessionId":"registry-id","cwd":"/registry"}', "registry-id", "/registry"),
+        ):
+            with self.subTest(contents=contents):
+                if contents is not None:
+                    path.write_bytes(contents)
+                _, chats, missed = saved.save_chats([row], {"web": record})
+                self.assertEqual(chats, [dict(provider="claude", name="web", tmux_session="web",
+                                              session_id=session_id, folder=folder)])
+                self.assertEqual(missed, [])
+
+        _, chats, missed = saved.save_chats([self.row("web", source="cc", cwd="/pane")],
+                                            {"web": dict(harness_session_id="feed-id")})
+        self.assertEqual([(chat["session_id"], chat["folder"]) for chat in chats], [("feed-id", "/pane")])
+        self.assertEqual(missed, [])
+
+    def test_codex_only_uses_a_valid_feed_id_and_ignores_the_claude_registry(self):
+        (self.registry / "4321.json").write_text('{"sessionId":"claude-id","cwd":"/registry"}')
+        row = self.row("dev", source="codex", pid=4321, cwd="/pane")
+        records = {"dev": dict(session_id="unverified-id", project_path="/project")}
+        for bad_id in (None, "bad id", "x" * 257):
+            with self.subTest(bad_id=bad_id):
+                records["dev"]["harness_session_id"] = bad_id
+                _, chats, missed = saved.save_chats([row], records)
+                self.assertEqual(chats, [])
+                self.assertEqual(missed, [dict(provider="codex", name="dev", tmux_session="dev",
+                                               reason="no session id")])
+
+        records["dev"]["harness_session_id"] = "feed:id"
+        for folder, expected in (("/project", "/project"), ("", "/pane")):
+            with self.subTest(project_path=folder):
+                records["dev"]["project_path"] = folder
+                _, chats, missed = saved.save_chats([row], records)
+                self.assertEqual(chats, [dict(provider="codex", name="dev", tmux_session="dev",
+                                              session_id="feed:id", folder=expected)])
+                self.assertEqual(missed, [])
+
+    def test_unsupported_providers_and_chats_without_a_pane(self):
+        rows = [self.row("open", source="opencode"), self.row("pi", source="cc"),
+                self.row("outside", source="cc"), self.row("thin", source="codex")]
+        rows[2]["tmux"] = None
+        records = {"pi": dict(source="pi", harness_session_id="reported"),
+                   "outside": dict(harness_session_id="outside", project_path="/outside"),
+                   "thin": dict(harness_session_id="thin")}
+        _, chats, missed = saved.save_chats(rows, records)
+        self.assertEqual(chats, [])
+        self.assertEqual(missed, [
+            dict(provider="opencode", name="open", tmux_session="open", reason="provider not covered"),
+            dict(provider="pi", name="pi", tmux_session="pi", reason="provider not covered"),
+            dict(provider="codex", name="thin", tmux_session="thin", reason="no folder"),
+        ])
+        self.assertFalse(self.state.exists())
+
+    def test_replaces_a_nonempty_save_and_preserves_an_existing_directory_mode(self):
+        self.state.mkdir(parents=True)
+        self.state.chmod(0o750)
+        self.path.write_bytes(b"old save\n")
+        self.path.chmod(0o644)
+        old = self.path.stat()
+        row = self.row("dev", source="codex", cwd="/project")
+        saved.save_chats([row], {"dev": dict(harness_session_id="feed-id")})
+        self.assertEqual(json.loads(self.path.read_text())["chats"][0]["session_id"], "feed-id")
+        self.assertNotEqual(self.path.stat().st_ino, old.st_ino)
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.state.stat().st_mode & 0o777, 0o750)
+        before = self.path.stat(), self.path.read_bytes()
+        for rows in ([], [row]):
+            saved.save_chats(rows, {})
+            self.assertEqual((self.path.stat().st_ino, self.path.stat().st_mtime_ns, self.path.read_bytes()),
+                             (before[0].st_ino, before[0].st_mtime_ns, before[1]))
+
+    def test_failed_replacement_keeps_the_old_file_and_removes_the_temporary_file(self):
+        self.state.mkdir(parents=True)
+        self.path.write_bytes(b"old save\n")
+        row = self.row("dev", source="codex", cwd="/project")
+        with patch.object(Path, "replace", side_effect=PermissionError("permission denied")):
+            with self.assertRaisesRegex(PermissionError, "permission denied"):
+                saved.save_chats([row], {"dev": dict(harness_session_id="feed-id")})
+        self.assertEqual(self.path.read_bytes(), b"old save\n")
+        self.assertEqual(list(self.state.iterdir()), [self.path])
+
+    def dashboard(self, pane, rows, records, keys, *, autometta=False):
+        screen = Mock()
+        screen.getmaxyx.return_value = (24, 100)
+        frames, pending = [], iter(keys)
+
+        def read_key():
+            frames.append(painted(screen, 100))
+            screen.addstr.reset_mock()
+            return next(pending, ord("q"))
+
+        screen.getch.side_effect = read_key
+        with patch.object(pane.curses, "curs_set"), patch.object(pane.curses, "mousemask"), \
+             patch.object(pane.curses, "has_colors", return_value=False), \
+             patch.object(pane, "session_snapshot", return_value=(rows, records, "")) as snapshot, \
+             patch.object(pane, "tmux_sessions", return_value=({}, set())), \
+             patch.object(pane, "autometta_live", return_value=True), \
+             patch.object(pane, "active_runs", return_value=[]), \
+             patch.object(pane, "finished_runs", return_value=[]), \
+             patch.object(pane, "current_alerts", return_value=[]), \
+             patch.object(pane, "orchestrators", return_value={}), \
+             patch.object(pane.time, "monotonic", return_value=0):
+            pane.run(screen, pane.Settings(autometta=autometta))
+        snapshot.assert_called_once()
+        return ["\n".join(frame.values()) for frame in frames]
+
+    def test_dashboard_save_messages(self):
+        ready = [self.row(name, source="codex", cwd="/project") for name in ("one", "two", "three")]
+        skipped = [self.row(name, source="codex") for name in ("four", "five")]
+        records = {row["key"]: dict(harness_session_id=row["key"]) for row in ready}
+        for pane in (als_pane, packaged_pane):
+            for rows, expected in (
+                (ready[:1], "Saved 1 chat"),
+                (ready, "Saved 3 chats"),
+                (ready + skipped, "Saved 3 chats · 2 not saved · ? explains"),
+                (skipped, "No chats saved · 2 not saved · ? explains"),
+                ([], "No chats to save"),
+            ):
+                with self.subTest(pane=pane.__name__, expected=expected):
+                    _, after = self.dashboard(pane, rows, records, [ord("S")])
+                    self.assertIn(expected, after.splitlines()[-1])
+            with self.subTest(pane=pane.__name__), \
+                 patch.object(Path, "replace", side_effect=PermissionError("permission denied")):
+                _, after = self.dashboard(pane, ready, records, [ord("S")])
+                self.assertIn("Could not save chats: permission denied", after.splitlines()[-1])
+
+    def test_save_key_does_nothing_on_the_runs_page(self):
+        row = self.row("dev", source="codex", cwd="/project")
+        for pane in (als_pane, packaged_pane):
+            with self.subTest(pane=pane.__name__):
+                _, runs, after = self.dashboard(pane, [row], {"dev": dict(harness_session_id="feed-id")},
+                                                list(map(ord, "rS")), autometta=True)
+                self.assertIn("No Autometta runs", runs)
+                self.assertEqual(runs, after)
+                self.assertFalse(self.path.exists())
 
 
 class SessionUsageTests(unittest.TestCase):
@@ -1509,6 +1672,7 @@ class DashboardTests(unittest.TestCase):
              patch.object(als_pane, "current_alerts", return_value=[]):
             pages, _, _ = als_pane.dashboard_snapshot(known)
             self.assertEqual([r["key"] for r in pages["agents"]], ["operator"])
+            self.assertEqual([r["key"] for r in pages["all_agents"]], ["worker", "operator"])
             self.assertEqual([r["key"] for r in pages["runs"]], ["dispatch"])
             for state in ("waiting_permission", "waiting_input", "needs_attention", "compacting", "idle", "working"):
                 agents[0]["status"] = state

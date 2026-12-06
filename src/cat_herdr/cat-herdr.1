@@ -9,6 +9,8 @@ cat-herdr \- list running agent sessions and what each one is doing
 .br
 .B cat-herdr \-d | cat-herdr \-\-dash
 .br
+.B cat-herdr save
+.br
 .B cat-herdr \-\-version
 .br
 .B cat-herdr install-shortcut
@@ -45,6 +47,9 @@ the agents it finds in tmux and stays quiet about the rest.
 Open the interactive dashboard of live Claude or Codex tmux panes.
 Use Up/Down or k/j to select, Enter or a click to focus a live tmux
 pane, n to open the selected session in a new tmux split, and q to quit.
+Press
+.B S
+on the Agents page to save chats with a tmux pane.
 Press
 .B ?
 to open the dashboard's own help overlay for the current page, and
@@ -181,9 +186,22 @@ launcher path (find it with
 .B \-\-version
 Print the installed version.
 .TP
+.B cat-herdr save
+Save chats from tmux and print what was saved or skipped.
+.TP
 .BR \-h ", " \-\-help
 Print the built-in help, which carries the same common commands as this page.
 .SH STATE
+.SS Save and restore
+Press
+.B S
+on the Agents page to save Claude Code and Codex chats with a tmux pane
+so you can reopen them after a reboot. A Codex chat is saved only when a
+status feed reports it. Press
+.B s
+in Help to set one up. OpenCode and Pi chats are skipped. The file is
+.I saved-chats.json
+in Cat Herdr's state directory.
 .SS Chat usage
 The selected Claude or Codex chat shows total tokens and any recorded
 percentage of context left. At 64 columns or wider the Agents list also
@@ -283,5 +301,8 @@ Optional settings. See CONFIGURATION.
 Native status events and recorded Claude context percentages, under
 .I $XDG_STATE_HOME
 when that is set.
+.TP
+.I saved-chats.json
+Saved chats in Cat Herdr's state directory.
 .SH SEE ALSO
 .BR tmux (1)

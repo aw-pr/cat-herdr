@@ -20,7 +20,8 @@ from als_alerts import LABELS, controller_home, current_alerts, current_notices
 from als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pane_matches
 from als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
                       run_figures, stage_models)
-from src.cat_herdr.als_pane import (CARD_STATES, card_cells, card_header_text, card_layout,
+from src.cat_herdr import saved
+from src.cat_herdr.als_pane import (CARD_STATES, SAVE_HELP, card_cells, card_header_text, card_layout,
                                     card_row_text, card_status, card_try, last_turn, open_chat_in_tmux,
                                     paint_card_header, paint_card_row, paint_orchestrator_row, reopen_identity, seat_states)
 from src.cat_herdr.native import merge_rows, pane_hints, published_identity, snapshots
@@ -130,6 +131,7 @@ PAGE_HELP = {
             ("n", "split the chat into a pane beside this one"),
             ("m", "Manage tmux sessions, starting on the chat's session"),
         )),
+        SAVE_HELP,
         ("Order", (
             ("", "Chats with a tmux pane come first; u adds the others below them. "
                  "Each group lists working, then reply, then idle."),
@@ -919,8 +921,8 @@ def dashboard_snapshot(known_managed, settings=Settings()):
         row["section"] = "agents"
     if not settings.autometta:
         known_managed.clear()
-        return ({"agents": agents, "runs": [], "finished": [], "alerts": [], "failures": [], "orchestrators": {}},
-                records, empty)
+        return ({"agents": agents, "all_agents": agents, "runs": [], "finished": [], "alerts": [],
+                 "failures": [], "orchestrators": {}}, records, empty)
     runs = active_runs()
     known_managed.intersection_update(row["key"] for row in agents)
     run_rows = []
@@ -955,15 +957,15 @@ def dashboard_snapshot(known_managed, settings=Settings()):
                              status=f"run_{run['state']}", repo=run["repo"], section="finished"))
         records[key] = dict(run, branch=run["run_id"], source="",
                             last_activity=run["finished"].isoformat() if run["finished"] else None)
-    agents = [row for row in agents if row["key"] not in known_managed]
+    visible_agents = [row for row in agents if row["key"] not in known_managed]
     alerts = [dict(a, key=(a["repo"], a.get("stage"), a["kind"], a.get("run_id"))) for a in current_alerts()]
     failures = recent_failures(alerts, datetime.now(timezone.utc))
     for row in failures:
         row["section"] = "failures"
-    owners = {scope: dict(owner, chat=registered_chat(owner["session"], agents, records))
+    owners = {scope: dict(owner, chat=registered_chat(owner["session"], visible_agents, records))
               for scope, owner in orchestrators().items()}
-    return ({"agents": agents, "runs": run_rows, "finished": finished, "alerts": alerts, "failures": failures,
-             "orchestrators": owners}, records, empty)
+    return ({"agents": visible_agents, "all_agents": agents, "runs": run_rows, "finished": finished,
+             "alerts": alerts, "failures": failures, "orchestrators": owners}, records, empty)
 
 
 def registered_chat(session, agents, records):
@@ -2132,6 +2134,8 @@ def run(screen, settings=Settings()):
         elif page == "agents" and key == ord("u"):
             show_without_tmux = not show_without_tmux
             message = ""
+        elif page == "agents" and key == ord("S"):
+            message = saved.dashboard_message(pages["all_agents"], records)
         elif page in LIST_PAGES and key in (curses.KEY_LEFT, ord("h")):
             ident = row_run(records, rows[selected], section) if rows else None
             if ident in expanded:

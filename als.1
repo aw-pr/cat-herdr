@@ -12,6 +12,8 @@ als \- list running agent sessions and what each one is doing
 .B cat-herdr config \-\-check
 .br
 .B cat-herdr statusline claude
+.br
+.B cat-herdr save
 .SH DESCRIPTION
 .B als
 opens the interactive dashboard when run without arguments in a terminal.
@@ -33,6 +35,9 @@ owns state.
 Open the interactive list of cctop sessions and live Claude or Codex tmux panes.
 Use Up/Down or k/j to select, Enter or a click to focus a live tmux
 pane, n to open the selected session in a new tmux split, and q to quit.
+Press
+.B S
+on the Agents page to save chats with a tmux pane.
 The main view colours session names by attachment. Management colours names by
 agent activity and shows the activity followed by attached (green) or detached
 (orange, or yellow on basic terminals).
@@ -126,9 +131,22 @@ Print one line,
 .IR working / total ,
 for a status bar. Prints nothing at all when no agent is running.
 .TP
+.B cat-herdr save
+Save chats from tmux and print what was saved or skipped.
+.TP
 .BR \-h ", " \-\-help
 Print the built-in help, which carries the same common commands as this page.
 .SH STATE
+.SS Save and restore
+Press
+.B S
+on the Agents page to save Claude Code and Codex chats with a tmux pane
+so you can reopen them after a reboot. A Codex chat is saved only when a
+status feed reports it. Press
+.B s
+in Help to set one up. OpenCode and Pi chats are skipped. The file is
+.I saved-chats.json
+in Cat Herdr's state directory.
 .SS Chat usage
 The selected Claude or Codex chat shows total tokens and any recorded
 percentage of context left. At 64 columns or wider the Agents list also
@@ -209,6 +227,13 @@ in a popup. The status line carries
 .B als \-b
 on a five second interval.
 .SH FILES
+.TP
+.I saved-chats.json
+Saved chats under
+.IR ~/.local/state/cat-herdr/ ,
+or under
+.I $XDG_STATE_HOME/cat-herdr/
+when that variable is set.
 .TP
 .I ~/Scripts/agent-sessions/_tc-core.sh
 The launcher table: suffix to agent, model and colour.
