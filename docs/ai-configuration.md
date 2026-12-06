@@ -33,8 +33,10 @@ subscription_usage = false
   defaults, absent integrations stay quiet.
 - `integrations.subscription_usage` defaults to `false`. Set it to `true`
   for a line at the top of Agents and Runs showing Claude and Codex session
-  usage, time remaining in the session and weekly usage where available. The
-  line shortens on narrow terminals and is hidden below five rows. Press
+  usage, time left in the session, weekly usage and time left in the week,
+  such as `3h 5m` or `5d 4h`, where available. A reading more than 90 seconds
+  old ends with its age. The line shortens on narrow terminals and is hidden
+  below five rows. Press
   uppercase `U` for all reported windows, local reset times and observation
   times. Use the arrow keys to scroll and Esc to return.
 

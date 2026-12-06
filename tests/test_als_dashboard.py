@@ -3415,7 +3415,7 @@ class ListSpaceTests(unittest.TestCase):
         usage = SubscriptionUsage()
         usage.claude = Provider("", (Window(300, 37, now + 8040, now),))
         usage.codex = Provider("", (Window(10080, 90, None, now),))
-        line = "Claude session 37% · 2h14m left    Codex week 90%"
+        line = "Claude session 37% · 2h 14m left    Codex week 90%"
         for pane in PANES:
             with self.subTest(module=pane.__name__):
                 screen = Mock()

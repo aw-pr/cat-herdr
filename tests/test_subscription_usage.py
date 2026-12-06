@@ -73,7 +73,7 @@ class HeaderTests(unittest.TestCase):
         spans = als_pane.subscription_header(collector, 140, palette, now=now)
         self.assertEqual([(text, style) for text, style in spans if style],
                          [("69.6%", 1 << 8), ("70%", 2 << 8), ("6m ago", curses.A_DIM)])
-        self.assertIn("Codex session 69.6% · 1h00m left · week 70% · 6m ago", header(collector, now=now))
+        self.assertIn("Codex session 69.6% · 1h 0m left · week 70% · 10h 0m left · 6m ago", header(collector, now=now))
         self.assertIn("59m left", header(collector, now=now + 1))
 
     def test_narrow_header_keeps_age_and_prefers_claude_ties_including_zero(self):
@@ -82,7 +82,7 @@ class HeaderTests(unittest.TestCase):
         claude = quota.Provider("", (quota.Window(300, 0, now + 8040, now - 360),))
         codex = quota.Provider("", (quota.Window(10080, 0, None, now),))
         collector.claude, collector.codex = claude, codex
-        self.assertEqual(header(collector, 25, now), "Claude 0% 2h14m 6m ago")
+        self.assertEqual(header(collector, 25, now), "Claude 0% 2h 14m 6m ago")
         collector.claude = quota.Provider("awaiting Claude reading (CLI missing)")
         self.assertEqual(header(collector, 25, now), "Codex wk 0%")
         self.assertEqual(header(collector, 5, now), "U det")
@@ -199,12 +199,12 @@ class SubscriptionTests(unittest.TestCase):
         collector = quota.SubscriptionUsage()
         collector.poll()
         collector.read_statusline()
-        self.assertIn("Claude session 0% · week 61%", header(collector, now=now))
-        self.assertNotIn("left", header(collector, now=now))
+        self.assertIn("Claude session 0% · week 61% · 1h 0m left", header(collector, now=now))
+        self.assertEqual(header(collector, now=now).count("left"), 1)
         fresh = "\n".join(collector.detail(now))
         self.assertIn("Reset: unknown", fresh)
         self.assertNotIn("stale", fresh)
-        self.assertIn("Claude session 0% · week 61% · 5m ago", header(collector, now=now + 301))
+        self.assertIn("Claude session 0% · week 61% · 54m left · 5m ago", header(collector, now=now + 301))
         self.assertIn("Claude session 0%", header(collector, now=now + 3600))
         self.assertNotIn("61%", header(collector, now=now + 3600))
         stale = "\n".join(collector.detail(now + 301))

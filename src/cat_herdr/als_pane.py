@@ -1151,42 +1151,56 @@ def subscription_header(usage, width, palette, *, now=None):
         colour = curses.COLOR_RED if item.percent >= 90 else "orange" if item.percent >= 70 else curses.COLOR_BLUE
         return f"{item.percent:g}%", palette.get(colour, 0)
 
-    def provider_spans(provider, compact):
+    def span(seconds):
+        minutes = max(0, int(seconds // 60))
+        days, hours = divmod(minutes // 60, 24)
+        if days:
+            return f"{days}d {hours}h"
+        return f"{minutes // 60}h {minutes % 60}m" if minutes >= 60 else f"{minutes}m"
+
+    def provider_spans(provider, compact, week_left=True):
         name, status, session, week = provider
         readings = [item for item in (session, week) if item is not None]
         if not readings:
             label = status if name.lower() in status.lower() else f"{name} {status or '—'}"
             return [(label, 0)]
         spans = [(name, 0)]
+
+        def left(item):
+            if item.reset is not None:
+                remaining = span(item.reset - now)
+                spans.append((f" {remaining}" if compact else f" · {remaining} left", 0))
+
         if session is not None:
             spans.extend([(" " if compact else " session ", 0), percentage(session)])
-            if session.reset is not None:
-                hours, minutes = divmod(int((session.reset - now) // 60), 60)
-                remaining = f"{hours}h{minutes:02d}m" if hours else f"{minutes}m"
-                spans.append((f" {remaining}" if compact else f" · {remaining} left", 0))
+            left(session)
         if week is not None:
             label = " wk " if compact else " · week " if session is not None else " week "
             spans.extend([(label, 0), percentage(week)])
+            if week_left:
+                left(week)
         oldest = min(readings, key=lambda item: item.observed)
         age = now - oldest.observed
         if age >= 90:
             spans.extend([(" " if compact else " · ", 0),
-                          (f"{int(age // 60)}m ago", curses.A_DIM if oldest.stale(now) else 0)])
+                          (f"{span(age)} ago", curses.A_DIM if oldest.stale(now) else 0)])
         return spans
 
     def fits(spans):
         return sum(cell_width(char) for text, _ in spans for char in text) <= width
 
-    full = provider_spans(providers[0], False) + [("    ", 0)] + provider_spans(providers[1], False)
-    if fits(full):
-        return full
-    compact = [provider_spans(provider, True) for provider in providers]
-    both = compact[0] + [("    ", 0)] + compact[1]
-    if fits(both):
-        return both
+    gap = [("    ", 0)]
+    for compact, week_left in ((False, True), (False, False), (True, True), (True, False)):
+        line = provider_spans(providers[0], compact, week_left) + gap + provider_spans(providers[1], compact, week_left)
+        if fits(line):
+            return line
     most_used = max(range(len(providers)), key=lambda i: max(
         (item.percent for item in providers[i][2:] if item is not None), default=-1))
-    return compact[most_used] if fits(compact[most_used]) else [("U details"[:width], 0)]
+    for week_left in (True, False):
+        line = provider_spans(providers[most_used], True, week_left)
+        if fits(line):
+            return line
+    return [("U details"[:width], 0)]
 
 
 def paint_subscription_header(put, usage, width, palette):
