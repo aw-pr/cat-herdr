@@ -21,7 +21,8 @@ from als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pan
 from als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
                       run_figures, stage_models)
 from src.cat_herdr import saved
-from src.cat_herdr.als_pane import (CARD_STATES, RESTORE_HELP, SAVE_HELP, SCROLL_HELP, card_cells, card_header_text, card_layout,
+from src.cat_herdr.als_pane import (CARD_STATES, MODEL_HELP, RESTORE_HELP, SAVE_HELP, SCROLL_HELP, agent_row_fields,
+                                    card_cells, card_header_text, card_layout,
                                     card_row_text, card_status, card_try, edge_card_columns, last_turn, open_chat_in_tmux,
                                     paint_card_header, paint_card_row, paint_orchestrator_row, reopen_identity, restore_page,
                                     seat_states, show_settings, show_subscription_usage)
@@ -122,6 +123,7 @@ PAGE_HELP = {
             ("u", "show or hide chats without tmux"),
             *VIEW_HELP,
         )),
+        ("Observed model and effort", MODEL_HELP),
         BACK_TMUX_HELP,
         ("Act on the selection", (
             ("Enter", "jump to the chat's tmux pane"),
@@ -1483,6 +1485,15 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         name_room = end - name_x if label_x is None else label_x - name_x - 2 - age_width
         return label_x, age_width, name_room
 
+    def usage_for(i):
+        if i == selected and details:
+            return selected_usage
+        return session_usage(records.get(rows[i]["key"], {}))
+
+    agents = (i for i in layout if isinstance(i, int) and row_page(pages, page, i, rows) == "agents")
+    agent_figures, chat_models, chat_columns = agent_row_fields(
+        agents, rows, records, name_x, width, marks, row_end, row_columns, usage_for)
+
     content = []
     if details and failure_scroll is not None and selected_page == "failures":
         content = failure_content(rows[selected], width, height, detail_limit + 1, failure_scroll)
@@ -1579,17 +1590,18 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         label_x, age_width, name_room = row_columns(i, label)
         name = name_layout(printable(shown), name_room)
         if label_x is not None:
+            label_x, age_x = chat_columns.get(i, (label_x, label_x - age_width))
             if age_width and i in ages:
-                put(y, label_x - age_width, (ages[i] or "—").rjust(6), muted)
+                put(y, age_x, (ages[i] or "—").rjust(6), muted)
+            if i in chat_models:
+                model_x, model = chat_models[i]
+                put(y, model_x, model, muted | (ink if chosen else 0))
             put(y, label_x, label, state_ink)
         text_end = label_x + len(label) if label_x is not None else 0
-        if section == "agents" and label_x is not None and width >= 64:
-            usage = selected_usage if chosen and details else session_usage(record)
-            figure = "not listening" if row.get("listening") is False else usage.compact()
-            figure_x = right_edge - len(figure)
-            if figure and figure_x > label_x + len(label):
-                put(y, figure_x, figure, muted)
-                right_edge = figure_x
+        if i in agent_figures:
+            figure_x, figure = agent_figures[i]
+            put(y, figure_x, figure, muted)
+            right_edge = figure_x
         elif section == "runs" and label_x is not None and width >= 48:
             segments = model_segments(record.get("models") or (), palette, muted)
 

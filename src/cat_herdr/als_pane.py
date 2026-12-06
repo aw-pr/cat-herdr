@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from collections import Counter
+from typing import NamedTuple
 
 from . import saved
 from .als_alerts import LABELS, controller_home, current_alerts, current_notices
@@ -23,7 +24,7 @@ from .als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pa
 from .als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
                        run_figures, stage_models)
 from .native import merge_rows, pane_hints, published_identity, snapshots
-from .usage import Usage, log_path, records as transcript_records, session_usage
+from .usage import Usage, log_path, records as transcript_records, session_model, session_usage
 from .config import ConfigError, Settings, config_path, dashboard_settings, load_settings, toggle_integration
 from .subscription_usage import SubscriptionUsage
 
@@ -109,6 +110,12 @@ CARD_COLUMNS_HELP = ("Card columns", (
     ("", "Narrow screens drop the verifier, then the worker, then est. The detail below shows the "
          "selected card's id, state, objective, attempts, tokens and percentage of estimate."),
 ))
+MODEL_HELP = (
+    ("", "Agents shows the model and reasoning effort observed for a Claude or Codex chat when the row has room."),
+    ("", "Effort tags are min (minimal), L (low), M (medium), H (high), xH (xhigh) and max (maximum)."),
+    ("", "A model alone means effort is missing or unrecognised. An unobserved chat has a blank field. "
+         "The whole field gives way on a narrow screen."),
+)
 SCROLL_HELP = ("", "↑ N more or ↓ N more at the right end of a row marks N rows out of view above or "
                    "below it; ↑ N ↓ M more marks both. ↑ k and ↓ j bring them in.")
 SAVE_HELP = ("Save and restore", (
@@ -154,6 +161,7 @@ PAGE_HELP = {
             ("u", "show or hide chats without tmux"),
             *VIEW_HELP,
         )),
+        ("Observed model and effort", MODEL_HELP),
         BACK_TMUX_HELP,
         ("Act on the selection", (
             ("Enter", "jump to the chat's tmux pane"),
@@ -1592,6 +1600,69 @@ def paint_detail(put, divider, width, content):
             put(divider + offset, 0, *prefix[0])
 
 
+class AgentModelSpace(NamedTuple):
+    first_model_cell: int
+    current_status: int
+    last_status_cell: int
+    model: str
+    model_width: int
+    age_room: int
+
+
+def agent_row_fields(indices, rows, records, name_x, width, marks, row_end, row_columns, usage_for):
+    """Place whole tags in the space left by the original name, age, figures and marker."""
+    figures, models, columns = {}, {}, {}
+    ordinary, marked = {}, {}
+    for i in indices:
+        row = rows[i]
+        record = records.get(row["key"], {})
+        label = STATES.get(row["status"], UNKNOWN)[0]
+        status_x, age_room, name_room = row_columns(i, label)
+        if status_x is None:
+            continue
+        edge = row_end(i)
+        label_width = sum(map(cell_width, label))
+        if width >= 64:
+            usage = usage_for(i)
+            figure = "not listening" if row.get("listening") is False else usage.compact()
+            figure_x = edge - sum(map(cell_width, figure))
+            if figure and figure_x > status_x + label_width:
+                figures[i] = figure_x, figure
+                edge = figure_x - 1
+
+        name = name_layout(printable(row["name"]), name_room)
+        name_end = name_x + sum(map(cell_width, name))
+        model_x = name_end + age_room + 1
+        model = session_model(record)
+        model_width = sum(map(cell_width, model))
+        group = marked if i in marks else ordinary
+        group[i] = AgentModelSpace(model_x, status_x, edge - label_width, model, model_width, age_room)
+
+    def place(group):
+        if not group:
+            return
+        start = max(space.first_model_cell for space in group.values())
+        original = max(space.current_status for space in group.values())
+        ceiling = min(space.last_status_cell for space in group.values())
+        fitting = {i: space for i, space in group.items()
+                   if space.model and start + space.model_width < ceiling}
+        if not fitting:
+            return
+        longest = max(space.model_width for space in fitting.values())
+        if any(space.age_room for space in group.values()):
+            start = max(start, min(original - 1, ceiling - longest - 1))
+        status = max(original, start + longest + 1)
+        models.update((i, (start, space.model)) for i, space in fitting.items())
+        for i, space in group.items():
+            age_x = min(space.current_status, start + 1) - space.age_room
+            columns[i] = status, age_x
+
+    place(ordinary)
+    for i, space in marked.items():
+        place({i: space})
+    return figures, models, columns
+
+
 def draw(screen, rows, selected, records, message, empty, palette, pages, page, preview=None, *,
          preview_open=False, autometta_available=True, failure_scroll=None, no_tmux_hint="", restore_hint="", subscription_line=""):
     height, width = screen.getmaxyx()
@@ -1706,6 +1777,15 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         name_room = end - name_x if label_x is None else label_x - name_x - 2 - age_width
         return label_x, age_width, name_room
 
+    def usage_for(i):
+        if i == selected and details:
+            return selected_usage
+        return session_usage(records.get(rows[i]["key"], {}))
+
+    agents = (i for i in layout if isinstance(i, int) and row_page(pages, page, i, rows) == "agents")
+    agent_figures, chat_models, chat_columns = agent_row_fields(
+        agents, rows, records, name_x, width, marks, row_end, row_columns, usage_for)
+
     content = []
     if details and failure_scroll is not None and selected_page == "failures":
         content = failure_content(rows[selected], width, height, detail_limit + 1, failure_scroll)
@@ -1802,17 +1882,18 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         label_x, age_width, name_room = row_columns(i, label)
         name = name_layout(printable(shown), name_room)
         if label_x is not None:
+            label_x, age_x = chat_columns.get(i, (label_x, label_x - age_width))
             if age_width and i in ages:
-                put(y, label_x - age_width, (ages[i] or "—").rjust(6), muted)
+                put(y, age_x, (ages[i] or "—").rjust(6), muted)
+            if i in chat_models:
+                model_x, model = chat_models[i]
+                put(y, model_x, model, muted | (ink if chosen else 0))
             put(y, label_x, label, state_ink)
         text_end = label_x + len(label) if label_x is not None else 0
-        if section == "agents" and label_x is not None and width >= 64:
-            usage = selected_usage if chosen and details else session_usage(record)
-            figure = "not listening" if row.get("listening") is False else usage.compact()
-            figure_x = right_edge - len(figure)
-            if figure and figure_x > label_x + len(label):
-                put(y, figure_x, figure, muted)
-                right_edge = figure_x
+        if i in agent_figures:
+            figure_x, figure = agent_figures[i]
+            put(y, figure_x, figure, muted)
+            right_edge = figure_x
         elif section == "runs" and label_x is not None and width >= 48:
             segments = model_segments(record.get("models") or (), palette, muted)
 

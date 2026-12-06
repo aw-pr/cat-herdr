@@ -1,13 +1,16 @@
 import calendar
 import curses
+import io
 import itertools
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -19,8 +22,8 @@ import als_runs
 import als_tmux
 from src.cat_herdr import als_pane as packaged_pane
 from src.cat_herdr import als_runs as packaged_runs
-from src.cat_herdr import saved
-from src.cat_herdr.usage import Usage, session_usage
+from src.cat_herdr import native, saved
+from src.cat_herdr.usage import Usage, session_model, session_usage
 
 
 def painted(screen, width):
@@ -394,6 +397,7 @@ class SessionUsageTests(unittest.TestCase):
         self.home = Path(tmp.name)
         self.codex = self.home / "custom-codex"
         env = patch.dict(os.environ, {"HOME": str(self.home), "CODEX_HOME": str(self.codex),
+                                      "XDG_CONFIG_HOME": str(self.home / "config"),
                                       "XDG_STATE_HOME": str(self.home / "state")})
         env.start()
         self.addCleanup(env.stop)
@@ -495,6 +499,86 @@ class SessionUsageTests(unittest.TestCase):
             self.assertEqual(session_usage(dict(source="cc", harness_session_id=sid)).remaining, 61)
         self.assertEqual(session_usage(one), Usage(626, 61, 226))
         self.assertEqual(session_usage(dict(source="cc", harness_session_id="other")), Usage())
+
+    def test_claude_model_observations_replace_effort_and_keep_context_private(self):
+        def feed(display_name, effort, sid="one", **fields):
+            event = dict(session_id=sid, model=dict(display_name=display_name), effort=dict(level=effort),
+                         transcript_path="/fixture/private", **fields)
+            with patch("sys.stdin", new=io.StringIO(json.dumps(event))):
+                native.statusline_claude()
+
+        one = dict(source="cc", harness_session_id="one")
+        two = dict(source="cc", harness_session_id="two")
+        self.assertEqual(session_model(one), "")
+        feed("Claude Sonnet 5.5", "low", sid="two", context_window=dict(remaining_percentage=51))
+        for level, tag in (("minimal", "min"), ("low", "L"), ("medium", "M"),
+                           ("high", "H"), ("xhigh", "xH"), ("max", "max")):
+            feed("Claude Opus 5.5", level)
+            self.assertEqual(session_model(one), f"Opus 5.5 {tag}")
+        for invalid in (None, [], "\x1b[0mBad", "Model\nUntrusted", "a" * 81, "   "):
+            feed(invalid, "medium", context_window=dict(remaining_percentage=61))
+            self.assertEqual(session_model(one), "Opus 5.5 max")
+        for unsupported in (None, ["high"], "turbo"):
+            feed("Claude Opus 5.5", unsupported)
+            self.assertEqual(session_model(one), "Opus 5.5")
+        self.assertEqual(session_model(two), "Sonnet 5.5 L")
+        self.assertEqual(session_model(dict(two, source="opencode")), "")
+        self.assertEqual(session_usage(one).remaining, 61)
+        self.assertEqual(session_usage(two).remaining, 51)
+        path = native.db_path()
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT * FROM claude_models ORDER BY sid").fetchall(),
+                             [("one", "Claude Opus 5.5", None), ("two", "Claude Sonnet 5.5", "low")])
+        self.assertNotIn(b"/fixture/private", path.read_bytes())
+
+    def test_open_agents_dashboard_picks_up_complete_turns_and_keeps_sessions_separate(self):
+        def turn(**payload):
+            return json.dumps(dict(type="turn_context", payload=payload))
+
+        other = self.rollout("other", 42000, 5, 100)
+        with other.open("a") as stream:
+            print(turn(model="gpt-6.2-sol", effort="medium"), file=stream)
+        names = ("switch", "other")
+        rows = [dict(key=name, name=name, status="idle", tmux=dict(session=name)) for name in names]
+        stamp = (datetime.now(timezone.utc) - timedelta(minutes=12, seconds=30)).isoformat()
+        records = {name: dict(source="codex", harness_session_id=name, last_activity=stamp) for name in names}
+        pages = dict(agents=rows, runs=[], alerts=[], failures=[])
+        for pane in (als_pane, packaged_pane):
+            with self.subTest(module=pane.__name__):
+                path = other.with_name("rollout-date-switch.jsonl")
+                path.write_text(turn(model="gpt-6.1-sol", effort="max") + "\n" +
+                                json.dumps(dict(type="response_item", payload=dict(text="a" * 70000))) + "\n")
+                complete = turn(model="gpt-6.2-astra", effort="high")
+                additions = ("", complete, "\n", turn(model="gpt-6.2-astra") + "\n", None)
+                expected = ("GPT-6.1 Sol max", "GPT-6.1 Sol max", "GPT-6.1 Sol max", "GPT-6.2 Astra H", "GPT-6.2 Astra")
+                steps = iter(zip(additions, expected))
+                screen = Mock()
+                screen.getmaxyx.return_value = (20, 100)
+
+                def next_key():
+                    append, model = next(steps)
+                    frame = painted(screen, 100)
+                    screen.addstr.reset_mock()
+                    self.assertTrue(frame[0].startswith("AGENTS"))
+                    self.assertIn(f"12m {model} idle", " ".join(frame[1].split()))
+                    self.assertRegex(frame[2], r"12m\s+GPT-6\.2 Sol M\s+idle\s+42k 95%$")
+                    if append is None:
+                        return ord("q")
+                    if append:
+                        with path.open("a") as stream:
+                            stream.write(append)
+                    return -1
+
+                screen.getch.side_effect = next_key
+                with (
+                    patch.object(curses, "curs_set"), patch.object(curses, "mousemask"),
+                    patch.object(pane, "terminal_palette", return_value={}),
+                    patch.object(pane, "dashboard_snapshot", return_value=(pages, records, "")),
+                    patch.object(pane, "tmux_sessions", return_value=({}, set())),
+                ):
+                    pane.run(screen, pane.Settings(autometta=False))
+                self.assertEqual(screen.getch.call_count, len(additions))
 
     def test_unattached_detail_follows_only_the_latest_conversation_turn(self):
         for source in ("cc", "codex"):
@@ -3308,3 +3392,12 @@ class ListSpaceTests(unittest.TestCase):
                                     for segment in row)
                     for phrase in ("↑ N more", "↓ N more", "rows out of view", "bring them in"):
                         self.assertIn(phrase, text)
+
+    def test_agents_help_explains_observed_model_and_effort(self):
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                text = " ".join(segment[1] for row in pane.help_rows(pane.PAGE_HELP["agents"], 80, True)
+                                for segment in row)
+                for phrase in ("reasoning effort observed", "min (minimal)", "L (low)", "M (medium)", "H (high)",
+                               "xH (xhigh)", "max (maximum)", "model alone", "blank field", "narrow screen"):
+                    self.assertIn(phrase, text)

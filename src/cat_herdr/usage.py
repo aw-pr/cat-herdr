@@ -1,12 +1,18 @@
-"""Read token usage for a displayed Claude or Codex chat."""
+"""Read usage and model observations for a displayed Claude or Codex chat."""
 
 import json
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple, Optional
 
-from .native import claude_context_left, published_identity
+from .als_runs import EFFORT_TAGS, seat_label
+from .native import claude_context_left, claude_model, model_observation, published_identity
+
+
+NO_MODEL = ("", None)
+CODEX_MODEL = re.compile(r"gpt-(\d+(?:\.\d+)*)(?:-(astra|sol|terra|luna))?")
 
 
 class Usage(NamedTuple):
@@ -37,13 +43,18 @@ class Usage(NamedTuple):
         return " · ".join(parts)
 
 
+def read_record(line):
+    try:
+        record = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
 def records(stream):
     for line in stream:
-        try:
-            record = json.loads(line)
-        except (ValueError, RecursionError):
-            continue
-        if isinstance(record, dict):
+        record = read_record(line)
+        if record is not None:
             yield record
 
 
@@ -60,13 +71,20 @@ def codex_uncached(block):
     return counts[0] - counts[1] + counts[2]
 
 
-def codex_usage(stream):
+def codex_readings(stream):
     latest = Usage()
-    for record in records(stream):
-        payload = record.get("payload")
-        if record.get("type") != "event_msg" or not isinstance(payload, dict):
+    model = None
+    for line in stream:
+        record = read_record(line)
+        if not record:
             continue
-        if payload.get("type") != "token_count":
+        payload = record.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        kind = record.get("type")
+        if kind == "turn_context" and line.endswith(b"\n"):
+            model = model_observation(payload.get("model"), payload.get("effort"))
+        if kind != "event_msg" or payload.get("type") != "token_count":
             continue
         info = payload.get("info")
         if not isinstance(info, dict):
@@ -81,7 +99,7 @@ def codex_usage(stream):
             remaining = round(100 * min(window, max(0, window - last)) / window)
         if total is not None or remaining is not None:
             latest = Usage(total, remaining, codex_uncached(info.get("total_token_usage")))
-    return latest
+    return latest, model
 
 
 CLAUDE_COUNTS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
@@ -118,16 +136,36 @@ def log_path(root, pattern):
 def read_log(source, path, modified, size):
     with path.open("rb") as stream:
         if source == "cc":
-            return claude_usage(stream)
-        # Each Codex event carries cumulative usage, even on very long rollouts.
+            return claude_usage(stream), NO_MODEL
+        # The usual case has both cumulative usage and a turn near the end.
+        # Fall back to the whole log for sparse rollouts.
         if size > 65536:
             stream.seek(size - 65536)
             stream.readline()
-            latest = codex_usage(stream)
-            if latest != Usage():
-                return latest
+            usage, model = codex_readings(stream)
+            if usage != Usage() and model is not None:
+                return usage, model
             stream.seek(0)
-        return codex_usage(stream)
+        usage, model = codex_readings(stream)
+        return usage, model if model is not None else NO_MODEL
+
+
+def session_log(source, sid):
+    if source == "codex":
+        root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
+        pattern = f"**/rollout-*-{sid}.jsonl"
+    else:
+        root = Path.home() / ".claude" / "projects"
+        pattern = f"*/{sid}.jsonl"
+    try:
+        path = log_path(root, pattern)
+        stat = path.stat()
+        return read_log(source, path, stat.st_mtime_ns, stat.st_size)
+    except FileNotFoundError:
+        log_path.cache_clear()
+    except (OSError, StopIteration):
+        pass
+    return Usage(), NO_MODEL
 
 
 def session_usage(record):
@@ -135,21 +173,23 @@ def session_usage(record):
     if not identity or identity[0] not in ("cc", "codex"):
         return Usage()
     source, sid = identity
-    if source == "codex":
-        root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
-        pattern = f"**/rollout-*-{sid}.jsonl"
-    else:
-        root = Path.home() / ".claude" / "projects"
-        pattern = f"*/{sid}.jsonl"
-    usage = Usage()
-    try:
-        path = log_path(root, pattern)
-        stat = path.stat()
-        usage = read_log(source, path, stat.st_mtime_ns, stat.st_size)
-    except FileNotFoundError:
-        log_path.cache_clear()
-    except (OSError, StopIteration):
-        pass
+    usage, _ = session_log(source, sid)
     if source == "cc":
         return Usage(usage.total, claude_context_left(sid), usage.uncached)
     return usage
+
+
+def session_model(record):
+    identity = published_identity(record)
+    if not identity or identity[0] not in ("cc", "codex"):
+        return ""
+    source, sid = identity
+    if source == "cc":
+        model, effort = claude_model(sid)
+    else:
+        _, (model, effort) = session_log(source, sid)
+        match = CODEX_MODEL.fullmatch(model)
+        if match:
+            version, tier = match.groups()
+            model = f"GPT-{version}" + (f" {tier.title()}" if tier else "")
+    return seat_label(model, EFFORT_TAGS.get(effort))
