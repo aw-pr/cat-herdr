@@ -261,6 +261,14 @@ class SubscriptionTests(unittest.TestCase):
                     self.assertIn("? Help", short[-1])
                     yield ord("U")
                     self.assertIn("Subscription usage", self.frame(screen)[0])
+                    yield 27
+                    screen.getmaxyx.return_value = (40, 120)
+                    yield ord("?")
+                    help_frame = self.frame(screen)
+                    self.assertIn("Runs Help", help_frame[0])
+                    self.assertRegex("\n".join(help_frame),
+                                     r"(?m)^ +U +open subscription usage details when enabled in Settings$")
+                    yield 27
                     yield ord("q")
 
                 keys = replay()

@@ -2302,7 +2302,7 @@ class DashboardTests(unittest.TestCase):
 
             active = drive("?boq")
             joined = " ".join(active).lower()
-            self.assertIn("o notices", joined)
+            self.assertIn("o open notices", joined)
             self.assertIn("worker_started", joined)
             self.assertIn("01-a", joined)
 
@@ -3151,7 +3151,7 @@ class DashboardTests(unittest.TestCase):
             with self.subTest(module=pane.__name__):
                 rows = pane.help_rows(pane.PAGE_HELP["agents"], 80, False)
                 text = [" ".join(segment[1] for segment in row) for row in rows]
-                self.assertIn("SELECT", text)
+                self.assertIn("EVERYDAY KEYS", text)
                 self.assertFalse(any(row[:1] and row[0][1] in ("r", "a", "o") for row in rows))
                 columns = {row[1][0] for row in rows if len(row) == 2}
                 self.assertEqual(len(columns), 1)
@@ -3251,7 +3251,7 @@ class DashboardTests(unittest.TestCase):
                 self.assertNotIn("→ l", keys)
                 for gone in ("dashboard", "Cards page", "line 2"):
                     self.assertNotIn(gone, text)
-                for kept in ("open its cards beneath it", "every finished run",
+                for kept in ("toggle a run's cards", "every finished run",
                              "nvim or vim", "fold the cards onto their run"):
                     self.assertIn(kept, text)
 
@@ -3638,7 +3638,7 @@ class ListSpaceTests(unittest.TestCase):
                 with self.subTest(module=pane.__name__, page=page):
                     text = " ".join(segment[1] for row in pane.help_rows(pane.PAGE_HELP[page], 80, True)
                                     for segment in row)
-                    for phrase in ("↑ N more", "↓ N more", "rows out of view", "bring them in"):
+                    for phrase in ("↑ N more", "↓ N more", "rows out of view", "↑ N ↓ M more"):
                         self.assertIn(phrase, text)
 
     def test_agents_help_explains_observed_model_and_effort(self):

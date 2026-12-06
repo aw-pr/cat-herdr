@@ -48,25 +48,14 @@ the agents it finds in tmux and stays quiet about the rest.
 .TP
 .BR \-d ", " \-\-dash " (also " \-\-pane )
 Open the interactive dashboard of live Claude or Codex tmux panes.
-Use Up/Down or k/j to select, Enter or a click to focus a live tmux
-pane, n to open the selected session in a new tmux split, and q to quit.
+See DASHBOARD KEYS for the interactive controls.
 Press
 .B S
 on the Agents page to save chats with a tmux pane and
 .B R
 to reopen them.
-Press
-.B ?
-to open the dashboard's own help overlay for the current page, and
-Esc, b, Backspace or Delete to go back one level; on the main list they close
-the preview, and they never quit.
-The live tmux preview starts hidden. The first Down or j on the top row opens
-it without moving the selection when a preview fits. Right or l opens it, and
-Left or h hides it.
-Press m to open Manage Sessions on the selected chat's own tmux session when
-it has one; without a pane, on a run row or on a failure row it opens on
-Manage's first session, falling back there too if that session has since
-gone. Manage lists every tmux session, with or without an agent. Up/Down or
+The live tmux preview starts hidden by default.
+Manage lists every tmux session, with or without an agent. Up/Down or
 k/j select a session and its preview follows, Enter jumps to or attaches it,
 x then y closes it, and Esc or b goes back. The session hosting the dashboard
 is protected. Rows show the provider or pane command, name, activity age, model
@@ -76,9 +65,8 @@ in the session used when that pane has no chat. Status is the most urgent chat
 status. Sessions without a chat use tmux activity for age. Narrow panes hide some
 columns. The selected session's caption shows how long ago it was last attached,
 when known.
-By default the chat list shows chats with a tmux pane. Press
-.B u
-to show or hide the other chats. Tmux chats come first, and each group
+By default the chat list shows chats with a tmux pane.
+Tmux chats come first, and each group
 lists working chats, then those awaiting a reply, then idle chats.
 Selecting a Claude or Codex chat without a pane shows its latest prompt and
 reply. With a provider session ID, Enter offers to open a new tmux pane.
@@ -88,14 +76,10 @@ resume if the process has exited. Any other key cancels. Right stays on the chat
 Active Autometta runs follow under an Autometta heading, live dispatches before
 waiting runs. Failures on Agents lists repo-wide halts from the past 72 hours.
 Find a card failure in its run's cards on Agents or Runs, or in Alerts.
-Press r for the full run history, newest first. A finished row gives its repo,
-whether it is done, failed or halted, its cards done, finish time, length,
-percentage of estimate and tokens; a narrow row drops the length, then the
-finish time, then the cards done. Press r for the runs view, which lists
-every finished run below the live ones, a for all outstanding
-alerts, or o for Autometta's notices. Pressing the same key again returns to
-the main list. The three keys do nothing, and the dashboard does not offer
-them, when Autometta is not set up. Right (also l) opens a selected chat's live tmux preview or a
+A finished row gives its repo, outcome, cards done, finish time, duration,
+percentage of estimate and tokens. A narrow row drops duration, then finish
+time, then cards done. Runs, Alerts and Notices require Autometta.
+Right (also l) opens a selected chat's live tmux preview or a
 selected failure's detail, and does nothing on a run row. Enter or a click on
 a run row, live or finished, opens its queued and completed
 cards beneath it as a tree, and Enter again or Left or h folds them away.
@@ -115,8 +99,8 @@ own row. A registration that is closed or expired shows dimmed, with not
 listening.
 A run row ends with its stage's worker and verifier models. The one at work
 shows in blue with the percentage of its own token estimate spent so far,
-counting its live dispatch; the other is dimmed. A narrow row keeps only the
-blue one.
+counting its live dispatch, and the other is dimmed. When only one model
+fits, the active seat takes priority.
 Each card row leads with the main list's coloured symbol for its state. A
 card with a live dispatch reads as its run row does, for example
 worker \(pc in progress; a narrow row keeps only the queue state. In a full
@@ -138,16 +122,6 @@ Right and l do nothing on a run row. The list scrolls, and a marker at its
 edge says how many rows lie beyond it. The detail pane gives the selected
 run's cards complete, percentage of estimate and total tokens, a dash meaning
 nothing has been spent yet, and the view's help describes every column.
-.PP
-Type a count before a move to repeat it, as in vim: 3j or 3 then Down moves
-three rows. Counts work in every list, in Manage, in help and in a full card,
-and the footer shows the count while you type it.
-On Agents and Runs, 1 through 9 jump to a labelled heading, 0 selects node ten,
-and 10g selects node ten. A run shortcut selects and expands the run.
-Press it again on that run to collapse its cards. Ordinary chat rows are unlabelled.
-In every list, g and G jump to the first and last row (10G or 10gg to row ten, 10j ten rows down),
-H, M and L to the top, middle and bottom row on screen, Ctrl-u and Ctrl-d
-half a screen, and PgUp and PgDn a whole screen.
 .TP
 .BI \-\-session-state " name"
 .RB [ claude | codex ]
@@ -210,6 +184,91 @@ print what would open and open nothing. Exits 1 when a chat that could open did 
 .TP
 .BR \-h ", " \-\-help
 Print the built-in help, which carries the same common commands as this page.
+.SH DASHBOARD KEYS
+.TP
+.BR "Up, Down, k, j"
+Move the selection. On flat Agents, the first Down or j on the top row
+opens the live preview when it fits.
+.TP
+.B u
+On Agents, show or hide chats without a tmux pane.
+.TP
+.B t
+On Agents, group chats by repo in a tree, or return to the flat list.
+Linked worktrees share a repo heading. On a heading, Left or h folds it,
+and Right or l expands it or selects the first chat if it is already open.
+On a chat, Left or h closes the preview or returns to the heading.
+.TP
+.B r
+Open Runs for live and finished runs. In Runs, return to Agents.
+.TP
+.B a
+Open Alerts for outstanding escalations. In Alerts, return to Agents.
+.TP
+.B o
+Open Notices from Autometta. In Notices, return to Agents.
+.TP
+.B Enter
+On a chat, jump to its tmux pane or confirm reopening it in a new pane.
+Toggle a repo heading or a run's cards, open the selected card, or show
+the detail for a selected halt or alert.
+.TP
+.BR "Esc, b, Backspace, Delete"
+On Agents, close the preview or halt detail. On Runs, return to the
+previous page.
+.TP
+.B q
+Quit the dashboard.
+.TP
+.BR "Right, l, Left, h"
+On a chat, show or hide the preview. On Runs, Left or h folds cards onto
+their run.
+.TP
+.B n
+Open a chat in a new split beside the dashboard.
+.TP
+.B m
+Open Manage Sessions, starting on the selected chat's session when available.
+.TP
+.B v
+Open a selected card in nvim or vim, read-only.
+.TP
+.B U
+On Agents and Runs, open subscription usage details when enabled in
+Settings. The header shows session and weekly usage for Claude and Codex,
+time left until reset, and the age of older readings where available.
+The header shortens as the pane narrows.
+.TP
+.BR "?, s, ,"
+Press ? for the current page's Help. In Help, s opens Hook Setup and
+a comma opens Settings.
+.SS List navigation
+Type a count before a move to repeat it. For example, 3j or 3 then Down
+moves three rows. On Agents and Runs, 1 through 9 jump to a labelled
+heading, 0 selects node ten, and 10g selects node ten. A run shortcut
+selects and expands the run. Repeat it to fold the cards. Flat Agents
+numbers its first chat via the Agents heading, then live runs. Tree view
+numbers repo headings, then live runs. Runs numbers its run headings.
+.TP
+.BR "g, G"
+Go to the first or last row. Use 10G or 10gg for row ten.
+.TP
+.BR "H, M, L"
+Go to the top, middle or bottom row on screen.
+.TP
+.BR "Ctrl-u, Ctrl-d"
+Move half a screen up or down.
+.TP
+.BR "PgUp, PgDn"
+Move a whole screen up or down.
+.SS Pane width and models
+The Agents list shows the observed model and effort where available.
+As the pane narrows, the Enter hint and token total give way first.
+The model can then shorten to its family and effort, and the context
+figure can give way. The selected chat's detail shows full values.
+Run and card rows can shorten model labels too. Card accounting columns
+give way before model columns. If only one seat fits, the active one
+takes priority. Card detail shows the full models and accounting.
 .SH STATE
 .SS Save and restore
 Press

@@ -21,8 +21,8 @@ from als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pan
 from als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
                       run_figures, stage_models)
 from src.cat_herdr import saved
-from src.cat_herdr.als_pane import (CARD_COLUMNS_HELP, CARD_STATES, MODEL_HELP, NODE_HELP, NUMBERED_JUMP_HELP, REPO_TREE_HELP, RESTORE_HELP, SAVE_HELP, SCROLL_HELP,
-                                    SESSION_COLUMNS_HELP, AgentRepoTree, agent_row_fields,
+from src.cat_herdr.als_pane import (AGENTS_HELP, CARD_STATES, RESTORE_HELP, RUNS_HELP, SESSION_COLUMNS_HELP,
+                                    AgentRepoTree, agent_row_fields,
                                     card_cells, card_detail_lines, card_header_text, card_layout, chat_detail_fields,
                                     card_row_text, card_status, card_try, edge_card_columns, last_turn, list_jump_numbers,
                                     list_row_gutter, model_span, open_chat_in_tmux, run_row_models,
@@ -103,81 +103,10 @@ COUNT_HELP = ("3j  3↓", "a count before a move repeats it, as in vim")
 JUMP_HELP = (("g  G", "first or last row; 5G goes to row five"),
              ("H M L", "top, middle or bottom row on screen"),
              ("C-u C-d", "half a screen up or down; PgUp PgDn a whole screen"))
-VIEW_HELP = (("r", "Runs", True), ("a", "Alerts", True), ("o", "Notices", True))
 PAGE_HELP = {
     "restore": RESTORE_HELP,
-    "agents": (
-        ("Select", (
-            ("↑ k  ↓ j", "move the selection; the first ↓ previews the top row"), COUNT_HELP,
-            *NUMBERED_JUMP_HELP,
-            ("→ l  ← h", "show or hide the tmux preview"),
-        )),
-        ("Views", (
-            ("u", "show or hide chats without tmux"),
-            *VIEW_HELP,
-        )),
-        ("Observed model and effort", MODEL_HELP),
-        BACK_TMUX_HELP,
-        ("Act on the selection", (
-            ("Enter", "jump to the chat's tmux pane"),
-            ("", "On a chat without tmux, Enter asks y/n, then opens it in a new tmux pane: "
-                 "a fork while it runs, a resume once it has exited."),
-            ("", "The selected row says what Enter does there: ↵ jump, ↵ tmux, ↵ cards, ↵ fold or ↵ open."),
-            ("", "On a run, Enter opens its cards beneath it; Enter again or ← h folds them away. On a card, "
-                 "Enter opens it and v opens it in nvim or vim. On a halt, Enter or → shows "
-                 "the detail and PgUp PgDn scroll it."),
-            ("n", "split the chat into a pane beside this one"),
-            ("m", "Manage tmux sessions, starting on the chat's session"),
-        )),
-        SAVE_HELP,
-        ("Order", (
-            ("", "Chats with a tmux pane come first; u adds the others below them. "
-                 "Each group lists working, then reply, then idle."),
-            SCROLL_HELP,
-            ("", "Flat view numbers the Agents heading and live runs. Tree view numbers repo headings and live runs."),
-            ("", "Failures on Agents lists repo-wide halts from the past 3 days. "
-                 "Find a failed card in its run's cards on Agents or Runs (r), or in Alerts (a)."),
-            ("", "Select a chat without tmux to read its last prompt and reply."),
-            ("", "Press r for completed, failed or halted runs. Runs lists them newest first."),
-            ("", "A run row ends with its stage's worker and verifier models. The one at work "
-                 "shows in blue with the percentage of its own token estimate spent so far."),
-            ("", "The fleet orchestrator heads the Autometta section, and an unfolded run shows "
-                 "its repo's orchestrator beneath it. Both act like the chat itself, and Left on a "
-                 "run's orchestrator folds the run; a dimmed one is not listening for wake-ups."),
-        )),
-        TMUX_HELP,
-        REPO_TREE_HELP,
-        NODE_HELP,
-    ),
-    "runs": (
-        ("Select", (
-            ("↑ k  ↓ j", "select a run or one of its cards; a click selects a card"), COUNT_HELP, *NUMBERED_JUMP_HELP,
-            ("", "Run headings have node shortcuts. Enter expands a run; arrows reach its children."),
-        )),
-        ("Act on the selection", (
-            ("Enter", "on a run, live or finished, open its cards beneath it; Enter again folds them away. "
-                      "A click on a run does the same."),
-            ("", "On a card, Enter opens the full card and v opens it in nvim or vim, read-only."),
-            ("← h", "fold the cards onto their run"),
-            ("", "The selected row says what Enter does there: ↵ cards, ↵ fold or ↵ open."),
-            ("m", "Manage tmux sessions"),
-        )),
-        ("Views", (("r", "back to Agents"), ("a", "Alerts"), ("o", "Notices"))),
-        BACK_HELP,
-        ("Rows", (
-            ("", "Live runs appear first, followed by every finished run, newest first."),
-            SCROLL_HELP,
-            ("", "A live run names its repo and its state: worker, verify, fix or referee while an agent "
-                 "runs the stage, waiting between dispatches. It ends with its stage's worker and verifier "
-                 "models; the one at work shows in blue with the percentage of its token estimate spent."),
-            ("", "A finished run, newest first, names its repo, whether it is done, failed or halted, its "
-                 "cards done, finish time, length, percentage of estimate and tokens. A narrow screen "
-                 "drops the length, then the finish time, then the cards done."),
-            ("", "The detail below repeats the selected row's figures in full. — means no spend receipt yet."),
-        )),
-        CARD_COLUMNS_HELP,
-        NODE_HELP,
-    ),
+    "agents": AGENTS_HELP,
+    "runs": RUNS_HELP,
     "alerts": (
         ("Select", (("↑ k  ↓ j", "select an alert"), COUNT_HELP, *JUMP_HELP)),
         ("Act on the selection", (

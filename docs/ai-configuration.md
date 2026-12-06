@@ -28,17 +28,18 @@ subscription_usage = false
   it and Left or `h` to hide it for the current dashboard session.
 - `integrations.cctop` defaults to `true`. Set it to `false` to skip cctop and
   keep live tmux discovery.
-- `integrations.autometta` defaults to `true`. Set it to `false` to hide Runs
-  and Alerts and show any live agent panes in the Agents list. With the
+- `integrations.autometta` defaults to `true`. Set it to `false` to hide Runs,
+  Alerts and Notices and show any live agent panes in the Agents list. With the
   defaults, absent integrations stay quiet.
 - `integrations.subscription_usage` defaults to `false`. Set it to `true`
   for a line at the top of Agents and Runs showing Claude and Codex session
   usage, time left in the session, weekly usage and time left in the week,
-  such as `3h 5m` or `5d 4h`, where available. A reading more than 90 seconds
-  old ends with its age. The line shortens on narrow terminals and is hidden
-  below five rows. Press
-  uppercase `U` for all reported windows, local reset times and observation
-  times. Use the arrow keys to scroll and Esc to return.
+  such as `3h 5m` or `5d 4h`, where available. On narrow panes the line
+  drops the weekly countdown first, then shortens the display. It may show
+  only the provider with the highest reported usage or just `U details`.
+  The line is hidden below five rows. Press uppercase `U` on Agents or Runs
+  for all reported windows, local reset times and observation times. Use
+  the arrow keys to scroll and Esc to return.
 
 Run `cat-herdr config --check` after an edit. The checker prints the file path
 and reports invalid TOML or unsupported settings without rewriting the file.

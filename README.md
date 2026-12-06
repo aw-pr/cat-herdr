@@ -94,7 +94,7 @@ The tables below list the same keys.
 
 | Key | Action |
 | --- | --- |
-| `↑` `k`, `↓` `j` | Move the selection. The first `↓` on the top row opens its preview. |
+| `↑` `k`, `↓` `j` | Move the selection. On flat Agents, the first `↓` or `j` on the top row opens its preview when it fits. |
 | `3j`, `3↓` | Type a count before a move to repeat it, as in vim. Works in every list, in Help and in a full card. |
 | `g`, `G` | First or last row. `10G` or `10gg` goes to the tenth selectable row; `10j` moves down ten rows from where you started. On Agents and Runs, `10g` selects node 10. |
 | `H`, `M`, `L` | Top, middle or bottom row on screen. |
@@ -106,12 +106,12 @@ The tables below list the same keys.
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Jump to the chat's tmux pane. |
+| `Enter` | Jump to the chat's tmux pane, reopen a chat without a pane, or toggle the selected repo heading. |
 | `→` `l`, `←` `h` | Show or hide the live tmux preview. |
 | `n` | Open the chat in a new split beside the dashboard. |
 | `m` | Manage tmux sessions, starting on the chat's session. |
 | `u` | Show or hide chats without a tmux pane. |
-| `t` | Switch Agents between the flat list and the repository tree for this dashboard session. |
+| `t` | On Agents, group chats by repo in a tree, or return to the flat list. |
 
 Shortcut labels belong to headings. On flat Agents, `[1]` on the Agents heading
 selects the first listed chat; live run headings are numbered after it. Tree
@@ -131,8 +131,9 @@ The selected row says, dimmed, what `Enter` does there: `↵ jump`, `↵ tmux`,
 
 Chats without a tmux pane appear once a status feed reports them (see
 [Optional integrations](#optional-integrations)). Selecting one shows its
-last prompt and reply. `Enter` asks `y` or `n`, then reopens it in a new tmux
-pane.
+last prompt and reply. `Enter` asks for confirmation before opening a new
+tmux pane. It forks a running chat or one in an unknown state, and resumes
+an exited chat.
 
 ### Save and restore
 
@@ -173,8 +174,28 @@ cat-herdr restore
 | --- | --- |
 | `?` | Help for the current page. |
 | `s` | In Help, open Hook Setup for status feeds. |
-| `Esc`, `b`, `Backspace`, `Delete` | Go back one level. On the main list this closes the preview. It never quits. |
+| `,` | In Help, open Settings. |
+| `Esc`, `b`, `Backspace`, `Delete` | Close the preview or detail, or go back one level. On Runs, return to the previous page. |
 | `q`, `Ctrl-C` | Quit. |
+| tmux prefix then `d` | Detach the tmux view and return to the dashboard. The agent keeps running. |
+
+### Subscription usage
+
+| Key | Action |
+| --- | --- |
+| `U` | On Agents and Runs, open subscription usage details when enabled in Settings. |
+
+The optional header shows Claude and Codex session and weekly usage, with time
+left before each available window resets. Older readings show their age.
+Narrow panes show fewer figures. The details screen lists all reported windows
+and their local reset and observation times.
+
+### Chat rows
+
+Agents shows the observed Claude or Codex model and effort when available. As
+the pane narrows, the Enter hint and token total give way first, then the model
+can shorten to its family and effort, and the context figure can give way.
+The selected chat's detail shows the full model and recorded usage.
 
 ### Manage sessions
 
@@ -202,10 +223,10 @@ its Help leave them out.
 
 | Key | Action |
 | --- | --- |
-| `r` | Runs: every run, live and finished. Press `r` again for the main list. |
-| `a` | Alerts: outstanding escalations. Press `a` again for the main list. |
-| `o` | Notices from Autometta. Press `o` again for the main list. |
-| `Enter` on a run | Open its cards beneath it, like a tree. `Enter` again, `←` or `h` folds them away. |
+| `r` | Open Runs for live and finished runs. Press `r` in Runs to return to Agents. |
+| `a` | Open Alerts for outstanding escalations. Press `a` in Alerts to return to Agents. |
+| `o` | Open Notices from Autometta. Press `o` in Notices to return to Agents. |
+| `Enter` on a run | Toggle its cards beneath it. `←` or `h` folds the cards onto the run. |
 | `Enter` on a card | Open the full card. Page with `PgUp`, `PgDn`, `Space`, `Ctrl-u`, `Ctrl-d`, `g` and `G`. |
 | `v` on a card | Open the card read-only in nvim or vim, when either is installed. |
 | `Enter`, `→` on a halt or alert | Show its detail below the list. `PgUp` and `PgDn` scroll it. `Esc` or `b` closes it and keeps the selection. Failures on Agents lists repo-wide halts from the past 72 hours. Find a card failure in its run's cards on Agents or Runs, or in Alerts. |
@@ -216,7 +237,10 @@ its Help leave them out.
   work is blue, with the percentage of its own token estimate spent so far.
 - Each card shows its state with the main list's symbol and colour, and
   reads `worker · in progress` while an agent works on it. The detail pane
-  below shows the selected card's objective, attempts and tokens.
+  below shows the selected card's objective, attempts, full models and
+  accounting. On narrow panes, model labels can shorten to their family and
+  effort. Accounting columns give way before the seat models, and the active
+  seat takes priority if only one fits.
 - On the Runs page, finished runs follow the live runs, newest first. Each row gives its repo,
   whether it is done, failed or halted, its cards done, when it ended, how
   long it took, the percentage of its token estimate used and its total
