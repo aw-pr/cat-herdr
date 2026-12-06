@@ -24,7 +24,8 @@ from src.cat_herdr import saved
 from src.cat_herdr.als_pane import (CARD_STATES, MODEL_HELP, RESTORE_HELP, SAVE_HELP, SCROLL_HELP, agent_row_fields,
                                     card_cells, card_header_text, card_layout,
                                     card_row_text, card_status, card_try, edge_card_columns, last_turn, open_chat_in_tmux,
-                                    paint_card_header, paint_card_row, paint_orchestrator_row, reopen_identity, restore_page,
+                                    paint_card_header, paint_card_row, paint_orchestrator_row, paint_subscription_header,
+                                    reopen_identity, restore_page,
                                     seat_states, show_settings, show_subscription_usage)
 from src.cat_herdr.native import merge_rows, pane_hints, published_identity, snapshots
 from src.cat_herdr.usage import Usage, session_usage
@@ -1372,7 +1373,7 @@ def paint_detail(put, divider, width, content):
 
 
 def draw(screen, rows, selected, records, message, empty, palette, pages, page, preview=None, *,
-         preview_open=False, autometta_available=True, failure_scroll=None, no_tmux_hint="", restore_hint="", subscription_line=""):
+         preview_open=False, autometta_available=True, failure_scroll=None, no_tmux_hint="", restore_hint="", subscription_usage=None):
     height, width = screen.getmaxyx()
     screen.erase()
 
@@ -1389,11 +1390,11 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     live_runs = groups[1]
     minimum = sum(1 + int(label is not None) for label, count in groups if count)
     header = height >= 4
-    summary = bool(subscription_line) and height >= 5
-    footer = summary or (height >= 3 and height - int(header) > minimum)
-    reserved = int(footer) + int(summary)
+    heading_y = int(subscription_usage is not None and height >= 5)
+    first = heading_y + int(header)
+    footer = bool(heading_y) or (height >= 3 and height - first > minimum)
+    reserved = int(footer)
     alerts = pages["failures"] if page == "agents" else pages["alerts"]
-    first = int(header)
     detail_budget = height - first - reserved - minimum
     details = bool(rows) and height >= 8 and detail_budget >= 3
     selected_page = row_page(pages, page, selected, rows)
@@ -1510,21 +1511,23 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     if previewing:
         preview_height = body - list_lines - (1 + len(content) if content else 0)
     hits, tabs = {}, {}
+    if heading_y:
+        paint_subscription_header(put, subscription_usage, width, palette)
     if header:
         name = "Agents" if page == "agents" else "Runs"
         heading = f"{name.upper()} {len(pages[page])}"
         finished = sum(row.get("section") == "finished" for row in rows)
         if page == "runs" and finished:
             heading += f" · {finished} finished"
-        put(0, 0, heading, ink | palette.get(curses.COLOR_CYAN, 0))
+        put(heading_y, 0, heading, ink | palette.get(curses.COLOR_CYAN, 0))
         if autometta_available:
             other = "runs" if page == "agents" else "agents"
             x = len(heading) + 2
             alert_tab = "a:alerts" if page == "agents" else f"a:alerts {len(alerts)}"
             for target, label in ((other, f"r:{other} {len(pages[other])}"), ("alerts", alert_tab),
                                   ("notices", "o:notices")):
-                put(0, x, label, ink if target == "alerts" and alerts else muted)
-                tabs.update((col, target) for col in range(x, min(width, x + len(label))))
+                put(heading_y, x, label, ink if target == "alerts" and alerts else muted)
+                tabs.update(((heading_y, col), target) for col in range(x, min(width, x + len(label))))
                 x += len(label) + 2
     if not rows:
         put(first, 0, empty, muted)
@@ -1654,8 +1657,6 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         y = faint_rules(i, y + 1)
     if content:
         paint_detail(put, end, width, content)
-    if summary:
-        put(height - 2, 0, subscription_line, muted)
     if footer:
         if not rows:
             keys = "m:manage r/a q"
@@ -2129,7 +2130,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
                                            autometta_available=autometta_available, failure_scroll=failure_scroll,
                                            no_tmux_hint=hint if other_chats or show_without_tmux else "",
                                            restore_hint=f"R:restore {restorable}" if restorable else "",
-                                           subscription_line=usage.summary(screen.getmaxyx()[1]) if usage else "")
+                                           subscription_usage=usage)
         timeout = max(1, int((refresh_at - time.monotonic()) * 1000))
         screen.timeout(min(timeout, 250) if usage and usage.refreshing else timeout)
         key = screen.getch()
@@ -2161,8 +2162,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 continue
             if not buttons & (curses.BUTTON1_CLICKED | curses.BUTTON1_RELEASED):
                 continue
-            if y == 0 and x in tabs:
-                target = tabs[x]
+            if (y, x) in tabs:
+                target = tabs[y, x]
                 if target == "agents":
                     history.clear()
                 elif target != page:

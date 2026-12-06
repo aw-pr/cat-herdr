@@ -3301,38 +3301,71 @@ class ListSpaceTests(unittest.TestCase):
         chats = chat_rows(22, ())
         runs = [dict(key=f"r{i}", name=f"run{i}", status="worker", section="runs") for i in range(22)]
         pages = dict(agents=chats, runs=runs, alerts=[], failures=[])
-        line = "Claude 5h 37% used · Codex 7d 23% used · U details"
+        from src.cat_herdr.subscription_usage import Provider, SubscriptionUsage, Window
+
+        now = 2_000_000_000
+        usage = SubscriptionUsage()
+        usage.claude = Provider("", (Window(300, 37, now + 8040, now),))
+        usage.codex = Provider("", (Window(10080, 90, None, now),))
+        line = "Claude session 37% · 2h14m left    Codex week 90%"
         for pane in PANES:
             with self.subTest(module=pane.__name__):
                 screen = Mock()
                 screen.getmaxyx.return_value = (24, 100)
-                keys = iter([ord("r"), ord("q")])
+                mouse = Mock()
+                keys = iter([curses.KEY_MOUSE, curses.KEY_MOUSE, ord("q")])
                 frames = []
-                usage = Mock()
-                usage.summary.return_value = line
+                palette = {curses.COLOR_BLUE: 1 << 8, curses.COLOR_RED: 2 << 8}
                 with patch.object(curses, "curs_set"), patch.object(curses, "mousemask"), \
-                     patch.object(curses, "has_colors", return_value=False), \
+                     patch.object(curses, "getmouse", mouse), patch.object(time, "time", return_value=now), \
+                     patch.object(pane, "terminal_palette", return_value=palette), \
                      patch.object(pane, "dashboard_snapshot", return_value=(pages, chat_records(chats), "")), \
                      patch.object(pane, "tmux_sessions", return_value=({}, set())), \
                      patch.object(pane, "SubscriptionUsage", return_value=usage), \
+                     patch.object(usage, "poll"), patch.object(usage, "read_statusline"), \
                      patch.object(pane, "paint_window", return_value={}) as preview:
 
                     def read_key():
                         lines = painted(screen, 100)
                         rule = next(y for y, text in lines.items() if text == "─" * 100)
-                        self.assertEqual(lines[22], line)
+                        self.assertEqual(lines[0], line)
                         self.assertIn("? Help", lines[23])
+                        styles = [(text, style) for y, _, text, style in
+                                  (call.args for call in screen.addstr.call_args_list) if y == 0 and style]
+                        self.assertEqual(styles, [("37%", 1 << 8), ("90%", 2 << 8)])
                         geometry = preview.call_args.args[2:4] if preview.called else None
-                        frames.append((lines[0].split()[0], rule - 1, geometry))
+                        if geometry:
+                            top, tall = geometry
+                            self.assertEqual(top + tall, 23)
+                            self.assertTrue(all(lines.get(y) for y in range(rule + 1, top)))
+                            self.assertFalse(any(lines.get(y) for y in range(top, 23)))
+                        if "r:runs" in lines[1]:
+                            mouse.return_value = (0, lines[1].index("r:runs"), len(frames), 0, curses.BUTTON1_CLICKED)
+                        frames.append((lines[1].split()[0], rule, geometry))
                         screen.addstr.reset_mock()
                         preview.reset_mock()
                         return next(keys)
 
                     screen.getch.side_effect = read_key
                     pane.run(screen, pane.Settings(preview="open", subscription_usage=True))
-                self.assertEqual([(page, listed) for page, listed, _ in frames], [("AGENTS", 5), ("RUNS", 18)])
-                self.assertEqual(sum(frames[0][2]), 22)
-                self.assertIsNone(frames[1][2])
+                self.assertEqual(frames, [("AGENTS", 7, (10, 13)), ("AGENTS", 7, (10, 13)), ("RUNS", 20, None)])
+
+    def test_subscription_off_matches_the_original_frame_and_attributes(self):
+        rows = chat_rows(1, ())
+        pages = dict(agents=rows, runs=[], alerts=[], failures=[])
+        bold, dim = curses.A_BOLD, curses.A_DIM
+        original = [
+            (0, 0, "AGENTS 1", bold), (0, 10, "r:runs 0", dim), (0, 20, "a:alerts", dim), (0, 30, "o:n…", dim),
+            (1, 0, "›", bold), (1, 2, "○", bold), (1, 26, "idle", 0), (1, 4, "CL", dim), (1, 7, "c00", bold),
+            (2, 0, "─" * 34, dim), (3, 0, "Claude", bold), (4, 0, "No recent activity", dim),
+            (7, 0, "→ preview  ? Help  ↵jump n m q", dim),
+        ]
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                frame = list_frame(pane, rows, 0, pages, (8, 34), subscription_usage=None)
+                self.assertEqual(frame["calls"], original)
+                self.assertEqual(frame["hits"], {1: 0})
+                self.assertIsNone(frame["preview"])
 
     def test_right_opens_the_preview_and_left_returns_the_list_to_its_hidden_height(self):
         rows = [dict(key=f"c{n}", name=f"c{n}", status="idle", tmux={"session": f"c{n}"}) for n in range(12)]

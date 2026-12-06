@@ -56,6 +56,46 @@ for line in sys.stdin:
 """
 
 
+def header(collector, width=100, now=None):
+    return "".join(text for text, _ in als_pane.subscription_header(collector, width, {}, now=now))
+
+
+class HeaderTests(unittest.TestCase):
+    def test_ordinary_windows_win_and_only_percentages_and_stale_age_are_styled(self):
+        now = 2_000_000_000
+        collector = quota.SubscriptionUsage()
+        collector.codex = quota.Provider("", (
+            quota.Window(300, 95, now + 7200, now, "Fast model"),
+            quota.Window(300, 69.6, now + 3600, now, "codex"),
+            quota.Window(10080, 70, now + 36000, now - 360, "codex"),
+        ))
+        palette = {curses.COLOR_BLUE: 1 << 8, "orange": 2 << 8, curses.COLOR_RED: 3 << 8}
+        spans = als_pane.subscription_header(collector, 140, palette, now=now)
+        self.assertEqual([(text, style) for text, style in spans if style],
+                         [("69.6%", 1 << 8), ("70%", 2 << 8), ("6m ago", curses.A_DIM)])
+        self.assertIn("Codex session 69.6% · 1h00m left · week 70% · 6m ago", header(collector, now=now))
+        self.assertIn("59m left", header(collector, now=now + 1))
+
+    def test_narrow_header_keeps_age_and_prefers_claude_ties_including_zero(self):
+        now = 2_000_000_000
+        collector = quota.SubscriptionUsage()
+        claude = quota.Provider("", (quota.Window(300, 0, now + 8040, now - 360),))
+        codex = quota.Provider("", (quota.Window(10080, 0, None, now),))
+        collector.claude, collector.codex = claude, codex
+        self.assertEqual(header(collector, 25, now), "Claude 0% 2h14m 6m ago")
+        collector.claude = quota.Provider("awaiting Claude reading (CLI missing)")
+        self.assertEqual(header(collector, 25, now), "Codex wk 0%")
+        self.assertEqual(header(collector, 5, now), "U det")
+
+    def test_fits_by_terminal_cells_with_a_wide_status(self):
+        now = 2_000_000_000
+        collector = quota.SubscriptionUsage()
+        collector.claude = quota.Provider("Claude 確認")
+        collector.codex = quota.Provider("", (quota.Window(300, 8, None, now),))
+        self.assertEqual(header(collector, 23, now), "Claude 確認    Codex 8%")
+        self.assertEqual(header(collector, 22, now), "Codex 8%")
+
+
 class SubscriptionTests(unittest.TestCase):
     def setUp(self):
         stack = ExitStack()
@@ -137,7 +177,7 @@ class SubscriptionTests(unittest.TestCase):
         collector.poll()
         collector.read_statusline()
         self.assertIn("awaiting Claude reading", "\n".join(collector.detail()))
-        self.assertNotIn("88%", collector.summary(100))
+        self.assertNotIn("88%", header(collector))
         self.assertFalse(quota.claude_path().exists())
         self.assertEqual(session_usage({"source": "cc", "harness_session_id": sid}).remaining, 54)
 
@@ -159,12 +199,14 @@ class SubscriptionTests(unittest.TestCase):
         collector = quota.SubscriptionUsage()
         collector.poll()
         collector.read_statusline()
-        self.assertIn("Claude 5h 0% used", collector.summary(100, now))
-        self.assertNotIn("Codex 7d", collector.summary(100, now))
+        self.assertIn("Claude session 0% · week 61%", header(collector, now=now))
+        self.assertNotIn("left", header(collector, now=now))
         fresh = "\n".join(collector.detail(now))
         self.assertIn("Reset: unknown", fresh)
         self.assertNotIn("stale", fresh)
-        self.assertNotIn("0%", collector.summary(100, now + 301))
+        self.assertIn("Claude session 0% · week 61% · 5m ago", header(collector, now=now + 301))
+        self.assertIn("Claude session 0%", header(collector, now=now + 3600))
+        self.assertNotIn("61%", header(collector, now=now + 3600))
         stale = "\n".join(collector.detail(now + 301))
         self.assertIn("0% used · stale", stale)
         self.assertIn("61% used · stale", stale)
@@ -172,7 +214,7 @@ class SubscriptionTests(unittest.TestCase):
         with patch.object(quota.time, "time", return_value=now + 302):
             self.feed({"rate_limits": {"five_hour": {"used_percentage": 11}}})
         collector.read_statusline()
-        self.assertIn("Claude 5h 11% used", collector.summary(100, now + 302))
+        self.assertIn("Claude session 11%", header(collector, now=now + 302))
         self.assertNotIn("61%", "\n".join(collector.detail(now + 302)))
 
     def test_claude_withholds_malformed_and_non_subscription_windows(self):
@@ -199,9 +241,9 @@ class SubscriptionTests(unittest.TestCase):
                     yield ord("r")
                     yield ord("j")
                     selected = self.frame(screen)
-                    self.assertTrue(selected[0].startswith("RUNS"), selected)
+                    self.assertTrue(selected[1].startswith("RUNS"), selected)
                     self.assertTrue(any(line.startswith("›") and "second" in line for line in selected))
-                    self.assertIn("U details", selected[-2])
+                    self.assertEqual(selected[0], "U details")
                     self.assertIn("? Help", selected[-1])
                     yield ord("U")
                     detail = self.frame(screen)
@@ -214,6 +256,7 @@ class SubscriptionTests(unittest.TestCase):
                     screen.getmaxyx.return_value = (4, 34)
                     yield -1
                     short = self.frame(screen)
+                    self.assertTrue(short[0].startswith("RUNS"), short)
                     self.assertNotIn("U details", "\n".join(short))
                     self.assertIn("? Help", short[-1])
                     yield ord("U")
@@ -236,7 +279,7 @@ class SubscriptionTests(unittest.TestCase):
         self.assertEqual(observed.count("23%"), 1)
         self.assertIn("codex · 7d · 23% used", observed)
         self.assertIn("Fast model · 5h · 61% used", observed)
-        self.assertIn("Codex 5h 61% used", collector.summary(100))
+        self.assertIn("Codex session 61% · week 23%", header(collector))
         self.assertNotIn("@fixture.invalid", observed)
         (self.bin / "mode").write_text("changed")
         collector.poll()
@@ -246,7 +289,7 @@ class SubscriptionTests(unittest.TestCase):
         self.wait_until(lambda: self.calls().count("account/rateLimits/read") == 2)
         self.assertEqual(collector.codex.status, "checking rate limits")
         self.assertNotIn("23%", "\n".join(collector.detail()))
-        self.assertNotIn("61%", collector.summary(100))
+        self.assertNotIn("61%", header(collector))
         collector.close()
         self.assert_reaped()
 
@@ -312,7 +355,7 @@ class SubscriptionTests(unittest.TestCase):
             yield ord("U")
             self.assertIn("Subscription usage", self.frame(screen)[0])
             yield 27
-            self.assertIn("U details", self.frame(screen)[-2])
+            self.assertIn("U details", self.frame(screen)[0])
             yield ord("q")
 
         screen.getch.side_effect = replay()

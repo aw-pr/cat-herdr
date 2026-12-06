@@ -335,31 +335,6 @@ class SubscriptionUsage:
         if self._worker is not None:
             self._worker.join(timeout=0.25)
 
-    def summary(self, width, now=None):
-        now = time.time() if now is None else now
-
-        def provider_summary(name, provider):
-            usable = [item for item in provider.windows if not item.expired(now) and not item.stale(now)]
-            if usable:
-                item = min(usable, key=lambda item: item.minutes)
-                return f"{name} {item.duration()} {item.percent:g}%"
-            return f"{name} —"
-
-        labels = [provider_summary("Claude", self.claude), provider_summary("Codex", self.codex)]
-        shortcut = "U details"
-        wide_labels = [label + " used" if "%" in label else label for label in labels]
-        wide = " · ".join([*wide_labels, shortcut])
-        if len(wide) <= width:
-            return wide
-        compact = " · ".join([*labels, shortcut])
-        if len(compact) <= width:
-            return compact
-        for label in sorted(labels, key=lambda label: "%" not in label):
-            line = f"{label} · {shortcut}"
-            if len(line) <= width:
-                return line
-        return shortcut
-
     def detail(self, now=None):
         now = time.time() if now is None else now
 

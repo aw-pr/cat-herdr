@@ -32,7 +32,9 @@ subscription_usage = false
   and Alerts and show any live agent panes in the Agents list. With the
   defaults, absent integrations stay quiet.
 - `integrations.subscription_usage` defaults to `false`. Set it to `true`
-  for account-wide usage above the keyboard hints on Agents and Runs. Press
+  for a line at the top of Agents and Runs showing Claude and Codex session
+  usage, time remaining in the session and weekly usage where available. The
+  line shortens on narrow terminals and is hidden below five rows. Press
   uppercase `U` for all reported windows, local reset times and observation
   times. Use the arrow keys to scroll and Esc to return.
 
@@ -50,6 +52,10 @@ section of the Provider Hooks guide to forward the status-line feed.
 Claude subscription readings arrive after Claude Code reports its account
 windows. Until then Cat Herdr shows “awaiting Claude reading”. API-key sessions
 can still supply per-chat context through the same feed.
+
+The header shows the age of a reading from 90 seconds and dims the age after
+five minutes. Usage remains visible until its window resets. A reading without
+a reset time shows the percentage on its own.
 
 Sign in through the provider CLI. Codex supports `cli_auth_credentials_store = "keyring"`
 in its own config if you want its login in OS storage such as macOS Keychain.

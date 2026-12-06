@@ -26,7 +26,7 @@ from .als_runs import (active_runs, card_progress, failure_card, finished_runs, 
 from .native import merge_rows, pane_hints, published_identity, snapshots
 from .usage import Usage, log_path, records as transcript_records, session_model, session_usage
 from .config import ConfigError, Settings, config_path, dashboard_settings, load_settings, toggle_integration
-from .subscription_usage import SubscriptionUsage
+from .subscription_usage import CLAUDE_WINDOWS, SubscriptionUsage
 
 
 CCTOP = Path.home() / ".cctop"
@@ -1111,6 +1111,67 @@ def fit(text, width):
     return text[:prefix_length(text, width - 1)] + "…"
 
 
+def subscription_header(usage, width, palette, *, now=None):
+    now = time.time() if now is None else now
+
+    def window_for(windows, minutes):
+        candidates = (item for item in windows if item.minutes == minutes)
+        item = min(candidates, key=lambda item: item.bucket.lower() not in ("", "codex"), default=None)
+        return item if item is not None and not item.expired(now) else None
+
+    providers = [(name, printable(provider.status), window_for(provider.windows, CLAUDE_WINDOWS["five_hour"]),
+                  window_for(provider.windows, CLAUDE_WINDOWS["seven_day"]))
+                 for name, provider in (("Claude", usage.claude), ("Codex", usage.codex))]
+
+    def percentage(item):
+        colour = curses.COLOR_RED if item.percent >= 90 else "orange" if item.percent >= 70 else curses.COLOR_BLUE
+        return f"{item.percent:g}%", palette.get(colour, 0)
+
+    def provider_spans(provider, compact):
+        name, status, session, week = provider
+        readings = [item for item in (session, week) if item is not None]
+        if not readings:
+            label = status if name.lower() in status.lower() else f"{name} {status or '—'}"
+            return [(label, 0)]
+        spans = [(name, 0)]
+        if session is not None:
+            spans.extend([(" " if compact else " session ", 0), percentage(session)])
+            if session.reset is not None:
+                hours, minutes = divmod(int((session.reset - now) // 60), 60)
+                remaining = f"{hours}h{minutes:02d}m" if hours else f"{minutes}m"
+                spans.append((f" {remaining}" if compact else f" · {remaining} left", 0))
+        if week is not None:
+            label = " wk " if compact else " · week " if session is not None else " week "
+            spans.extend([(label, 0), percentage(week)])
+        oldest = min(readings, key=lambda item: item.observed)
+        age = now - oldest.observed
+        if age >= 90:
+            spans.extend([(" " if compact else " · ", 0),
+                          (f"{int(age // 60)}m ago", curses.A_DIM if oldest.stale(now) else 0)])
+        return spans
+
+    def fits(spans):
+        return sum(cell_width(char) for text, _ in spans for char in text) <= width
+
+    full = provider_spans(providers[0], False) + [("    ", 0)] + provider_spans(providers[1], False)
+    if fits(full):
+        return full
+    compact = [provider_spans(provider, True) for provider in providers]
+    both = compact[0] + [("    ", 0)] + compact[1]
+    if fits(both):
+        return both
+    most_used = max(range(len(providers)), key=lambda i: max(
+        (item.percent for item in providers[i][2:] if item is not None), default=-1))
+    return compact[most_used] if fits(compact[most_used]) else [("U details"[:width], 0)]
+
+
+def paint_subscription_header(put, usage, width, palette):
+    x = 0
+    for text, style in subscription_header(usage, width, palette):
+        put(0, x, text, style)
+        x += sum(map(cell_width, text))
+
+
 def status_column(rows, name_x, width, age_room=0):
     if width < 17:
         return None
@@ -1664,7 +1725,7 @@ def agent_row_fields(indices, rows, records, name_x, width, marks, row_end, row_
 
 
 def draw(screen, rows, selected, records, message, empty, palette, pages, page, preview=None, *,
-         preview_open=False, autometta_available=True, failure_scroll=None, no_tmux_hint="", restore_hint="", subscription_line=""):
+         preview_open=False, autometta_available=True, failure_scroll=None, no_tmux_hint="", restore_hint="", subscription_usage=None):
     height, width = screen.getmaxyx()
     screen.erase()
 
@@ -1681,11 +1742,11 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     live_runs = groups[1]
     minimum = sum(1 + int(label is not None) for label, count in groups if count)
     header = height >= 4
-    summary = bool(subscription_line) and height >= 5
-    footer = summary or (height >= 3 and height - int(header) > minimum)
-    reserved = int(footer) + int(summary)
+    heading_y = int(subscription_usage is not None and height >= 5)
+    first = heading_y + int(header)
+    footer = bool(heading_y) or (height >= 3 and height - first > minimum)
+    reserved = int(footer)
     alerts = pages["failures"] if page == "agents" else pages["alerts"]
-    first = int(header)
     detail_budget = height - first - reserved - minimum
     details = bool(rows) and height >= 8 and detail_budget >= 3
     selected_page = row_page(pages, page, selected, rows)
@@ -1802,21 +1863,23 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     if previewing:
         preview_height = body - list_lines - (1 + len(content) if content else 0)
     hits, tabs = {}, {}
+    if heading_y:
+        paint_subscription_header(put, subscription_usage, width, palette)
     if header:
         name = "Agents" if page == "agents" else "Runs"
         heading = f"{name.upper()} {len(pages[page])}"
         finished = sum(row.get("section") == "finished" for row in rows)
         if page == "runs" and finished:
             heading += f" · {finished} finished"
-        put(0, 0, heading, ink | palette.get(curses.COLOR_CYAN, 0))
+        put(heading_y, 0, heading, ink | palette.get(curses.COLOR_CYAN, 0))
         if autometta_available:
             other = "runs" if page == "agents" else "agents"
             x = len(heading) + 2
             alert_tab = "a:alerts" if page == "agents" else f"a:alerts {len(alerts)}"
             for target, label in ((other, f"r:{other} {len(pages[other])}"), ("alerts", alert_tab),
                                   ("notices", "o:notices")):
-                put(0, x, label, ink if target == "alerts" and alerts else muted)
-                tabs.update((col, target) for col in range(x, min(width, x + len(label))))
+                put(heading_y, x, label, ink if target == "alerts" and alerts else muted)
+                tabs.update(((heading_y, col), target) for col in range(x, min(width, x + len(label))))
                 x += len(label) + 2
     if not rows:
         put(first, 0, empty, muted)
@@ -1946,8 +2009,6 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         y = faint_rules(i, y + 1)
     if content:
         paint_detail(put, end, width, content)
-    if summary:
-        put(height - 2, 0, subscription_line, muted)
     if footer:
         if not rows:
             keys = "m:manage r/a q"
@@ -2625,7 +2686,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
                                            autometta_available=autometta_available, failure_scroll=failure_scroll,
                                            no_tmux_hint=hint if other_chats or show_without_tmux else "",
                                            restore_hint=f"R:restore {restorable}" if restorable else "",
-                                           subscription_line=usage.summary(screen.getmaxyx()[1]) if usage else "")
+                                           subscription_usage=usage)
         timeout = max(1, int((refresh_at - time.monotonic()) * 1000))
         screen.timeout(min(timeout, 250) if usage and usage.refreshing else timeout)
         key = screen.getch()
@@ -2657,8 +2718,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 continue
             if not buttons & (curses.BUTTON1_CLICKED | curses.BUTTON1_RELEASED):
                 continue
-            if y == 0 and x in tabs:
-                target = tabs[x]
+            if (y, x) in tabs:
+                target = tabs[y, x]
                 if target == "agents":
                     history.clear()
                 elif target != page:
