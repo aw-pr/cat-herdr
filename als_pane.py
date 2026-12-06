@@ -21,13 +21,13 @@ from als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pan
 from als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
                       run_figures, stage_models)
 from src.cat_herdr import saved
-from src.cat_herdr.als_pane import (CARD_STATES, MODEL_HELP, NUMBERED_JUMP_HELP, REPO_TREE_HELP, RESTORE_HELP, SAVE_HELP, SCROLL_HELP,
+from src.cat_herdr.als_pane import (CARD_COLUMNS_HELP, CARD_STATES, MODEL_HELP, NUMBERED_JUMP_HELP, REPO_TREE_HELP, RESTORE_HELP, SAVE_HELP, SCROLL_HELP,
                                     AgentRepoTree, agent_row_fields,
-                                    card_cells, card_header_text, card_layout,
+                                    card_cells, card_detail_lines, card_header_text, card_layout, chat_detail_fields,
                                     card_row_text, card_status, card_try, edge_card_columns, last_turn, list_jump_numbers,
-                                    list_row_gutter, open_chat_in_tmux,
+                                    list_row_gutter, model_span, open_chat_in_tmux, run_row_models,
                                     paint_card_header, paint_card_row, paint_orchestrator_row, paint_subscription_header,
-                                    reopen_identity, restore_page,
+                                    reopen_identity, restore_page, run_model_details,
                                     seat_states, show_settings, show_subscription_usage)
 from src.cat_herdr.native import merge_rows, pane_hints, published_identity, snapshots
 from src.cat_herdr.usage import Usage, session_usage
@@ -104,16 +104,6 @@ JUMP_HELP = (("g  G", "first or last row; 5G goes to row five"),
              ("H M L", "top, middle or bottom row on screen"),
              ("C-u C-d", "half a screen up or down; PgUp PgDn a whole screen"))
 VIEW_HELP = (("r", "Runs", True), ("a", "Alerts", True), ("o", "Notices", True))
-CARD_COLUMNS_HELP = ("Card columns", (
-    ("try", "worker attempts so far, out of the card's ceiling where it sets one"),
-    ("worker", "the worker and verifier models: blue while that seat works, "
-               "green once it is done, dim before it starts"),
-    ("tokens", "total tokens so far, cache included, across every attempt"),
-    ("est", "uncached tokens spent against the estimate: the median spend of earlier worker and "
-            "verifier runs in this repo. Over 100% is over estimate."),
-    ("", "Narrow screens drop the verifier, then the worker, then est. The detail below shows the "
-         "selected card's id, state, objective, attempts, tokens and percentage of estimate."),
-))
 PAGE_HELP = {
     "restore": RESTORE_HELP,
     "agents": (
@@ -1235,7 +1225,7 @@ def selection_details(row, record, section, width, limit, show_name, palette, us
                 (f"{alert_time(row, full=True)} · {row.get('summary') or row['kind']}", curses.A_DIM)]
 
     name = printable(row["name"])
-    figures = wrap_detail(usage.detail(), width, words=True)
+    figures = chat_detail_fields(usage, record if section == "agents" else None, width)
     identity = reopen_identity(record) if section == "agents" and not row.get("tmux") else None
     prompt, reply = last_turn(identity) if identity else ("", "")
     # Leave room for the provider line and both sides of the turn below a long name.
@@ -1243,20 +1233,27 @@ def selection_details(row, record, section, width, limit, show_name, palette, us
     name_limit = max(0, limit - len(figures) - turn_lines)
     lines = [(line, curses.A_BOLD) for line in wrap_detail(name, width, name_limit)] if show_name else []
     lines.extend((line, curses.A_DIM) for line in figures)
+    models = (record.get("models") or ()) if section == "runs" else ()
+    run_info = []
+    if models:
+        run_info.extend(wrap_detail(run_figures_line(record), width, words=True))
+        run_info.extend(run_model_details(models, width))
     if section == "runs" and row["status"] == "waiting":
         if not show_name or record["run_id"] != name:
             lines.append((record["run_id"], curses.A_BOLD))
+        lines.extend((line, curses.A_DIM) for line in run_info)
         lines.append((row["repo"], curses.A_DIM))
         progress = cards_progress_line(record)
         if progress:
             lines.append((progress, curses.A_DIM))
         figures = run_figures_line(record)
-        if figures:
+        if figures and not models:
             lines.append((figures, curses.A_DIM))
         return lines[:limit]
 
     if section == "runs":
         lines.append((record.get("stage") or name, curses.A_BOLD))
+        lines.extend((line, curses.A_DIM) for line in run_info)
         if record.get("description"):
             # Reserve a line for run metadata when the pane has room, and bound
             # the automatic preview itself to two lines plus a detail hint.
@@ -1270,7 +1267,7 @@ def selection_details(row, record, section, width, limit, show_name, palette, us
         if progress:
             lines.append((progress, curses.A_DIM))
         figures = run_figures_line(record)
-        if figures:
+        if figures and not models:
             lines.append((figures, curses.A_DIM))
     source = record.get("source", "")
     branch = record.get("branch")
@@ -1517,7 +1514,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
 
     agents = (i for i in layout if isinstance(i, int) and row_page(pages, page, i, rows) == "agents")
     agent_figures, chat_models, chat_columns = agent_row_fields(
-        agents, rows, records, name_start, width, marks, row_end, row_columns, usage_for)
+        agents, rows, records, name_start, width, marks, row_end, row_columns, usage_for, ages)
 
     content = []
     if details and failure_scroll is not None and selected_page == "failures":
@@ -1619,7 +1616,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 paint_orchestrator_row(put, y, 2, row, list_age(stamp, now), room, shared_layout, style | emphasis)
             elif row.get("run") is None and 0 <= y < height and room > 3:
                 card_room = room - int(y == height - 1)
-                card_columns = edge_card_columns(shared_layout, card_room) if i in marks else shared_layout
+                card_columns = (edge_card_columns(shared_layout, card_room, row, row.get("live"))
+                                if card_room < width - 3 else shared_layout)
                 paint_card_row(screen, y, 2, row, " ", card_room, row.get("live"),
                                card_columns, palette, emphasis, "↵ open" if i == selected else "")
             y = faint_rules(i, y + 1)
@@ -1635,10 +1633,19 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         shown = Path(record["repo"]).name if a_run and record.get("repo") else row["name"]
         label_x, age_width, name_room = row_columns(i, label)
         name = name_layout(printable(shown), name_room)
+        run_segments = []
+        if section == "runs" and label_x is not None:
+            name_end = row_name_x + sum(map(cell_width, name))
+            label_x, run_segments = run_row_models(record.get("models") or (), palette, muted,
+                                                   name_end, label_x, len(label), right_edge)
         if label_x is not None:
             label_x, age_x = chat_columns.get(i, (label_x, label_x - age_width))
             if age_width and i in ages:
-                put(y, age_x, (ages[i] or "—").rjust(6), muted)
+                stamp = ages[i] or "—"
+                if i in chat_columns:
+                    put(y, age_x + 6 - len(stamp), stamp, muted)
+                else:
+                    put(y, age_x, stamp.rjust(6), muted)
             if i in chat_models:
                 model_x, model = chat_models[i]
                 put(y, model_x, model, muted | (ink if chosen else 0))
@@ -1648,21 +1655,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             figure_x, figure = agent_figures[i]
             put(y, figure_x, figure, muted)
             right_edge = figure_x
-        elif section == "runs" and label_x is not None and width >= 48:
-            segments = model_segments(record.get("models") or (), palette, muted)
-
-            def span(parts):
-                return sum(sum(map(cell_width, text)) for text, _ in parts) + 2 * max(0, len(parts) - 1)
-
-            room = right_edge - (label_x + len(label) + 2)
-            if span(segments) > room:
-                segments = [segment for segment in segments if segment[1] != muted]  # keep the active seat
-            if span(segments) > room:
-                segments = []
-            x = right_edge - span(segments)
-            if segments:
-                right_edge = x
-            for text, style in segments:
+        elif run_segments:
+            x = right_edge = right_edge - model_span(run_segments)
+            for text, style in run_segments:
                 put(y, x, text, style)
                 x += sum(map(cell_width, text)) + 2
         elif section == "finished" and label_x is not None:
@@ -1836,29 +1831,6 @@ def open_card(target, row):
         text = None
     return dict(id=row["id"], state=row["state"], path=path,
                 text=text or "No markdown content found for this card.")
-
-
-def model_segments(models, palette, muted):
-    """The run row's worker and verifier models, the active one in blue beside its percent."""
-    segments = []
-    for _, model, percent, active in models:
-        if active:
-            segments.append((f"{model} {fmt_percent(percent)}", palette.get(curses.COLOR_BLUE, curses.A_BOLD)))
-        else:
-            segments.append((model, muted))
-    return segments
-
-
-def card_detail_lines(card, width):
-    """Labelled, wrapped detail for the selected card row: id, state, objective, spend."""
-    header = card_title(card["id"], card["state"], width)
-    tokens, percent = fmt_tokens(card["total"]), fmt_percent(card["percent"])
-    tries = f"attempt {card_try(card)}" if card.get("attempts") else "no attempts"
-    figures = f"{tries} · {tokens} tok · {percent} of estimate"
-    lines = [header]
-    lines.extend(wrap_detail(card.get("objective") or "No objective recorded", width, 3, words=True))
-    lines.extend(wrap_detail(figures, width, words=True))
-    return lines
 
 
 def markdown_lines(text, width):
@@ -2208,6 +2180,9 @@ def run_dashboard(screen, settings, autosave, usage=None):
             timeout = min(timeout, 125)
         screen.timeout(min(timeout, 250) if usage and usage.refreshing else timeout)
         key = screen.getch()
+        if key == curses.KEY_RESIZE:
+            screen.clearok(True)
+            continue
         if key != -1:
             autosave_error = ""
         if key == 3:

@@ -24,7 +24,7 @@ from . import saved
 from .als_alerts import LABELS, controller_home, current_alerts, current_notices
 from .als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pane_matches
 from .als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
-                       run_figures, stage_models)
+                       run_figures, stage_models, SEAT_OF_ROLE)
 from .native import merge_rows, pane_hints, published_identity, snapshots
 from .usage import Usage, log_path, records as transcript_records, session_model, session_usage
 from .config import ConfigError, Settings, config_path, dashboard_settings, load_settings, toggle_integration
@@ -111,14 +111,17 @@ CARD_COLUMNS_HELP = ("Card columns", (
     ("tokens", "total tokens so far, cache included, across every attempt"),
     ("est", "uncached tokens spent against the estimate: the median spend of earlier worker and "
             "verifier runs in this repo. Over 100% is over estimate."),
-    ("", "Narrow screens drop the verifier, then the worker, then est. The detail below shows the "
-         "selected card's id, state, objective, attempts, tokens and percentage of estimate."),
+    ("", "As the pane narrows, model names can shorten to their family and effort. "
+         "Accounting columns give way before the seats. When only one seat fits, the active seat takes priority. "
+         "A shared seat column marks worker values W and verifier values V."),
+    ("", "The selected card's detail shows the full models, attempts, tokens, percentage of estimate and objective."),
 ))
 MODEL_HELP = (
     ("", "Agents shows the model and reasoning effort observed for a Claude or Codex chat when the row has room."),
     ("", "Effort tags are min (minimal), L (low), M (medium), H (high), xH (xhigh) and max (maximum)."),
     ("", "A model alone means effort is missing or unrecognised. An unobserved chat has a blank field. "
-         "The whole field gives way on a narrow screen."),
+         "On a narrow screen the Enter hint and token total give way first, then the model may shorten "
+         "and the context figure can give way. The selected chat's detail has the full model and usage."),
 )
 SCROLL_HELP = ("", "↑ N more or ↓ N more at the right end of a row marks N rows out of view above or "
                    "below it; ↑ N ↓ M more marks both. ↑ k and ↓ j bring them in.")
@@ -1662,7 +1665,7 @@ def selection_details(row, record, section, width, limit, show_name, palette, us
                 (f"{alert_time(row, full=True)} · {row.get('summary') or row['kind']}", curses.A_DIM)]
 
     name = printable(row["name"])
-    figures = wrap_detail(usage.detail(), width, words=True)
+    figures = chat_detail_fields(usage, record if section == "agents" else None, width)
     identity = reopen_identity(record) if section == "agents" and not row.get("tmux") else None
     prompt, reply = last_turn(identity) if identity else ("", "")
     # Leave room for the provider line and both sides of the turn below a long name.
@@ -1670,20 +1673,27 @@ def selection_details(row, record, section, width, limit, show_name, palette, us
     name_limit = max(0, limit - len(figures) - turn_lines)
     lines = [(line, curses.A_BOLD) for line in wrap_detail(name, width, name_limit)] if show_name else []
     lines.extend((line, curses.A_DIM) for line in figures)
+    models = (record.get("models") or ()) if section == "runs" else ()
+    run_info = []
+    if models:
+        run_info.extend(wrap_detail(run_figures_line(record), width, words=True))
+        run_info.extend(run_model_details(models, width))
     if section == "runs" and row["status"] == "waiting":
         if not show_name or record["run_id"] != name:
             lines.append((record["run_id"], curses.A_BOLD))
+        lines.extend((line, curses.A_DIM) for line in run_info)
         lines.append((row["repo"], curses.A_DIM))
         progress = cards_progress_line(record)
         if progress:
             lines.append((progress, curses.A_DIM))
         figures = run_figures_line(record)
-        if figures:
+        if figures and not models:
             lines.append((figures, curses.A_DIM))
         return lines[:limit]
 
     if section == "runs":
         lines.append((record.get("stage") or name, curses.A_BOLD))
+        lines.extend((line, curses.A_DIM) for line in run_info)
         if record.get("description"):
             # Reserve a line for run metadata when the pane has room, and bound
             # the automatic preview itself to two lines plus a detail hint.
@@ -1697,7 +1707,7 @@ def selection_details(row, record, section, width, limit, show_name, palette, us
         if progress:
             lines.append((progress, curses.A_DIM))
         figures = run_figures_line(record)
-        if figures:
+        if figures and not models:
             lines.append((figures, curses.A_DIM))
     source = record.get("source", "")
     branch = record.get("branch")
@@ -1806,15 +1816,6 @@ def paint_detail(put, divider, width, content):
             put(divider + offset, 0, *prefix[0])
 
 
-class AgentModelSpace(NamedTuple):
-    first_model_cell: int
-    current_status: int
-    last_status_cell: int
-    model: str
-    model_width: int
-    age_room: int
-
-
 def list_jump_numbers(pages, page, rows):
     """Jump numbers in projected list order, keyed by the underlying row index."""
     if page not in LIST_PAGES:
@@ -1844,57 +1845,128 @@ def list_row_gutter(ordinal, indent, name_x, width, source):
     return cue_x, provider_x, provider, name_start
 
 
-def agent_row_fields(indices, rows, records, name_start, width, marks, row_end, row_columns, usage_for):
-    """Place whole tags in the space left by the original name, age, figures and marker."""
+MODEL_FAMILY = re.compile(
+    r"(?:GPT-[0-9]+(?:\.[0-9]+)* (Astra|Sol|Terra|Luna)|"
+    r"(?:Claude )?(Opus|Sonnet|Haiku|Fable) [0-9]+(?:\.[0-9]+)*)(?: (min|L|M|H|xH|max))?"
+)
+
+
+def compact_model(label):
+    match = MODEL_FAMILY.fullmatch(label)
+    if not match:
+        return label
+    return " ".join(filter(None, (match[1] or match[2], match[3])))
+
+
+class AgentFieldOption(NamedTuple):
+    rank: int
+    model: str
+    figure: str
+    model_width: int
+    last_status: int
+
+
+class AgentFieldSpace(NamedTuple):
+    name_end: int
+    first_model: int
+    original_status: int
+    age_room: int
+    edge: int
+    options: list
+
+
+def agent_row_fields(indices, rows, records, name_start, width, marks, row_end, row_columns, usage_for, ages):
+    """Fit complete chat fields with common model and status columns off the scroll edges."""
     figures, models, columns = {}, {}, {}
     ordinary, marked = {}, {}
+    lapsed = {}
     for i in indices:
         row = rows[i]
-        record = records.get(row["key"], {})
         label = STATES.get(row["status"], UNKNOWN)[0]
-        status_x, age_room, name_room = row_columns(i, label)
-        if status_x is None:
+        status, age_room, name_room = row_columns(i, label)
+        if status is None:
             continue
+        listening = row.get("listening") is not False
+        usage = usage_for(i) if width >= 64 and listening else Usage()
+        figure = usage.compact() if listening else "not listening"
+        context = Usage(remaining=usage.remaining).compact() if listening else figure
         edge = row_end(i)
-        label_width = sum(map(cell_width, label))
-        if width >= 64:
-            usage = usage_for(i)
-            figure = "not listening" if row.get("listening") is False else usage.compact()
-            figure_x = edge - sum(map(cell_width, figure))
-            if figure and figure_x > status_x + label_width:
-                figures[i] = figure_x, figure
-                edge = figure_x - 1
+        last_status = edge - len(label)
+        figure_status = last_status - len(figure) - bool(figure)
+        fallback = figure if status <= figure_status else ""
+        if fallback:
+            figures[i] = edge - len(fallback), fallback
 
+        model = printable(session_model(records.get(row["key"], {})))
+        short = compact_model(model)
         name = name_layout(printable(row["name"]), name_room)
         name_end = name_start(i) + sum(map(cell_width, name))
-        model_x = name_end + age_room + 1
-        model = session_model(record)
-        model_width = sum(map(cell_width, model))
+        age_width = len(ages.get(i) or "—") if age_room else 0
+        start = name_end + age_width + 1 + bool(age_width)
+        options = []
+        if model:
+            pairs = [(model, figure), (model, context), (short, context)]
+            if listening:
+                pairs.append((short, ""))
+            for rank, (tag, suffix) in enumerate(pairs):
+                options.append(AgentFieldOption(rank, tag, suffix, sum(map(cell_width, tag)),
+                                               last_status - len(suffix) - bool(suffix)))
+        options.append(AgentFieldOption(4, "", fallback, 0, figure_status if fallback else last_status))
         group = marked if i in marks else ordinary
-        group[i] = AgentModelSpace(model_x, status_x, edge - label_width, model, model_width, age_room)
+        space = AgentFieldSpace(name_end, start, status, age_room, edge, options)
+        group[i] = space
+        if not listening:
+            lapsed[i] = space
 
     def place(group):
         if not group:
             return
-        start = max(space.first_model_cell for space in group.values())
-        original = max(space.current_status for space in group.values())
-        ceiling = min(space.last_status_cell for space in group.values())
-        fitting = {i: space for i, space in group.items()
-                   if space.model and start + space.model_width < ceiling}
-        if not fitting:
+        start = max(space.first_model for space in group.values())
+        original = max(space.original_status for space in group.values())
+        widths = {option.model_width for space in group.values() for option in space.options if option.model}
+        candidates = widths | {max(size, original - start - 1) for size in widths}
+        best = (0,)
+        for size in sorted(candidates):
+            status = start + size + 1
+            selected = []
+            for space in group.values():
+                choice = next((option for option in space.options
+                               if option.model_width <= size and status <= option.last_status), None)
+                if choice is None:
+                    break
+                selected.append(choice)
+            if len(selected) != len(group):
+                continue
+            ranks = [option.rank for option in selected if option.model]
+            score = (len(ranks), *(ranks.count(rank) for rank in range(4)), -abs(status - original))
+            if score > best and ranks:
+                best = score
+                placement = status, selected
+        if not best[0]:
             return
-        longest = max(space.model_width for space in fitting.values())
-        if any(space.age_room for space in group.values()):
-            start = max(start, min(original - 1, ceiling - longest - 1))
-        status = max(original, start + longest + 1)
-        models.update((i, (start, space.model)) for i, space in fitting.items())
-        for i, space in group.items():
-            age_x = min(space.current_status, start + 1) - space.age_room
-            columns[i] = status, age_x
+        status, selected = placement
+        longest = max(option.model_width for option in selected)
+        model_start = max(start, min(original - 1, status - longest - 1))
+        for (i, space), option in zip(group.items(), selected):
+            columns[i] = status, min(space.original_status, model_start + 1) - space.age_room
+            if option.model:
+                models[i] = model_start, option.model
+            if option.figure:
+                figures[i] = space.edge - len(option.figure), option.figure
+            else:
+                figures.pop(i, None)
 
     place(ordinary)
     for i, space in marked.items():
         place({i: space})
+    for i, space in lapsed.items():
+        if i in figures:
+            continue
+        status, age_x = columns.get(i, (space.original_status, space.original_status - space.age_room))
+        first_field = age_x + 6 - len(ages.get(i) or "—") if space.age_room else status
+        cue = "not listening"
+        if space.name_end + len(cue) + 2 <= first_field:
+            figures[i] = space.name_end + 1, cue
     return figures, models, columns
 
 
@@ -2036,7 +2108,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
 
     agents = (i for i in layout if isinstance(i, int) and row_page(pages, page, i, rows) == "agents")
     agent_figures, chat_models, chat_columns = agent_row_fields(
-        agents, rows, records, name_start, width, marks, row_end, row_columns, usage_for)
+        agents, rows, records, name_start, width, marks, row_end, row_columns, usage_for, ages)
 
     content = []
     if details and failure_scroll is not None and selected_page == "failures":
@@ -2138,7 +2210,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 paint_orchestrator_row(put, y, 2, row, list_age(stamp, now), room, shared_layout, style | emphasis)
             elif row.get("run") is None and 0 <= y < height and room > 3:
                 card_room = room - int(y == height - 1)
-                card_columns = edge_card_columns(shared_layout, card_room) if i in marks else shared_layout
+                card_columns = (edge_card_columns(shared_layout, card_room, row, row.get("live"))
+                                if card_room < width - 3 else shared_layout)
                 paint_card_row(screen, y, 2, row, " ", card_room, row.get("live"),
                                card_columns, palette, emphasis, "↵ open" if i == selected else "")
             y = faint_rules(i, y + 1)
@@ -2154,10 +2227,19 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         shown = Path(record["repo"]).name if a_run and record.get("repo") else row["name"]
         label_x, age_width, name_room = row_columns(i, label)
         name = name_layout(printable(shown), name_room)
+        run_segments = []
+        if section == "runs" and label_x is not None:
+            name_end = row_name_x + sum(map(cell_width, name))
+            label_x, run_segments = run_row_models(record.get("models") or (), palette, muted,
+                                                   name_end, label_x, len(label), right_edge)
         if label_x is not None:
             label_x, age_x = chat_columns.get(i, (label_x, label_x - age_width))
             if age_width and i in ages:
-                put(y, age_x, (ages[i] or "—").rjust(6), muted)
+                stamp = ages[i] or "—"
+                if i in chat_columns:
+                    put(y, age_x + 6 - len(stamp), stamp, muted)
+                else:
+                    put(y, age_x, stamp.rjust(6), muted)
             if i in chat_models:
                 model_x, model = chat_models[i]
                 put(y, model_x, model, muted | (ink if chosen else 0))
@@ -2167,21 +2249,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             figure_x, figure = agent_figures[i]
             put(y, figure_x, figure, muted)
             right_edge = figure_x
-        elif section == "runs" and label_x is not None and width >= 48:
-            segments = model_segments(record.get("models") or (), palette, muted)
-
-            def span(parts):
-                return sum(sum(map(cell_width, text)) for text, _ in parts) + 2 * max(0, len(parts) - 1)
-
-            room = right_edge - (label_x + len(label) + 2)
-            if span(segments) > room:
-                segments = [segment for segment in segments if segment[1] != muted]  # keep the active seat
-            if span(segments) > room:
-                segments = []
-            x = right_edge - span(segments)
-            if segments:
-                right_edge = x
-            for text, style in segments:
+        elif run_segments:
+            x = right_edge = right_edge - model_span(run_segments)
+            for text, style in run_segments:
                 put(y, x, text, style)
                 x += sum(map(cell_width, text)) + 2
         elif section == "finished" and label_x is not None:
@@ -2292,12 +2362,8 @@ CARD_STATES = {
 }
 CARD_COLUMNS = ("stage", "status", "try", "worker", "verifier", "tokens", "est")
 RIGHT_ALIGNED = {"try", "tokens", "est"}
-DROPPED_FIRST = ("verifier", "worker", "est", "tokens", "try")
-STAGE_CAP = 30
-STAGE_FLOOR = 20
-# How far stage names shorten before each column goes: the worker before the
-# figures, and on the narrowest screens readable names before any figure.
-STAGE_FLOORS = {"worker": STAGE_FLOOR, "tokens": 12, "try": 12}
+CARD_SEATS = ("worker", "verifier")
+CARD_ACCOUNTING = ("est", "tokens")
 CARD_INDENT = 4  # marker, space, symbol, space
 
 
@@ -2335,48 +2401,103 @@ def seat_states(card, live=None):
     return None, None
 
 
+class CardLayout(list):
+    def __init__(self, columns, *, compact=False):
+        super().__init__(columns)
+        self.compact = compact
+
+
+def preferred_card_seat(cells, live):
+    active = SEAT_OF_ROLE.get(live)
+    if active and cells[active]:
+        return active
+    return next((seat for seat in CARD_SEATS if cells[seat]), None)
+
+
+def card_model_cells(cells, live, compact):
+    seats = {seat: compact_model(cells[seat]) if compact else cells[seat] for seat in CARD_SEATS}
+    preferred = preferred_card_seat(cells, live)
+    seats["seat"] = f"{preferred[0].upper()}: {seats[preferred]}" if preferred else ""
+    return seats
+
+
 def card_layout(cards, live, width, *, stage_names=()):
-    """[(column, x, width)] shared by a run's card rows and their header, dropping columns to fit."""
+    """Share column widths and label style across every unfolded run at this pane width."""
     cells = [card_cells(card, live.get(card["id"])) for card in cards]
-    widths = {column: max([len(column)] + [len(cell[column]) for cell in cells]) for column in CARD_COLUMNS}
-    widths["stage"] = min(widths["stage"], STAGE_CAP)
+    roles = [live.get(card["id"]) for card in cards]
+    widths = {column: max([len(column)] + [sum(map(cell_width, cell[column])) for cell in cells])
+              for column in CARD_COLUMNS}
     shown = [column for column in CARD_COLUMNS
-             if column not in ("worker", "verifier") or any(cell[column] for cell in cells)]
+             if column not in CARD_SEATS or any(cell[column] for cell in cells)]
+    stage_goal = widths["stage"]
+    widths["stage"] = min(stage_goal, 30)
+    gap = 2
+    compact = False
 
     def span():
-        return CARD_INDENT + sum(widths[column] for column in shown) + 2 * (len(shown) - 1)
+        return CARD_INDENT + sum(widths[column] for column in shown) + gap * (len(shown) - 1)
 
-    def narrow_stage(floor):
-        widths["stage"] = max(min(floor, widths["stage"]), widths["stage"] - max(0, span() - width))
+    def measure_seats():
+        models = [card_model_cells(cell, role, compact) for cell, role in zip(cells, roles)]
+        for column in (*CARD_SEATS, "seat"):
+            widths[column] = max([len(column)] + [sum(map(cell_width, model[column])) for model in models])
 
-    for column in DROPPED_FIRST:
-        if span() <= width:
-            break
-        if column in STAGE_FLOORS:
-            narrow_stage(STAGE_FLOORS[column])
-            if span() <= width:
-                break
-        if column in shown:
+    if span() > width:
+        for column in (*CARD_ACCOUNTING, "try"):
+            if not any(cell[column] != UNKNOWN_FIGURE for cell in cells):
+                shown.remove(column)
+    if span() > width:
+        compact = True
+        measure_seats()
+    if span() > width:
+        gap = 1
+    for column in CARD_ACCOUNTING:
+        if span() > width and column in shown:
             shown.remove(column)
-    narrow_stage(8)
+
+    # Keep stage IDs at their full width when dropping accounting frees enough room.
+    stage_width = widths["stage"]
+    widths["stage"] = max(min(20, stage_width), stage_width - max(0, span() - width))
+    if span() > width and all(seat in shown for seat in CARD_SEATS):
+        preferred = {preferred_card_seat(cell, role) for cell, role in zip(cells, roles)} - {None}
+        shown = [column for column in shown if column not in CARD_SEATS]
+        shown.append(next(iter(preferred)) if len(preferred) == 1 else "seat")
+
+    # Try a shorter stage before giving up the last seat or the attempt count.
+    widths["stage"] = max(min(12, stage_width), widths["stage"] - max(0, span() - width))
+    for column in ("seat", *CARD_SEATS, "try"):
+        if span() > width and column in shown:
+            shown.remove(column)
+
     widest_name = max((sum(map(cell_width, printable(name))) for name in stage_names), default=0)
-    # Chat names can use spare stage-column space without displacing any card columns.
-    widths["stage"] = max(widths["stage"], min(widest_name, STAGE_CAP, widths["stage"] + width - span()))
+    stage_goal = max(stage_goal, min(widest_name, 30))
+    widths["stage"] = max(1, min(stage_goal, widths["stage"] + width - span()))
     layout, x = [], CARD_INDENT
     for column in shown:
         layout.append((column, x, widths[column]))
-        x += widths[column] + 2
-    return layout
+        x += widths[column] + gap
+    return CardLayout(layout, compact=compact)
 
 
 def aligned(column, text, size):
     return text.rjust(size) if column in RIGHT_ALIGNED else fit(text, size)
 
 
-def edge_card_columns(layout, room):
-    """Keep the shared column starts and leave out cells cut off by a scroll marker."""
-    return [(column, x, min(size, room - x)) for column, x, size in layout
-            if x < room and (column == "stage" or x + size <= room)]
+def edge_card_columns(layout, room, card, live):
+    """Keep shared column starts where possible while reserving the full scroll marker."""
+    columns = [(column, x, min(size, room - x)) for column, x, size in layout
+               if x < room and (column == "stage" or x + size <= room)]
+    active = SEAT_OF_ROLE.get(live)
+    seats = [(column, x, size) for column, x, size in layout if column in CARD_SEATS]
+    if active and any(column == active for column, _, _ in seats):
+        if not any(column == active for column, _, _ in columns):
+            label = card_model_cells(card_cells(card, live), live, compact=True)["seat"]
+            width = sum(map(cell_width, label))
+            start = seats[0][1]
+            if label and start + width <= room:
+                columns = [(column, x, size) for column, x, size in columns if x < start]
+                return CardLayout([*columns, ("seat", start, width)], compact=True)
+    return CardLayout(columns, compact=layout.compact)
 
 
 def card_header_text(layout):
@@ -2387,8 +2508,10 @@ def card_header_text(layout):
 
 
 def card_row_text(card, marker, width, live=None, layout=None):
-    layout = layout or card_layout([card], {card["id"]: live}, width)
+    if layout is None:
+        layout = card_layout([card], {card["id"]: live}, width)
     cells = card_cells(card, live)
+    cells.update(card_model_cells(cells, live, layout.compact))
     line = f"{marker} {card_status(card, live)[1]} "
     for column, x, size in layout:
         gap = x - sum(map(cell_width, line))
@@ -2411,6 +2534,8 @@ def paint_card_row(screen, y, x, card, marker, room, live, layout, palette, emph
                 "done": palette.get(curses.COLOR_GREEN, 0), "pending": curses.A_DIM, None: 0}
     worker, verifier = seat_states(card, live)
     inks = dict(status=palette.get(colour, 0), worker=seat_ink[worker], verifier=seat_ink[verifier])
+    inks["seat"] = inks.get(preferred_card_seat(cells, live), 0)
+    cells.update(card_model_cells(cells, live, layout.compact))
     text = fit(card_row_text(card, marker, room, live, layout), room)
     screen.addstr(y, x, text, emphasis)
     if room > 3:
@@ -2524,27 +2649,72 @@ def open_card(target, row):
                 text=text or "No markdown content found for this card.")
 
 
-def model_segments(models, palette, muted):
-    """The run row's worker and verifier models, the active one in blue beside its percent."""
-    segments = []
-    for _, model, percent, active in models:
-        if active:
-            segments.append((f"{model} {fmt_percent(percent)}", palette.get(curses.COLOR_BLUE, curses.A_BOLD)))
-        else:
-            segments.append((model, muted))
-    return segments
+def model_segments(models, palette, muted, room):
+    """Keep both run seats together when possible, with the active seat's spend if it fits."""
+    models = [model for model in models if model[1]]
+    active = [model for model in models if model[3]]
+    single = active or models[:1]
+    for seats, compact, accounting in (
+        (models, False, True), (models, True, True), (models, True, False),
+        (single, False, True), (single, True, True), (single, True, False),
+    ):
+        segments = []
+        for _, model, percent, working in seats:
+            label = compact_model(model) if compact else model
+            if working and accounting and percent is not None:
+                label += f" {fmt_percent(percent)}"
+            style = palette.get(curses.COLOR_BLUE, curses.A_BOLD) if working else muted
+            segments.append((label, style))
+        if model_span(segments) <= room:
+            return segments
+    return []
+
+
+def run_row_models(models, palette, muted, name_end, status_x, label_width, edge):
+    earliest_status = min(status_x, name_end + 2)
+    segments = model_segments(models, palette, muted, edge - earliest_status - label_width - 2)
+    if segments:
+        status_x = min(status_x, edge - model_span(segments) - label_width - 2)
+    return status_x, segments
+
+
+def model_span(segments):
+    return sum(sum(map(cell_width, text)) for text, _ in segments) + 2 * max(0, len(segments) - 1)
+
+
+def chat_detail_fields(usage, record, width):
+    figures = wrap_detail(usage.detail(), width, words=True)
+    model = session_model(record) if record else ""
+    if model:
+        figures.extend(wrap_detail(model, width, words=True))
+    if usage.uncached is not None:
+        figures.extend(wrap_detail(f"{usage.uncached:,} uncached tok", width, words=True))
+    return figures
+
+
+def run_model_details(models, width):
+    seats = []
+    for seat, model, percent, _ in models:
+        accounting = f" ({fmt_percent(percent)} of estimate)" if percent is not None else ""
+        seats.append(f"{seat.title()}: {model}{accounting}")
+    combined = " · ".join(seats)
+    if combined and sum(map(cell_width, combined)) <= width:
+        return [combined]
+    return [line for seat in seats for line in wrap_detail(seat, width, words=True)]
 
 
 def card_detail_lines(card, width):
-    """Labelled, wrapped detail for the selected card row: id, state, objective, spend."""
+    """Labelled, wrapped detail for the selected card row."""
     header = card_title(card["id"], card["state"], width)
     tokens, percent = fmt_tokens(card["total"]), fmt_percent(card["percent"])
     tries = f"attempt {card_try(card)}" if card.get("attempts") else "no attempts"
     figures = f"{tries} · {tokens} tok · {percent} of estimate"
-    lines = [header]
-    lines.extend(wrap_detail(card.get("objective") or "No objective recorded", width, 3, words=True))
-    lines.extend(wrap_detail(figures, width, words=True))
-    return lines
+    models = [(seat, card[seat], None, False) for seat in CARD_SEATS if card.get(seat)]
+    objective = wrap_detail(card.get("objective") or "No objective recorded", width, 3, words=True)
+    accounting = wrap_detail(figures, width, words=True)
+    if not models:
+        return [header, *objective, *accounting]
+    return [header, *accounting, *run_model_details(models, width), *objective]
 
 
 def markdown_lines(text, width):
@@ -2931,6 +3101,9 @@ def run_dashboard(screen, settings, autosave, usage=None):
             timeout = min(timeout, 125)
         screen.timeout(min(timeout, 250) if usage and usage.refreshing else timeout)
         key = screen.getch()
+        if key == curses.KEY_RESIZE:
+            screen.clearok(True)
+            continue
         if key != -1:
             autosave_error = ""
         if key == 3:

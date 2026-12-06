@@ -1030,28 +1030,80 @@ class DashboardTests(unittest.TestCase):
                               if call.args[0] != row_y and call.args[0] != 13]
                     self.assertFalse([text for text in others if text.startswith("↵")], others)
 
-    def test_a_run_row_ends_with_its_models_and_the_active_one_in_blue(self):
+    def test_chat_resize_preserves_wide_cell_names_and_restores_observations(self):
+        names = ("研究-status-line-cards-cxa", "short-other", "no-model", "lapsed")
+        rows = [dict(key=i, name=name, status="waiting_input", tmux={"session": name}, listening=i != 3)
+                for i, name in enumerate(names)]
+        labels = ("GPT-6.2 Sol", "Experimental Beta Engine", "", "")
+        stamp = (datetime.now(timezone.utc) - timedelta(minutes=3, seconds=10)).isoformat()
+        records = {i: dict(source="codex", last_activity=stamp, model=model) for i, model in enumerate(labels)}
+        pages = dict(agents=rows, runs=[], finished=[], alerts=[], failures=[])
+        for pane in PANES:
+            screen = Mock()
+            wide = None
+            with patch.object(packaged_pane, "session_model", side_effect=lambda record: record["model"]), \
+                 patch.object(pane, "session_usage", return_value=Usage(46700000, 61, 3000)):
+                for width in (140, 64, 140):
+                    screen.getmaxyx.return_value = (20, width)
+                    screen.addstr.reset_mock()
+                    hits, _, _ = pane.draw(screen, rows, 0, records, "", "", {}, pages, "agents")
+                    writes = [call.args for call in screen.addstr.call_args_list]
+                    by_row = {index: {text: x for y, x, text, *_ in writes if y == line}
+                              for line, index in hits.items()}
+                    self.assertEqual(len({row["reply"] for row in by_row.values()}), 1)
+                    picked = by_row[0]
+                    self.assertIn("›", picked)
+                    self.assertLessEqual(picked[names[0]] + sum(map(pane.cell_width, names[0])), picked["3m"])
+                    self.assertIn("not listening", by_row[3])
+                    if width == 64:
+                        self.assertIn("Sol", picked)
+                        self.assertIn("61%", picked)
+                        self.assertNotIn("46.7M 61%", picked)
+                        self.assertTrue(all("Experimental" not in text for text in by_row[1]))
+                        values = [call.args[2] for call in screen.addstr.call_args_list]
+                        self.assertIn("GPT-6.2 Sol", values)
+                        self.assertIn("46,700,000 tok · 61% left", values)
+                        self.assertIn("3,000 uncached tok", values)
+                    else:
+                        self.assertIn(labels[0], picked)
+                        self.assertIn(labels[1], by_row[1])
+                        self.assertIn("46.7M 61%", by_row[2])
+                        self.assertEqual(wide or by_row, by_row)
+                        wide = by_row
+
+    def test_run_row_compacts_both_models_before_falling_back_to_the_active_seat(self):
         run = dict(key="run", name="flow · 02", status="verifier", section="runs")
         pages = dict(agents=[], runs=[run], alerts=[], failures=[])
         records = {"run": dict(models=[("worker", "GPT-6.2 Astra", 120, False),
-                                       ("verifier", "Opus 5.5", 40, True)])}
+                                       ("verifier", "Opus 5.5", 40, True)],
+                               figures=(8400000, 72))}
         blue = object()
-        for pane in (als_pane, packaged_pane):
-            for width, shown in ((80, "GPT-6.2 Astra  Opus 5.5 40%"), (64, "Opus 5.5 40%"), (52, "")):
+        wide = ("GPT-6.2 Astra", "Opus 5.5 40%")
+        for pane in PANES:
+            screen = Mock()
+            first = None
+            for width, shown in ((80, wide), (64, wide), (52, ("Astra", "Opus 40%")),
+                                 (44, ("Astra", "Opus")), (40, ("Opus 40%",)), (80, wide)):
                 with self.subTest(module=pane, width=width):
-                    screen = Mock()
                     screen.getmaxyx.return_value = (12, width)
-                    palette = {pane.curses.COLOR_BLUE: blue}
-                    pane.draw(screen, [run], 0, records, "", "", palette, pages, "agents")
-                    line = next(call.args[0] for call in screen.addstr.call_args_list
-                                if "flow · 02" in str(call.args[2]))
-                    writes = sorted((call.args[1], call.args[2], call.args[3] if len(call.args) > 3 else 0)
-                                    for call in screen.addstr.call_args_list if call.args[0] == line)
-                    text = "  ".join(t for _, t, _ in writes if t in ("GPT-6.2 Astra", "Opus 5.5 40%"))
-                    self.assertEqual(text.strip(), shown)
-                    if shown:
-                        self.assertIn(("Opus 5.5 40%", blue), [(t, style) for _, t, style in writes])
-                        self.assertTrue(writes[-1][0] + len(writes[-1][1]) <= width - 1)
+                    screen.addstr.reset_mock()
+                    hits, _, _ = pane.draw(screen, [run], 0, records, "", "", {curses.COLOR_BLUE: blue},
+                                           pages, "agents")
+                    y = next(iter(hits))
+                    writes = [call.args for call in screen.addstr.call_args_list if call.args[0] == y]
+                    self.assertEqual(tuple(text for _, _, text, _ in writes if text in
+                                           (*wide, "Astra", "Opus", "Opus 40%")), shown)
+                    self.assertIn((shown[-1], blue), [(text, style) for _, _, text, style in writes])
+                    self.assertTrue(all(x + sum(map(pane.cell_width, text)) <= width - 1
+                                        for _, x, text, _ in writes))
+                    frame = painted(screen, width)
+                    self.assertTrue(frame[y].startswith("›"))
+                    detail = " ".join(line for row, line in frame.items() if y < row < 11)
+                    for value in ("GPT-6.2 Astra", "Opus 5.5", "40% of estimate", "8,400,000 tok", "72%"):
+                        self.assertIn(value, detail)
+                    if width == 80:
+                        self.assertEqual(first or frame, frame)
+                        first = frame
 
     def test_card_rows_and_stage_models_tag_each_model_with_its_card_effort(self):
         for runs in (als_runs, packaged_runs):
@@ -2638,8 +2690,54 @@ class DashboardTests(unittest.TestCase):
                 self.assertIn("4.2M", rows[0])
                 self.assertIn("verify", rows[1])
                 narrow = pane.card_layout(cards, live, 60)
-                self.assertNotIn("verifier", [column for column, _, _ in narrow])
-                self.assertTrue(all(len(pane.card_row_text(c, " ", 60, None, narrow)) <= 60 for c in cards))
+                self.assertEqual([column for column, _, _ in narrow], ["stage", "status", "try", "worker", "verifier"])
+                row = pane.card_row_text(cards[1], " ", 60, "verifier", narrow)
+                self.assertIn("Astra", row)
+                self.assertIn("Opus", row)
+                self.assertNotIn("GPT-", row)
+                self.assertNotIn("57%", row)
+                self.assertTrue(all(len(pane.card_row_text(c, " ", 60, live.get(c["id"]), narrow)) <= 60
+                                    for c in cards))
+
+    def test_tight_card_table_keeps_accounting_when_it_fits_and_labels_the_active_seat(self):
+        cards = [dict(id="stage-worker", state="in progress", total=None, percent=None, attempts=1,
+                      ceiling=10, worker="GPT-6.2 Astra M", verifier="Opus 5.5 xH"),
+                 dict(id="stage-verifier", state="in progress", total=None, percent=None, attempts=2,
+                      ceiling=10, worker="GPT-6.2 Sol M", verifier="Sonnet 5.5 M")]
+        live = {"stage-worker": "fixer", "stage-verifier": "referee"}
+        for pane in PANES:
+            with self.subTest(module=pane):
+                layout = pane.card_layout(cards, live, 64)
+                self.assertEqual(pane.card_header_text(layout).split(), ["stage", "status", "try", "worker", "verifier"])
+                self.assertIn("Opus 5.5 xH", pane.card_row_text(cards[0], "›", 64, "fixer", layout))
+                populated = [dict(card, total=8400000, percent=72) for card in cards]
+                layout = pane.card_layout(populated, live, 64)
+                self.assertEqual(pane.card_header_text(layout).split(),
+                                 ["stage", "status", "try", "worker", "verifier", "tokens", "est"])
+                line = pane.card_row_text(populated[0], "›", 64, "fixer", layout)
+                for text in ("Astra M", "Opus xH", "8.4M", "72%"):
+                    self.assertIn(text, line)
+
+                wide_layout = pane.card_layout(populated, live, 140)
+                starts = {column: x for column, x, _ in wide_layout}
+                edge_room = starts["worker"] + len("V: Sonnet M")
+                edge = pane.edge_card_columns(wide_layout, edge_room, populated[1], "referee")
+                edge_line = pane.card_row_text(populated[1], "›", edge_room, "referee", edge)
+                self.assertTrue(edge_line.endswith("V: Sonnet M"), edge_line)
+                self.assertIn("2/10", edge_line)
+                self.assertLessEqual(len(edge_line), edge_room)
+
+                layout = pane.card_layout(cards, live, 45)
+                self.assertEqual(pane.card_header_text(layout).split(), ["stage", "status", "try", "seat"])
+                for card, tag in zip(cards, ("W: Astra M", "V: Sonnet M")):
+                    screen = Mock()
+                    blue = 1 << 20
+                    role = live[card["id"]]
+                    pane.paint_card_row(screen, 0, 0, card, "›", 45, role, layout, {curses.COLOR_BLUE: blue}, 0)
+                    self.assertIn((0, layout[-1][1], tag, blue), [call.args for call in screen.addstr.call_args_list])
+                detail = " ".join(pane.card_detail_lines(populated[1], 45))
+                for value in ("2/10", "8400000 tok", "72%", "GPT-6.2 Sol M", "Sonnet 5.5 M"):
+                    self.assertIn(value, detail)
 
     def test_card_models_are_blue_at_work_and_green_once_done(self):
         blue, green = 1 << 20, 1 << 21
