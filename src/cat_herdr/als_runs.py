@@ -356,6 +356,21 @@ def stage_spend(repo, stage_id, run_id):
     return total, uncached, attempts
 
 
+def worker_in_flight(repo, stage, run_id):
+    """1 while this stage's worker is running and has not yet written its receipt, else 0.
+
+    A worker's cost-log receipt lands only when it exits, so without this a
+    first attempt would read as no attempt for its whole run.
+    """
+    started = stage.get("started_at")
+    if stage.get("status") != "in_progress" or not stage.get("worker_pid") or not isinstance(started, str):
+        return 0
+    receipted = any(r.get("stage_id") == stage.get("id") and r.get("role") == "worker"
+                    and r.get("run_id") in (None, run_id) and str(r.get("ts") or "") >= started
+                    for r in cost_log(repo))
+    return 0 if receipted else 1
+
+
 def card_file(repo, card):
     """This card's file: an explicit state field, then stage-cards/, then docs/stages/."""
     path = card.get("card") or card.get("card_path")
@@ -373,6 +388,7 @@ def run_card_rows(repo, run_id):
     rows = []
     for card in cards:
         total, uncached, attempts = stage_spend(repo, card["id"], run_id)
+        attempts += worker_in_flight(repo, card, run_id)
         estimate = stage_estimate(repo, card)
         percent = round(100 * uncached / estimate) if uncached is not None and estimate else None
         path = card_file(repo, card)

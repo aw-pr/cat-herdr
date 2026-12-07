@@ -2949,6 +2949,29 @@ class DashboardTests(unittest.TestCase):
                     self.assertEqual((rows[0]["worker"], rows[0]["verifier"], rows[0]["ceiling"]),
                                      ("GPT-6.2 Sol", "Opus 5.5", 10))
 
+    def test_a_running_worker_counts_as_an_attempt_before_its_receipt_lands(self):
+        def stage(**fields):
+            return dict(dict(id="01-a", run_id="run-x", status="in_progress",
+                             started_at="2026-12-07T16:49:08Z", worker_pid=20407), **fields)
+
+        first_receipt = dict(stage_id="01-a", role="worker", ts="2026-12-07T16:55:54Z",
+                             total_tokens=10, input_tokens=5, output_tokens=5, identity="W")
+        cases = [
+            ("first attempt running", stage(), [], 1),
+            ("worker receipted, pid not yet cleared", stage(), [first_receipt], 1),
+            ("verifier running", stage(worker_pid=None), [first_receipt], 1),
+            ("second attempt running", stage(started_at="2026-12-07T17:20:00Z"), [first_receipt], 2),
+            ("pending", stage(status="pending", worker_pid=None), [], 0),
+        ]
+        for runs in (als_runs, packaged_runs):
+            for name, queued, receipts, attempts in cases:
+                with self.subTest(module=runs.__name__, case=name), tempfile.TemporaryDirectory() as tmp:
+                    repo = Path(tmp)
+                    self._write_cost_log(repo, receipts)
+                    (repo / "state/state.yaml").write_text(json.dumps({"stages": [queued]}))
+                    rows, _ = runs.run_card_rows(repo, "run-x")
+                    self.assertEqual(rows[0]["attempts"], attempts)
+
     def test_orchestrators_read_the_wake_registry_and_say_who_is_listening(self):
         now = 1000.0
         state = dict(version=1, enabled=True, owners={
