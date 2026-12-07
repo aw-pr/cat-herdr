@@ -78,7 +78,7 @@ state, objective, tokens, percentage of estimate and attempts. Up and Down move 
 selection; a click selects a card and shows it in the pane without opening
 the full card, and Enter opens the full card. On a failure row, Right opens
 the failure's detail panel, the same as Enter; Esc or b closes it.
-On Agents and Runs, the repo is followed by the card name for a one-card
+On Agents and in flat Runs, the repo is followed by the card name for a one-card
 run or a dim card count for a multi-card run. In narrow panes, the name
 shortens and either label can drop away to leave room for the other columns.
 The detail pane for a one-card run shows its run ID and card name.
@@ -95,11 +95,12 @@ card to open the card in nvim or vim, whichever is installed. It opens
 read-only, because a queued card is frozen against its contract test, and
 quitting the editor returns to the same page.
 .PP
-The Runs view, reached with r, lists live runs followed by every finished
-run. Run rows use the same keys as on Agents: Enter or a
-click unfolds a run's cards beneath it, Enter on a card opens the full card,
-v opens it in nvim or vim, and Left or h folds the cards onto their run.
-Right and l do nothing on a run row. The list scrolls, and a marker at its
+The Runs view, reached with r, opens flat with live runs followed by
+finished runs, newest first. Press t to group them under alphabetical
+repo headings with run counts. Each repo keeps the same run order, and
+each run shows its card name or count. Enter or a click toggles a repo
+heading or unfolds a run's cards beneath it. Enter on a card opens the
+full card, and v opens it in nvim or vim. The list scrolls, and a marker at its
 edge says how many rows lie beyond it. The detail pane gives the selected
 run's cards complete, percentage of estimate and total tokens, a dash meaning
 nothing has been spent yet, and the view's help describes every column.
@@ -151,6 +152,8 @@ On Agents, group chats by repo in a tree, or return to the flat list.
 Linked worktrees share a repo heading. On a heading, Left or h folds it,
 and Right or l expands it or selects the first chat if it is already open.
 On a chat, Left or h closes the preview or returns to the heading.
+On Runs, t switches between the flat list and the repo tree for the
+current dashboard session.
 .TP
 .B r
 Open Runs for live and finished runs. In Runs, return to Agents.
@@ -175,7 +178,9 @@ Quit the dashboard.
 .TP
 .BR "Right, l, Left, h"
 On a chat, show or hide the preview. On Runs, Left or h folds cards onto
-their run.
+their run. In the Runs tree, Left on a folded run selects its repo.
+Right opens a run's cards. On a repo heading, Left folds it and Right
+opens it or selects its first run if already open.
 .TP
 .B n
 Open a chat in a new split beside the dashboard.
@@ -201,7 +206,8 @@ moves three rows. On Agents and Runs, 1 through 9 jump to a labelled
 heading, 0 selects node ten, and 10g selects node ten. A run shortcut
 selects and expands the run. Repeat it to fold the cards. Flat Agents
 numbers its first chat via the Agents heading, then live runs. Tree view
-numbers repo headings, then live runs. Runs numbers its run headings.
+numbers repo headings, then live runs. Runs numbers runs in flat view
+and repo headings in tree view.
 .TP
 .BR "g, G"
 Go to the first or last row. Use 10G or 10gg for row ten.

@@ -22,7 +22,7 @@ from als_runs import (active_runs, card_progress, failure_card, finished_runs, o
                       run_figures, stage_models)
 from src.cat_herdr import saved
 from src.cat_herdr.als_pane import (AGENTS_HELP, CARD_STATES, RESTORE_HELP, RUNS_HELP, SESSION_COLUMNS_HELP,
-                                    AgentRepoTree, agent_row_fields,
+                                    AgentRepoTree, RunRepoTree, agent_row_fields,
                                     card_cells, card_detail_lines, card_header_text, card_layout, chat_detail_fields,
                                     card_row_text, card_status, card_try, edge_card_columns, last_turn, list_jump_numbers,
                                     list_row_gutter, model_span, open_chat_in_tmux, run_row_models,
@@ -767,7 +767,7 @@ def fit(text, width):
     return text[:prefix_length(text, width - 1)] + "…"
 
 
-def status_column(rows, name_x, width, age_room=0):
+def status_column(rows, name_x, width, age_room=0, *, name_field="name"):
     if width < 17:
         return None
     anchor = min(name_x + 28, width - 8)
@@ -775,7 +775,8 @@ def status_column(rows, name_x, width, age_room=0):
     for row in rows:
         label = STATES.get(row["status"], UNKNOWN)[0]
         longest_label = max(longest_label, sum(map(cell_width, label)))
-        longest_name = max(longest_name, sum(map(cell_width, printable(row["name"]))))
+        name = row.get(name_field, row["name"])
+        longest_name = max(longest_name, sum(map(cell_width, printable(name))))
     return min(max(anchor, name_x + longest_name + 2 + age_room), width - longest_label - 1)
 
 
@@ -924,6 +925,8 @@ def list_sections(pages, page, rows):
         chats = len(pages.get("agent_rows", pages["agents"]))
         failures = len(pages["failures"])
         return [(None, chats), ("Autometta", len(rows) - chats - failures), ("Failures · 3d", failures)]
+    if pages.get("runs_tree"):
+        return [(None, 0), (None, 0), (None, len(rows))]
     split = next((i for i, row in enumerate(rows) if row.get("section") == "finished"), len(rows))
     return [(None, 0), (None, split), ("Finished", len(rows) - split)]
 
@@ -1296,6 +1299,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     groups = list_sections(pages, page, rows)
     live_runs = groups[1]
     repo_view = "agent_rows" in pages and page == "agents"
+    runs_tree = page == "runs" and pages.get("runs_tree", False)
+    run_indent = (2 if width >= 20 else 1) if runs_tree else 0
+    card_x = 2 + 2 * run_indent
+    card_width = width - card_x - 1
     minimum = sum(1 + int(label is not None) for label, count in groups if count)
     header = height >= 4
     heading_y = int(subscription_usage is not None and height >= 5)
@@ -1323,9 +1330,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         if row.get("orch") == "fleet":
             starts.append(2)
         elif section in ("runs", "finished") and i + 1 < len(rows) and row_page(pages, page, i + 1, rows) == "cards":
-            starts.append(name_x)
+            starts.append(name_x + run_indent)
         if (section == "runs" or in_run(i)) and not in_run(i + 1):
-            starts.append(2)
+            starts.append(2 + run_indent)
         return starts
 
     # One column header and its dotted rule serve every unfolded run's cards.
@@ -1372,7 +1379,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     status_rows = (rows[i] for i in layout if isinstance(i, int)
                    and rows[i].get("run") is None
                    and row_page(pages, page, i, rows) not in ("failures", "cards", "repo_group"))
-    status_x = status_column(status_rows, chat_name_x, width, age_room)
+    status_x = status_column(status_rows, chat_name_x + run_indent, width, age_room,
+                             name_field="flat_name" if runs_tree else "name")
     marks = {}
     for i, arrows in hidden_counts(groups, layout).items():
         marker = scroll_marker(arrows)
@@ -1385,7 +1393,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         return f"[{jump_numbers[i]}]" if i in jump_numbers and row_page(pages, page, i, rows) != "agents" else ""
 
     def gutter(i):
-        indent = chat_name_x - name_x if row_page(pages, page, i, rows) == "agents" else 0
+        section = row_page(pages, page, i, rows)
+        indent = chat_name_x - name_x if section == "agents" else run_indent
         source = records.get(rows[i]["key"], {}).get("source") or ""
         number = ordinal(i)
         if number and row_page(pages, page, i, rows) in ("runs", "finished"):
@@ -1443,7 +1452,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     if header:
         name = "Agents" if page == "agents" else "Runs"
         heading = f"{name.upper()} {len(pages[page])}"
-        finished = sum(row.get("section") == "finished" for row in rows)
+        finished = len(pages["finished"]) if runs_tree else sum(row.get("section") == "finished" for row in rows)
         if page == "runs" and finished:
             heading += f" · {finished} finished"
         put(heading_y, 0, heading, ink | palette.get(curses.COLOR_CYAN, 0))
@@ -1451,15 +1460,18 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         if page == "agents" and not repo_view and pages["agents"]:
             put(heading_y, x, "[1]", ink)
             x += 5
-        if page == "agents" and pages.get("repo_toggle"):
-            hint = "t:flat" if repo_view else "t:tree"
+        if (page == "agents" and pages.get("repo_toggle")) or (page == "runs" and autometta_available):
+            hint = "t:flat" if repo_view or runs_tree else "t:tree"
             put(heading_y, x, hint, muted)
             x += len(hint) + 2
         if autometta_available:
             other = "runs" if page == "agents" else "agents"
             alert_tab = "a:alerts" if page == "agents" else f"a:alerts {len(alerts)}"
-            for target, label in ((other, f"r:{other} {len(pages[other])}"), ("alerts", alert_tab),
-                                  ("notices", "o:notices")):
+            other_tab = f"r:{other} {len(pages[other])}"
+            view_tabs = [(other, other_tab), ("alerts", alert_tab), ("notices", "o:notices")]
+            if page == "runs" and x + len(alert_tab) <= width < x + len(other_tab) + 2 + len(alert_tab):
+                view_tabs[0], view_tabs[1] = view_tabs[1], view_tabs[0]
+            for target, label in view_tabs:
                 put(heading_y, x, label, ink if target == "alerts" and alerts else muted)
                 tabs.update(((heading_y, col), target) for col in range(x, min(width, x + len(label))))
                 x += len(label) + 2
@@ -1469,7 +1481,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     tree_cards = list(pages.get("tree", ()))
     orch_names = [row["name"] for row in rows if row.get("run") is not None]
     shared_layout = card_layout(tree_cards, {card["id"]: card.get("live") for card in tree_cards},
-                                width - 3, stage_names=orch_names)
+                                card_width, stage_names=orch_names)
     header_drawn = False
 
     def faint_rules(i, y):
@@ -1490,7 +1502,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         if in_card_table and tree_cards and not header_drawn and not plain:
             header_drawn = True
             if y + 1 < height - 1 and width > 5:
-                paint_card_header(screen, y, 2, shared_layout, width - 3)
+                paint_card_header(screen, y, card_x, shared_layout, card_width)
             y += 2
         hits[y] = i
         if i in marks:
@@ -1500,8 +1512,16 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         if section == "repo_group":
             put(y, 0, "›" if i == selected else " ", ink)
             marker = "▸" if row["folded"] else "▾"
-            count = str(row["chat_count"])
-            put(y, 2, f"{marker} {number} {printable(row['name'])} ({count})", ink, limit=room)
+            name = printable(row["name"])
+            if runs_tree:
+                count = row["run_count"]
+                suffix = f" · {count} " + ("run" if count == 1 else "runs")
+                prefix = f"{marker} {number} "
+                name = name_layout(name, room - len(prefix) - len(suffix))
+                caption = f"{prefix}{name}{suffix}" if name else prefix + printable(row["name"])
+            else:
+                caption = f"{marker} {number} {name} ({row['chat_count']})"
+            put(y, 2, caption, ink, limit=room)
             y += 1
             continue
         if section == "failures":
@@ -1513,15 +1533,16 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         if in_card_table:
             put(y, 0, "›" if i == selected else " ", ink)
             emphasis = ink if i == selected else 0
+            room = right_edge - card_x
             if row.get("run") is not None and (i not in marks or room > 3):
                 stamp = records.get(row["key"], {}).get("last_activity")
                 style = palette.get(ORCHESTRATOR_COLOUR, curses.A_UNDERLINE)
-                paint_orchestrator_row(put, y, 2, row, list_age(stamp, now), room, shared_layout, style | emphasis)
+                paint_orchestrator_row(put, y, card_x, row, list_age(stamp, now), room, shared_layout, style | emphasis)
             elif row.get("run") is None and 0 <= y < height and room > 3:
                 card_room = room - int(y == height - 1)
                 card_columns = (edge_card_columns(shared_layout, card_room, row, row.get("live"))
-                                if card_room < width - 3 else shared_layout)
-                paint_card_row(screen, y, 2, row, " ", card_room, row.get("live"),
+                                if card_room < card_width else shared_layout)
+                paint_card_row(screen, y, card_x, row, " ", card_room, row.get("live"),
                                card_columns, palette, emphasis, "↵ open" if i == selected else "")
             y = faint_rules(i, y + 1)
             continue
@@ -1533,7 +1554,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         cue_x, provider_x, provider, row_name_x = gutter(i)
         put(y, cue_x, symbol, state_ink | ink)
         a_run = section in ("runs", "finished")
-        shown = Path(record["repo"]).name if a_run and record.get("repo") else row["name"]
+        shown = Path(record["repo"]).name if a_run and not runs_tree and record.get("repo") else row["name"]
         label_x, age_width, name_room = row_columns(i, label)
         run_provider = ""
         if number and a_run and width >= 30:
@@ -1582,7 +1603,11 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 occupied += len(hint) + 2
             # Use spare cells only after choosing the existing status, figures and model fields.
             last_status_x = max(label_x, fields_edge - occupied - 2)
-            run_suffix = run_name_suffix(record.get("card_ids", ()), last_status_x - suffix_x - 2)
+            if runs_tree:
+                name = name_layout(printable(shown), max(name_room, last_status_x - row_name_x - 2))
+                label_x = max(label_x, row_name_x + sum(map(cell_width, name)) + 2)
+            else:
+                run_suffix = run_name_suffix(record.get("card_ids", ()), last_status_x - suffix_x - 2)
             if run_suffix:
                 label_x = max(label_x, suffix_x + sum(map(cell_width, run_suffix)) + 2)
         if label_x is not None:
@@ -1994,6 +2019,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
     restorable = 0
     autosave_error = ""
     repo_tree = AgentRepoTree()
+    runs_repo_tree = RunRepoTree()
+    run_identities = {}
     agent_selection = 0
     records = {}
 
@@ -2051,6 +2078,9 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 else:
                     listed_runs = pages["runs"] + pages.get("finished", [])
                 tree = run_tree(listed_runs, records, tree_cards, orch_rows)
+                pages["runs_tree"] = not main and runs_repo_tree.active
+                if pages["runs_tree"]:
+                    tree = runs_repo_tree.project(tree, records)
                 pages["tree"] = [row for row in tree if row.get("section") == "cards"]
                 pages["orch"] = [row for row in tree if row.get("orch")]
                 if main:
@@ -2076,6 +2106,12 @@ def run_dashboard(screen, settings, autosave, usage=None):
                     parent = repo_tree.parents.get(cursor, previous_parent)
                     moved_heading = repo_tree.parents.get(previous_first)
                     cursor = next((key for key in (parent, moved_heading) if key in keys), cursor)
+            if page == "runs":
+                previous_run = run_identities.get(cursor)
+                if cursor not in keys and previous_run and previous_run[1]:
+                    cursor = next((row["key"] for row in rows if row.get("section") in ("runs", "finished")
+                                   and run_ident(records, row) == previous_run), cursor)
+                run_identities = {row["key"]: run_ident(records, row) for row in listed_runs}
             fallback = min(agent_selection, len(rows) - 1) if rows and page == "agents" and repo_tree.active else 0
             selected = keys.index(cursor) if cursor in keys else fallback
             if page == "agents":
@@ -2195,6 +2231,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             refresh_at = 0
             continue
         section = row_page(pages, page, selected, rows) if rows else None
+        current_repo_tree = repo_tree if page == "agents" else runs_repo_tree
         limit = sys.maxsize if page in LIST_PAGES else 999
         if pending_line and key == ord("g") and page in LIST_PAGES:
             if rows:
@@ -2280,10 +2317,14 @@ def run_dashboard(screen, settings, autosave, usage=None):
             message = ""
             if target == "notices":
                 refresh_at = 0
-        elif page == "agents" and key == ord("t"):
-            repo_tree.active = not repo_tree.active
-            if not repo_tree.active and section == "repo_group":
-                cursors[page] = repo_tree.first[keys[selected]]
+        elif page in LIST_PAGES and key == ord("t"):
+            current_repo_tree.active = not current_repo_tree.active
+            if not current_repo_tree.active and section == "repo_group":
+                cursors[page] = current_repo_tree.first[keys[selected]]
+            elif page == "runs" and runs_repo_tree.active and rows:
+                ident = row_run(records, rows[selected], section)
+                if ident:
+                    runs_repo_tree.closed.discard(runs_repo_tree.heading(ident[0]))
             message = ""
         elif page == "agents" and key == ord("u"):
             show_without_tmux = not show_without_tmux
@@ -2301,11 +2342,11 @@ def run_dashboard(screen, settings, autosave, usage=None):
                                                    curses.KEY_ENTER, 10, 13):
             heading = keys[selected]
             if key in (curses.KEY_LEFT, ord("h")):
-                repo_tree.closed.add(heading)
-            elif key in (curses.KEY_RIGHT, ord("l")) and heading not in repo_tree.closed:
-                cursors[page] = repo_tree.first[heading]
+                current_repo_tree.closed.add(heading)
+            elif key in (curses.KEY_RIGHT, ord("l")) and heading not in current_repo_tree.closed:
+                cursors[page] = current_repo_tree.first[heading]
             else:
-                repo_tree.closed ^= {heading}
+                current_repo_tree.closed ^= {heading}
             message = ""
         elif page == "agents" and repo_tree.active and section == "agents" and key in (curses.KEY_LEFT, ord("h")):
             if not (can_preview and preview_mode == "open"):
@@ -2319,6 +2360,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 cursors[page] = next((row["key"] for row in rows if row.get("section") in ("runs", "finished")
                                       and run_ident(records, row) == ident), cursors.get(page))
                 refresh_at = 0
+            elif page == "runs" and runs_repo_tree.active and section in ("runs", "finished"):
+                cursors[page] = runs_repo_tree.parents[keys[selected]]
             else:
                 preview_mode = "closed"
             message = ""
@@ -2366,6 +2409,13 @@ def run_dashboard(screen, settings, autosave, usage=None):
             page, message = "card", ""
         elif section in ("failures", "alerts") and key in (curses.KEY_ENTER, 10, 13, curses.KEY_RIGHT, ord("l")):
             failure_scroll = dict(selection=(page, keys[selected]), offset=0)
+            message = ""
+        elif section in ("runs", "finished") and page == "runs" and runs_repo_tree.active \
+                and key in (curses.KEY_RIGHT, ord("l")):
+            ident = run_ident(records, rows[selected])
+            if ident not in expanded:
+                expanded.add(ident)
+                refresh_at = 0
             message = ""
         elif section in ("runs", "finished") and key in (curses.KEY_ENTER, 10, 13):
             expanded ^= {row_run(records, rows[selected], section)}

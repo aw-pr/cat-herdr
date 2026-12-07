@@ -116,9 +116,10 @@ The tables below list the same keys.
 Shortcut labels belong to headings. On flat Agents, `[1]` on the Agents heading
 selects the first listed chat; live run headings are numbered after it. Tree
 view numbers the repo headings instead, followed by the live runs. Individual
-chats, fleet/child orchestrators and cards have no labels. On Runs the labels
-belong to run headings. Press 1–9 to select that node immediately, 0 for node
-10, or a count followed by lowercase g for any node. A run shortcut selects
+chats, fleet/child orchestrators and cards have no labels. Runs labels the
+runs in flat view and the repo headings in tree view. Press 1–9 to select a
+node immediately, 0 for node 10, or a count followed by lowercase g for any
+node. A run shortcut selects
 the run and opens its cards. Press it again on the selected run to fold them.
 Enter still toggles the selected run. Use ↑ and ↓ to move between visible headings and chats.
 On a heading, Enter toggles it, ← collapses it, and → expands it or selects
@@ -224,16 +225,18 @@ its Help leave them out.
 | Key | Action |
 | --- | --- |
 | `r` | Open Runs for live and finished runs. Press `r` in Runs to return to Agents. |
+| `t` on Runs | Switch between the flat list and the repo tree for this dashboard session. |
 | `a` | Open Alerts for outstanding escalations. Press `a` in Alerts to return to Agents. |
 | `o` | Open Notices from Autometta. Press `o` in Notices to return to Agents. |
-| `Enter` on a run | Toggle its cards beneath it. `←` or `h` folds the cards onto the run. |
+| `Enter` on a run | Toggle its cards beneath it. `←` or `h` folds the cards onto the run. In the tree, `→` or `l` opens the cards, and `←` on a folded run returns to its repo heading. |
+| `Enter`, `←`, `→` on a Runs repo heading | Enter toggles the repo. Left folds it. Right opens it or selects its first run if already open. |
 | `Enter` on a card | Open the full card. Page with `PgUp`, `PgDn`, `Space`, `Ctrl-u`, `Ctrl-d`, `g` and `G`. |
 | `v` on a card | Open the card read-only in nvim or vim, when either is installed. |
 | `Enter`, `→` on a halt or alert | Show its detail below the list. `PgUp` and `PgDn` scroll it. `Esc` or `b` closes it and keeps the selection. Failures on Agents lists repo-wide halts from the past 72 hours. Find a card failure in its run's cards on Agents or Runs, or in Alerts. |
 
 ![The main list with an Autometta run unfolded into its stage cards](https://raw.githubusercontent.com/aw-pr/cat-herdr/main/assets/screenshots/runs.png)
 
-- On Agents and Runs, the repo is followed by the card name for a one-card
+- On Agents and flat Runs, the repo is followed by the card name for a one-card
   run or a dim card count for a multi-card run. The name shortens on narrow
   panes, and either label can drop away to keep the other columns visible.
   The detail pane for a one-card run shows its run ID and card name.
@@ -245,15 +248,16 @@ its Help leave them out.
   accounting. On narrow panes, model labels can shorten to their family and
   effort. Accounting columns give way before the seat models, and the active
   seat takes priority if only one fits.
-- On the Runs page, finished runs follow the live runs, newest first. Each
-  finished row shows whether it is done, failed or halted, its cards done, when it ended, how
-  long it took, the percentage of its token estimate used and its total
-  tokens. A narrow row drops the length, then the finish time, then the cards
-  done.
-- Press `r` from Agents for the full run history.
-  Only run headings get node shortcuts. Select a run, press Enter to open it, and
-  use ↑ and ↓ to reach its cards and orchestrator. A `↓ N more` marker says
-  how many rows lie below. Its Help explains each column.
+- Runs opens flat with live runs followed by finished runs, newest first. The
+  tree groups runs under alphabetical repo headings with counts, keeping that
+  order within each repo and labelling each run by card name or count. Each
+  finished row shows whether it is done, failed or halted, its cards done,
+  when it ended, how long it took, the percentage of its token estimate used
+  and its total tokens. A narrow row drops the duration, then the finish time,
+  then the cards done.
+- Select a run, press Enter to open it, and use ↑ and ↓ to reach its cards and
+  orchestrator. A `↓ N more` marker says how many rows lie below. Runs Help
+  explains each column.
 
 ### Command line
 

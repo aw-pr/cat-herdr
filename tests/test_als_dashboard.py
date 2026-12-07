@@ -75,7 +75,7 @@ def list_frame(pane, rows, selected, pages, size, page="agents", records=None, r
                 preview=paint.call_args.args[2:4] if paint.called else None)
 
 
-def replay_runs(pane, keys, size=(24, 100), *, history_only=False):
+def replay_runs(pane, keys, size=(24, 100), *, history_only=False, refresh_live_as=None):
     """Drive the dashboard over one live run and two finished ones, an old and a recent.
 
     A string key clicks the first row showing that text. Returns the frame before each key,
@@ -111,11 +111,18 @@ def replay_runs(pane, keys, size=(24, 100), *, history_only=False):
         return key
 
     screen.getch.side_effect = read_key
+
+    def refresh_from_help(*args, **kwargs):
+        if refresh_live_as:
+            pages["runs"] = [dict(live, key=refresh_live_as)]
+            records[refresh_live_as] = records.pop("live")
+
     with patch.object(pane.curses, "curs_set"), patch.object(pane.curses, "mousemask"), \
          patch.object(pane.curses, "has_colors", return_value=False), \
          patch.object(pane.curses, "getmouse", new=mouse), \
          patch.object(pane, "dashboard_snapshot", return_value=(pages, records, "")), \
          patch.object(pane, "tmux_sessions", return_value=({}, set())), \
+         patch.object(pane, "show_help", side_effect=refresh_from_help), \
          patch.object(pane, "run_card_rows", return_value=(cards, None)), \
          patch.object(pane, "view_card", return_value="") as viewer, \
          patch.object(pane.subprocess, "Popen") as launcher, \
@@ -3298,6 +3305,58 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(pane.card_path((tmp, "run", "label"), dict(path="88.md")), card)
                 self.assertIsNone(pane.card_path(None, dict(path="88.md")))
 
+    def test_runs_repo_tree_groups_by_path_and_keeps_nested_rows(self):
+        fleet = dict(key="fleet", section="agents", orch="fleet")
+        owner = dict(key="owner", section="agents", run=("/alpha/service", "same"))
+        card = dict(key="card", section="cards", target=("/alpha/service", "same"))
+        live = dict(key="live", name="service live", section="runs")
+        another_dispatch = dict(live, key="another")
+        newer = dict(key="newer", name="service newer", section="finished")
+        older = dict(key="older", name="service older", section="finished")
+        records = {
+            "live": dict(repo="/alpha/service", run_id="same", card_ids=("01-a", "02-b")),
+            "another": dict(repo="/alpha/service", run_id="same", card_ids=("01-a", "02-b")),
+            "newer": dict(repo="/beta/service", run_id="same", card_ids=("03-one-card",)),
+            "older": dict(repo="/alpha/service", run_id="past", card_ids=("04-past-card",)),
+        }
+        tree = packaged_pane.RunRepoTree()
+        flat = [fleet, live, owner, card, another_dispatch, newer, older]
+        rows = tree.project(flat, records)
+        alpha = tree.heading("/alpha/service")
+        beta = tree.heading("/beta/service")
+        self.assertEqual([row["key"] for row in rows], ["fleet", alpha, "live", "owner", "card", "older", beta, "newer"])
+        self.assertEqual([(rows[i]["name"], rows[i]["run_count"]) for i in (1, 6)],
+                         [("service · alpha", 2), ("service · beta", 1)])
+        self.assertEqual([rows[i]["name"] for i in (2, 5, 7)], ["2 cards", "04 past card", "03 one card"])
+        tree.closed.add(alpha)
+        self.assertEqual([row["key"] for row in tree.project(flat, records)], ["fleet", alpha, beta, "newer"])
+        self.assertEqual(tree.first[alpha], "live")
+        self.assertEqual(tree.parents["card"], alpha)
+
+    def test_runs_repo_tree_keys_and_run_selection_after_refresh(self):
+        keys = "rt2", (10, curses.KEY_RIGHT, curses.KEY_RIGHT), "?", (
+            curses.KEY_RIGHT, curses.KEY_LEFT, curses.KEY_LEFT), "t", "t", "g10j10G"
+        keys = [key for group in keys for key in (map(ord, group) if isinstance(group, str) else group)]
+        for pane in (als_pane, packaged_pane):
+            with self.subTest(module=pane.__name__):
+                frames, _, _ = replay_runs(pane, keys, refresh_live_as="new-dispatch")
+                selected = [chosen(frame) for frame in frames]
+                self.assertIn("project", selected[1])
+                self.assertIn("2 cards", selected[2])
+                self.assertIn("[2] project · 2 runs", selected[3])
+                self.assertIn("▸", selected[4])
+                self.assertIn("▾", selected[5])
+                self.assertIn("worker", selected[6])
+                self.assertEqual(selected[6], selected[7])
+                self.assertTrue(any("01-a" in line for line in frames[8].values()))
+                self.assertFalse(any("01-a" in line for line in frames[9].values()))
+                self.assertIn("[2] project · 2 runs", selected[10])
+                self.assertIn("project", selected[11])
+                self.assertIn("worker", selected[12])
+                self.assertIn("[1] archive · 1 run", selected[13])
+                self.assertIn("done", selected[16])
+                self.assertIn("done", selected[19])
+
     def test_runs_help_describes_the_tree_and_no_cards_page_or_dashboard(self):
         for pane in (als_pane, packaged_pane):
             with self.subTest(module=pane.__name__):
@@ -3308,7 +3367,8 @@ class DashboardTests(unittest.TestCase):
                 self.assertIn("Enter", keys)
                 self.assertIn("← h", keys)
                 self.assertNotIn("f", keys)
-                self.assertNotIn("→ l", keys)
+                self.assertIn("→ l", keys)
+                self.assertIn("t", keys)
                 for gone in ("dashboard", "Cards page", "line 2"):
                     self.assertNotIn(gone, text)
                 for kept in ("toggle a run's cards", "every finished run",

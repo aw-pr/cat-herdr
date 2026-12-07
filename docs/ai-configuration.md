@@ -30,7 +30,7 @@ subscription_usage = false
   keep live tmux discovery.
 - `integrations.autometta` defaults to `true`. Set it to `false` to hide Runs,
   Alerts and Notices and show any live agent panes in the Agents list. With the
-  defaults, absent integrations stay quiet. Run rows on Agents and Runs show
+  defaults, absent integrations stay quiet. Run rows on Agents and flat Runs show
   the repo followed by the card name for a one-card run or a dim count for a
   multi-card run. The suffix can drop away in narrow panes. The detail pane
   for a one-card run shows its run ID and card name.
@@ -47,6 +47,21 @@ subscription_usage = false
 Run `cat-herdr config --check` after an edit. The checker prints the file path
 and reports invalid TOML or unsupported settings without rewriting the file.
 Fix any error it reports before starting the dashboard.
+
+## Runs view
+
+Runs starts as a flat list. Press `t` on Runs to switch to the repository tree
+for the current dashboard session. Each repo heading shows its run count and
+lists live runs first, then finished runs newest first. Each run shows its
+card name or count.
+
+| Key | Action in the Runs tree |
+| --- | --- |
+| `t` | Return to the flat list. |
+| `Enter` | Toggle the selected repo or run, or open the selected card. |
+| Left | Fold the selected repo or run. On a folded run, select its repo heading. |
+| Right | Open the selected repo or run. On an open repo, select its first run. |
+| `1`–`9`, `0` | Jump to a numbered repo heading. |
 
 ## Subscription accounts
 
