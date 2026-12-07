@@ -11,6 +11,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
+if __package__:
+    from . import _isolated_environment
+else:
+    import _isolated_environment
+
 import als_pane as checkout_pane
 from src.cat_herdr import als_pane, native, subscription_usage as quota
 from src.cat_herdr.config import Settings

@@ -5,6 +5,11 @@ import time
 import unittest
 from pathlib import Path
 
+if __package__:
+    from . import _isolated_environment
+else:
+    import _isolated_environment
+
 
 ALS = Path(__file__).resolve().parents[1] / "als"
 

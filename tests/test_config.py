@@ -7,6 +7,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+if __package__:
+    from . import _isolated_environment
+else:
+    import _isolated_environment
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
