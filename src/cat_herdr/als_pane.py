@@ -603,6 +603,8 @@ def last_turn(identity):
 
 
 SGR = re.compile(r"\x1b\[[0-9;:]*m")
+# Lines a shown preview keeps before the list stops growing into it.
+PREVIEW_LINES = 6
 
 
 def preview_line(text, width):
@@ -2305,10 +2307,15 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     preview_height = 0
     previewing = False
     if details:
-        beside, beside_plain = list_room(body - 4 - height // 2)
-        can_preview = previewable and body - beside >= 5
+        # The list outranks the preview, and an open preview sizes it the same for
+        # every selected row, so moving the selection never moves the list.
+        beside, beside_plain = list_room(body - 4 - PREVIEW_LINES)
+        fits_preview = body - beside >= 5
+        can_preview = previewable and fits_preview
         previewing = preview_open and can_preview
-        list_lines, plain = (beside, beside_plain) if previewing else list_room(body - 3)
+        any_preview = any((row.get("preview") or {}).get("windows") for row in rows)
+        sized_for_preview = preview_open and fits_preview and any_preview
+        list_lines, plain = (beside, beside_plain) if sized_for_preview else list_room(body - 3)
         detail_limit = 3 if previewing else body - list_lines - 1
         end = first + list_lines
     else:

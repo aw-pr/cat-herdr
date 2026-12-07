@@ -3498,7 +3498,7 @@ class ListSpaceTests(unittest.TestCase):
     def test_shown_preview_runs_from_under_a_short_detail_to_the_footer(self):
         rows = chat_rows()
         for pane in PANES:
-            for size, want in (((40, 100), 13), ((24, 100), 6), ((57, 100), 13)):
+            for size, want in (((40, 100), 13), ((24, 100), 12), ((57, 100), 13)):
                 with self.subTest(module=pane.__name__, size=size):
                     for frame in self.frames(pane, rows, size, preview_open=True)[:12]:
                         self.assertEqual(frame["rule"] - 1, want)
@@ -3524,14 +3524,14 @@ class ListSpaceTests(unittest.TestCase):
                 self.assertTrue(all(shown["lines"].get(y) for y in range(shown["rule"] + 1, top)))
                 self.assertFalse(any(shown["lines"].get(y) for y in range(top, 39)))
 
-    def test_row_without_a_preview_grows_the_list_then_gives_remaining_lines_to_detail(self):
+    def test_row_without_a_preview_keeps_the_list_height_and_gives_remaining_lines_to_detail(self):
         rows = chat_rows(12, ("long", "tiny"))
         for pane in PANES:
-            for size, preview_lines in (((40, 100), 14), ((24, 100), 6)):
+            for size, preview_lines in (((40, 100), 14), ((24, 100), 12)):
                 with self.subTest(module=pane.__name__, size=size):
                     frames = self.frames(pane, rows, size, preview_open=True)
                     self.assertEqual({frame["rule"] - 1 for frame in frames[:12]}, {preview_lines})
-                    self.assertEqual([frame["rule"] - 1 for frame in frames[12:]], [14, 14])
+                    self.assertEqual([frame["rule"] - 1 for frame in frames[12:]], [preview_lines] * 2)
                     long = frames[12]
                     self.assertIsNone(long["preview"])
                     self.assertFalse(long["offered"])
@@ -3539,7 +3539,7 @@ class ListSpaceTests(unittest.TestCase):
                     pages = dict(agents=rows, runs=[], alerts=[], failures=[])
                     tiny = list_frame(pane, rows, 13, pages, size, reply="", preview_open=True)
                     self.assertIsNone(tiny["preview"])
-                    self.assertEqual(tiny["rule"] - 1, 14)
+                    self.assertEqual(tiny["rule"] - 1, preview_lines)
                     self.assertFalse(tiny["lines"].get(size[0] - 2))
 
     def test_shown_preview_never_takes_the_list_below_one_line_for_each_section(self):
@@ -3558,8 +3558,8 @@ class ListSpaceTests(unittest.TestCase):
                         self.assertLessEqual(top - frame["rule"] - 1, 3)
                         self.assertTrue(all(frame["lines"].get(y) for y in range(frame["rule"] + 1, top)))
                     else:
-                        self.assertEqual(frame["rule"] - 1, 7)
-                        self.assertEqual(set(frame["hits"].values()), {0, 1, 3, 4})
+                        self.assertEqual(frame["rule"] - 1, 5)
+                        self.assertEqual(len(frame["hits"]), 3)
                         self.assertIsNone(frame["preview"])
 
     def test_preview_gives_way_when_under_five_lines_are_left_below_the_list(self):
@@ -3683,7 +3683,7 @@ class ListSpaceTests(unittest.TestCase):
 
                     screen.getch.side_effect = read_key
                     pane.run(screen, pane.Settings(preview="open", subscription_usage=True))
-                self.assertEqual(frames, [("AGENTS", 7, (10, 13)), ("AGENTS", 7, (10, 13)), ("RUNS", 20, None)])
+                self.assertEqual(frames, [("AGENTS", 13, (16, 7)), ("AGENTS", 13, (16, 7)), ("RUNS", 20, None)])
 
     def test_subscription_off_keeps_the_numbered_list_frame_and_attributes(self):
         rows = chat_rows(1, ())
@@ -3704,10 +3704,10 @@ class ListSpaceTests(unittest.TestCase):
                 self.assertIsNone(frame["preview"])
 
     def test_right_opens_the_preview_and_left_returns_the_list_to_its_hidden_height(self):
-        rows = [dict(key=f"c{n}", name=f"c{n}", status="idle", tmux={"session": f"c{n}"}) for n in range(12)]
+        rows = [dict(key=f"c{n}", name=f"c{n}", status="idle", tmux={"session": f"c{n}"}) for n in range(20)]
         pages = dict(agents=rows, runs=[], alerts=[], failures=[])
         sessions = {str(n): dict(name=f"c{n}", attached="0", windows={f"%{n}": (f"%{n}", 0, 0, 80, 24)})
-                    for n in range(12)}
+                    for n in range(20)}
         for pane in PANES:
             with self.subTest(module=pane.__name__):
                 screen = Mock()
@@ -3730,7 +3730,7 @@ class ListSpaceTests(unittest.TestCase):
 
                     screen.getch.side_effect = read_key
                     pane.run(screen)
-                self.assertEqual([lines for lines, _ in frames], [12, 6, 6, 12])
+                self.assertEqual([lines for lines, _ in frames], [19, 12, 12, 19])
                 self.assertEqual([bool(preview) for _, preview in frames], [False, True, True, False])
                 self.assertTrue(all(top + tall == 23 for top, tall in (preview for _, preview in frames[1:3])))
 
