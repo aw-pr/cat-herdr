@@ -1,9 +1,9 @@
 # Configure an installed Cat Herdr
 
 From Agents, press `?` for Help, then `,` for Settings. Use the arrow keys to
-select subscription usage, cctop or Autometta. Space toggles the selected
-setting and saves it immediately. Press Esc twice to return to Agents.
-Restart Cat Herdr to apply the changes.
+select a setting, then press Space or Enter to change and save it. Press Esc
+twice to return to Agents. Restart Cat Herdr to apply changes to subscription
+usage, cctop or Autometta. Changes under **Display** apply immediately.
 
 ## Edit the settings file
 
@@ -48,12 +48,16 @@ Run `cat-herdr config --check` after an edit. The checker prints the file path
 and reports invalid TOML or unsupported settings without rewriting the file.
 Fix any error it reports before starting the dashboard.
 
-## Runs view
+## Agents and Runs views
 
-Runs starts as a flat list. Press `t` on Runs to switch to the repository tree
-for the current dashboard session. Each repo heading shows its run count and
-lists live runs first, then finished runs newest first. Each run shows its
-card name or count.
+Agents and Runs each remember their flat or tree view between launches. Both
+default to flat. Press `t` on either page to switch, or change **Agents view**
+or **Runs view** under **Display** in Settings. Cat Herdr stores these choices
+in `$XDG_STATE_HOME/cat-herdr/list-view.json` or, when `XDG_STATE_HOME` is unset,
+`~/.local/state/cat-herdr/list-view.json`.
+
+In the Runs tree, each repo heading shows its run count and lists live runs
+first, then finished runs newest first. Each run shows its card name or count.
 
 | Key | Action in the Runs tree |
 | --- | --- |

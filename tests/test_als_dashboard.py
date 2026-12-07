@@ -3339,7 +3339,8 @@ class DashboardTests(unittest.TestCase):
         keys = [key for group in keys for key in (map(ord, group) if isinstance(group, str) else group)]
         for pane in (als_pane, packaged_pane):
             with self.subTest(module=pane.__name__):
-                frames, _, _ = replay_runs(pane, keys, refresh_live_as="new-dispatch")
+                with tempfile.TemporaryDirectory() as state, patch.dict(os.environ, {"XDG_STATE_HOME": state}):
+                    frames, _, _ = replay_runs(pane, keys, refresh_live_as="new-dispatch")
                 selected = [chosen(frame) for frame in frames]
                 self.assertIn("project", selected[1])
                 self.assertIn("2 cards", selected[2])

@@ -32,6 +32,7 @@ from src.cat_herdr.als_pane import (AGENTS_HELP, CARD_STATES, RESTORE_HELP, RUNS
 from src.cat_herdr.native import merge_rows, pane_hints, published_identity, snapshots
 from src.cat_herdr.usage import Usage, session_usage
 from src.cat_herdr.config import Settings, dashboard_settings
+from src.cat_herdr.list_view import load_list_views, toggle_list_view
 from src.cat_herdr.subscription_usage import SubscriptionUsage
 
 
@@ -500,7 +501,7 @@ def help_rows(sections, room, autometta_available):
     return rows
 
 
-def show_help(screen, page, settings=Settings(), *, autometta_available=False):
+def show_help(screen, page, settings=Settings(), *, autometta_available=False, list_views=None):
     heading = "Manage Sessions" if page == "sessions" else page.title()
     sections = (*PAGE_HELP[page],
                 ("See also", (("s", "Hook setup for agent status feeds"), (",", "Settings"),
@@ -547,7 +548,7 @@ def show_help(screen, page, settings=Settings(), *, autometta_available=False):
         elif key == ord("s") and setup is None:
             setup, help_offset, offset = hook_setup_lines(settings.cctop), offset, 0
         elif key == ord(",") and setup is None:
-            show_settings(screen, settings)
+            show_settings(screen, settings, list_views)
         elif key in (curses.KEY_UP, ord("k")):
             offset -= repeat
         elif key in (curses.KEY_DOWN, ord("j")):
@@ -556,7 +557,7 @@ def show_help(screen, page, settings=Settings(), *, autometta_available=False):
             offset = page_offset(key, offset, max(1, capacity), last)
 
 
-def manage_sessions(screen, palette, cctop=True, preselect=None):
+def manage_sessions(screen, palette, cctop=True, preselect=None, *, list_views=None):
     caller = os.environ.get("TMUX_PANE")
     previous = {}
     geometry = None
@@ -636,7 +637,7 @@ def manage_sessions(screen, palette, cctop=True, preselect=None):
         if key in BACK_KEYS:
             return
         if key == ord("?"):
-            show_help(screen, "sessions")
+            show_help(screen, "sessions", list_views=list_views)
             screen.clearok(True)
             previous = {}
         elif selected and key == ord("x"):
@@ -2020,6 +2021,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
     autosave_error = ""
     repo_tree = AgentRepoTree()
     runs_repo_tree = RunRepoTree()
+    list_views = load_list_views()
     run_identities = {}
     agent_selection = 0
     records = {}
@@ -2033,6 +2035,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
         return saved.restore_plan(pages.get("all_agents", pages["agents"]), records)
 
     while True:
+        repo_tree.active = list_views["agents"] == "tree"
+        runs_repo_tree.active = list_views["runs"] == "tree"
         previous_cursor = cursors.get("agents")
         previous_parent = repo_tree.parents.get(previous_cursor)
         previous_first = repo_tree.first.get(previous_cursor)
@@ -2276,7 +2280,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             screen.clearok(True)
             refresh_at = 0
         elif key == ord("?"):
-            show_help(screen, page, settings, autometta_available=autometta_available)
+            show_help(screen, page, settings, autometta_available=autometta_available, list_views=list_views)
             preview.clear()
             screen.clearok(True)
             refresh_at = 0
@@ -2288,7 +2292,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 pane = rows[selected].get("tmux")
                 if pane:
                     preselect = pane.get("session")
-            if manage_sessions(screen, palette, settings.cctop, preselect) == "quit":
+            if manage_sessions(screen, palette, settings.cctop, preselect, list_views=list_views) == "quit":
                 return
             screen.clearok(True)
             message = ""
@@ -2318,10 +2322,10 @@ def run_dashboard(screen, settings, autosave, usage=None):
             if target == "notices":
                 refresh_at = 0
         elif page in LIST_PAGES and key == ord("t"):
-            current_repo_tree.active = not current_repo_tree.active
-            if not current_repo_tree.active and section == "repo_group":
+            toggle_list_view(list_views, page)
+            if list_views[page] == "flat" and section == "repo_group":
                 cursors[page] = current_repo_tree.first[keys[selected]]
-            elif page == "runs" and runs_repo_tree.active and rows:
+            elif page == "runs" and list_views[page] == "tree" and rows:
                 ident = row_run(records, rows[selected], section)
                 if ident:
                     runs_repo_tree.closed.discard(runs_repo_tree.heading(ident[0]))
@@ -2334,7 +2338,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
         elif page == "agents" and key == ord("R"):
             message = saved.restore_notice(restore_plan_now())
             if not message:
-                message = restore_page(screen, restore_plan_now, settings, autometta_available=autometta_available)
+                message = restore_page(screen, restore_plan_now, settings, autometta_available=autometta_available,
+                                       list_views=list_views)
                 preview.clear()
                 screen.clearok(True)
                 refresh_at = 0

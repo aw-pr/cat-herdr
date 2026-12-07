@@ -152,8 +152,17 @@ On Agents, group chats by repo in a tree, or return to the flat list.
 Linked worktrees share a repo heading. On a heading, Left or h folds it,
 and Right or l expands it or selects the first chat if it is already open.
 On a chat, Left or h closes the preview or returns to the heading.
-On Runs, t switches between the flat list and the repo tree for the
-current dashboard session.
+On Runs, t switches between the flat list and the repo tree.
+Agents and Runs each remember their last view between launches and default
+to flat. Open Help with ?, then press a comma for Settings. Use Space or
+Enter on Agents view or Runs view under Display to switch that page's view.
+Choices are stored in
+.I list-view.json
+under
+.IR $XDG_STATE_HOME/cat-herdr/ ,
+or
+.I ~/.local/state/cat-herdr/
+when that variable is unset.
 .TP
 .B r
 Open Runs for live and finished runs. In Runs, return to Agents.

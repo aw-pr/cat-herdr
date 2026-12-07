@@ -127,6 +127,13 @@ its first chat if it is already expanded. On a chat, ← closes an open preview
 or returns to the heading. Linked worktrees share a heading with their main
 repository. The `u` filter still controls which chats appear.
 
+Agents and Runs each remember their flat or tree view between launches. Both
+default to flat. Press `t` on either page to switch, or open Help with `?`,
+then `,` for Settings and change **Agents view** or **Runs view** under
+**Display** with Space or Enter. Cat Herdr stores the choices in
+`$XDG_STATE_HOME/cat-herdr/list-view.json` or, when `XDG_STATE_HOME` is unset,
+`~/.local/state/cat-herdr/list-view.json`.
+
 The selected row says, dimmed, what `Enter` does there: `↵ jump`, `↵ tmux`,
 `↵ cards`, `↵ fold` or `↵ open`.
 
@@ -225,7 +232,7 @@ its Help leave them out.
 | Key | Action |
 | --- | --- |
 | `r` | Open Runs for live and finished runs. Press `r` in Runs to return to Agents. |
-| `t` on Runs | Switch between the flat list and the repo tree for this dashboard session. |
+| `t` on Runs | Switch between the flat list and the repo tree. |
 | `a` | Open Alerts for outstanding escalations. Press `a` in Alerts to return to Agents. |
 | `o` | Open Notices from Autometta. Press `o` in Notices to return to Agents. |
 | `Enter` on a run | Toggle its cards beneath it. `←` or `h` folds the cards onto the run. In the tree, `→` or `l` opens the cards, and `←` on a folded run returns to its repo heading. |
@@ -248,7 +255,7 @@ its Help leave them out.
   accounting. On narrow panes, model labels can shorten to their family and
   effort. Accounting columns give way before the seat models, and the active
   seat takes priority if only one fits.
-- Runs opens flat with live runs followed by finished runs, newest first. The
+- Flat Runs shows live runs followed by finished runs, newest first. The
   tree groups runs under alphabetical repo headings with counts, keeping that
   order within each repo and labelling each run by card name or count. Each
   finished row shows whether it is done, failed or halted, its cards done,
