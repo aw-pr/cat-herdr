@@ -30,7 +30,10 @@ subscription_usage = false
   keep live tmux discovery.
 - `integrations.autometta` defaults to `true`. Set it to `false` to hide Runs,
   Alerts and Notices and show any live agent panes in the Agents list. With the
-  defaults, absent integrations stay quiet.
+  defaults, absent integrations stay quiet. Run rows on Agents and Runs show
+  the repo followed by the card name for a one-card run or a dim count for a
+  multi-card run. The suffix can drop away in narrow panes. The detail pane
+  for a one-card run shows its run ID and card name.
 - `integrations.subscription_usage` defaults to `false`. Set it to `true`
   for a line at the top of Agents and Runs showing Claude and Codex session
   usage, time left in the session, weekly usage and time left in the week,

@@ -122,6 +122,7 @@ def active_runs():
     home = controller_home()
     enabled = set(subscribers(home))
     stages = {}
+    card_ids = defaultdict(set)
     unfinished = set()
     receipts = []
     # A disabled subscriber can still have a live dispatch finishing up.
@@ -137,6 +138,8 @@ def active_runs():
                 continue
             stages[repo, stage_id] = stage
             run_id = stage.get("run_id")
+            if isinstance(run_id, str) and run_id.strip():
+                card_ids[str(repo), run_id].add(stage_id)
             unfinished_status = (stage.get("status") in ("pending", "in_progress")
                                   or (stage.get("status") in ("failed", "verifier_failed", "stalled")
                                       and fix_loop_open(stage)))
@@ -149,6 +152,8 @@ def active_runs():
     for repo, run_id in unfinished:
         runs.append(dict(key=("waiting", repo, run_id), repo=repo, run_id=run_id, stage="",
                          role="waiting", source="", pids=set(), thread=None))
+    for run in runs:
+        run["card_ids"] = tuple(card_ids.get((run["repo"], run["run_id"]), ()))
     return sorted(runs, key=lambda r: (r["repo"], r["run_id"], r["stage"], r["role"]))
 
 
@@ -468,11 +473,13 @@ def finished_runs(live):
         for run_id, cards in by_run.items():
             if (str(repo), run_id) in live:
                 continue
+            card_ids = tuple(cards)
             cards = list(cards.values())
             started, finished = run_times(cards)
             runs.append(dict(repo=str(repo), run_id=run_id, state=finished_state(cards),
                              done=sum(card_state(card) == "completed" for card in cards), total=len(cards),
-                             started=started, finished=finished, figures=finished_figures(repo, run_id)))
+                             card_ids=card_ids, started=started, finished=finished,
+                             figures=finished_figures(repo, run_id)))
     oldest = datetime.min.replace(tzinfo=timezone.utc)
     return sorted(runs, key=lambda run: run["finished"] or oldest, reverse=True)
 

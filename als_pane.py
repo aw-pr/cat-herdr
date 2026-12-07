@@ -1072,13 +1072,33 @@ def finished_note(record, room):
     return ""
 
 
-def finished_details(record, limit):
+def one_card_label(card_ids):
+    return card_ids[0].replace("-", " ") if len(card_ids) == 1 else ""
+
+
+def run_name_suffix(card_ids, room):
+    separator = " · "
+    if label := one_card_label(card_ids):
+        if room > len(separator) + 1:
+            return separator + fit(label, room - len(separator))
+    elif len(card_ids) > 1:
+        count = f"{separator}{len(card_ids)} cards"
+        if len(count) <= room:
+            return count
+    return ""
+
+
+def finished_details(record, width, limit):
     stamp = "%d %b %H:%M"
     times = [f"{label} {moment.astimezone().strftime(stamp)}" for label, moment in
              (("started", record.get("started")), ("finished", record.get("finished"))) if moment]
     span = run_span(record.get("started"), record.get("finished"))
-    lines = [(f"{record['run_id']} · {Path(record['repo']).name}", curses.A_BOLD),
-             (" · ".join(times + ([f"took {span}"] if span else [])) or "time unknown", curses.A_DIM)]
+    title = f"{record['run_id']} · {Path(record['repo']).name}"
+    if card := one_card_label(record.get("card_ids", ())):
+        lines = [(line, curses.A_BOLD) for line in wrap_detail(f"{title} · {card}", width, limit)]
+    else:
+        lines = [(title, curses.A_BOLD)]
+    lines.append((" · ".join(times + ([f"took {span}"] if span else [])) or "time unknown", curses.A_DIM))
     progress = card_progress(run_cards(Path(record["repo"]), record["run_id"]))
     if progress:
         complete, total, percent = progress
@@ -1091,7 +1111,7 @@ def finished_details(record, limit):
 
 def selection_details(row, record, section, width, limit, show_name, palette, usage=Usage()):
     if section == "finished":
-        return finished_details(record, limit)
+        return finished_details(record, width, limit)
     if section == "cards":
         header, *rest = card_detail_lines(row, width)
         return [(header, curses.A_BOLD), *((line, 0) for line in rest)][:limit]
@@ -1113,8 +1133,12 @@ def selection_details(row, record, section, width, limit, show_name, palette, us
     if models:
         run_info.extend(wrap_detail(run_figures_line(record), width, words=True))
         run_info.extend(run_model_details(models, width))
+    card = one_card_label(record.get("card_ids", ())) if section == "runs" else ""
+    if card:
+        title = f"{record['run_id']} · {card}"
+        lines = [(line, curses.A_BOLD) for line in wrap_detail(title, width, limit)]
     if section == "runs" and row["status"] == "waiting":
-        if not show_name or record["run_id"] != name:
+        if not card and (not show_name or record["run_id"] != name):
             lines.append((record["run_id"], curses.A_BOLD))
         lines.extend((line, curses.A_DIM) for line in run_info)
         lines.append((row["repo"], curses.A_DIM))
@@ -1127,7 +1151,8 @@ def selection_details(row, record, section, width, limit, show_name, palette, us
         return lines[:limit]
 
     if section == "runs":
-        lines.append((record.get("stage") or name, curses.A_BOLD))
+        if not card:
+            lines.append((record.get("stage") or name, curses.A_BOLD))
         lines.extend((line, curses.A_DIM) for line in run_info)
         if record.get("description"):
             # Reserve a line for run metadata when the pane has room, and bound
@@ -1146,7 +1171,7 @@ def selection_details(row, record, section, width, limit, show_name, palette, us
             lines.append((figures, curses.A_DIM))
     source = record.get("source", "")
     branch = record.get("branch")
-    meta = (PROVIDERS.get(source, source), age(record.get("last_activity")), branch if branch != "unknown" else "")
+    meta = (PROVIDERS.get(source, source), age(record.get("last_activity")), branch if not card and branch != "unknown" else "")
     style = curses.A_BOLD if section == "agents" else curses.A_DIM
     metadata = (" · ".join(filter(None, meta)), style)
     if ("provider", source) in palette:
@@ -1527,6 +1552,39 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             name_end = row_name_x + sum(map(cell_width, name))
             label_x, run_segments = run_row_models(record.get("models") or (), palette, muted,
                                                    name_end, label_x, len(label), right_edge)
+        note = run_suffix = ""
+        note_offset = len("halted") + 2
+        suffix_x = row_name_x + sum(map(cell_width, name))
+        if run_provider:
+            suffix_x += 1 + sum(map(cell_width, run_provider))
+        if a_run and label_x is not None:
+            fields_edge = right_edge - model_span(run_segments)
+            occupied = len(label)
+            if section == "finished":
+                total, percent = record.get("figures") or (None, None)
+                percent = fmt_percent(percent)
+                tokens = Usage(total).compact() or UNKNOWN_FIGURE
+                padded = f"{percent:>5}  {tokens:>6}"
+                figures = (padded, f"{percent}  {tokens}", tokens, percent) if i in marks else (padded,)
+                figure_min = label_x + (len(label) + 2 if i in marks else 8)
+                for figure in figures:
+                    figure_x = right_edge - len(figure)
+                    if figure_x > figure_min:
+                        put(y, figure_x, figure, muted)
+                        fields_edge = right_edge = figure_x
+                        occupied = max(occupied, figure_min - label_x + 1)
+                        break
+                note = finished_note(record, fields_edge - label_x - note_offset - 2)
+                if note:
+                    occupied = note_offset + len(note)
+            hint = enter_hint(section, row, record, pages) if chosen else ""
+            if hint and label_x + occupied + len(hint) + 3 < fields_edge:
+                occupied += len(hint) + 2
+            # Use spare cells only after choosing the existing status, figures and model fields.
+            last_status_x = max(label_x, fields_edge - occupied - 2)
+            run_suffix = run_name_suffix(record.get("card_ids", ()), last_status_x - suffix_x - 2)
+            if run_suffix:
+                label_x = max(label_x, suffix_x + sum(map(cell_width, run_suffix)) + 2)
         if label_x is not None:
             label_x, age_x = chat_columns.get(i, (label_x, label_x - age_width))
             if age_width and i in ages:
@@ -1549,24 +1607,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             for text, style in run_segments:
                 put(y, x, text, style)
                 x += sum(map(cell_width, text)) + 2
-        elif section == "finished" and label_x is not None:
-            total, percent = record.get("figures") or (None, None)
-            percent = fmt_percent(percent)
-            tokens = Usage(total).compact() or UNKNOWN_FIGURE
-            padded = f"{percent:>5}  {tokens:>6}"
-            figures = (padded, f"{percent}  {tokens}", tokens, percent) if i in marks else (padded,)
-            figure_min = text_end + 2 if i in marks else label_x + 8
-            for figure in figures:
-                figure_x = right_edge - len(figure)
-                if figure_x > figure_min:
-                    put(y, figure_x, figure, muted)
-                    right_edge = figure_x
-                    break
-            note_x = label_x + len("halted") + 2
-            note = finished_note(record, right_edge - note_x - 2)
-            if note:
-                put(y, note_x, note, muted)
-                text_end = note_x + len(note)
+        elif note:
+            note_x = label_x + note_offset
+            put(y, note_x, note, muted)
+            text_end = note_x + len(note)
         if provider:
             source = record.get("source") or ""
             put(y, provider_x, provider, palette.get(("provider", source), muted))
@@ -1578,6 +1622,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             if run_provider:
                 after_name = row_name_x + sum(map(cell_width, name)) + 1
                 put(y, after_name, run_provider, palette.get(("provider", source), muted))
+        if run_suffix:
+            put(y, suffix_x, run_suffix, muted if len(record["card_ids"]) > 1 else name_ink | (ink if chosen else 0))
         # Say what Enter does in the room after the row's own text, never over a figure.
         hint = enter_hint(section, row, record, pages) if chosen and label_x is not None else ""
         hint_x = text_end + 2

@@ -233,6 +233,10 @@ its Help leave them out.
 
 ![The main list with an Autometta run unfolded into its stage cards](https://raw.githubusercontent.com/aw-pr/cat-herdr/main/assets/screenshots/runs.png)
 
+- On Agents and Runs, the repo is followed by the card name for a one-card
+  run or a dim card count for a multi-card run. The name shortens on narrow
+  panes, and either label can drop away to keep the other columns visible.
+  The detail pane for a one-card run shows its run ID and card name.
 - A run row ends with its stage's worker and verifier models. The one at
   work is blue, with the percentage of its own token estimate spent so far.
 - Each card shows its state with the main list's symbol and colour, and
@@ -241,8 +245,8 @@ its Help leave them out.
   accounting. On narrow panes, model labels can shorten to their family and
   effort. Accounting columns give way before the seat models, and the active
   seat takes priority if only one fits.
-- On the Runs page, finished runs follow the live runs, newest first. Each row gives its repo,
-  whether it is done, failed or halted, its cards done, when it ended, how
+- On the Runs page, finished runs follow the live runs, newest first. Each
+  finished row shows whether it is done, failed or halted, its cards done, when it ended, how
   long it took, the percentage of its token estimate used and its total
   tokens. A narrow row drops the length, then the finish time, then the cards
   done.

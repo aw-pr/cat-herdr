@@ -85,10 +85,12 @@ def replay_runs(pane, keys, size=(24, 100), *, history_only=False):
     live = dict(key="live", name="project · 02", status="worker", section="runs", waiting=False)
     new = dict(key="new", name="project · run-new", status="run_done", section="finished")
     old = dict(key="old", name="archive · run-old", status="run_halted", section="finished")
-    records = dict(live=dict(repo="/project", run_id="run-x", stage="02-b"),
+    records = dict(live=dict(repo="/project", run_id="run-x", stage="02-b", card_ids=("01-a", "02-b")),
                    new=dict(repo="/project", run_id="run-new", state="done", done=2, total=2,
+                            card_ids=("01-a", "02-b"),
                             started=now - timedelta(hours=3), finished=now - timedelta(hours=2), figures=(1000, 50)),
                    old=dict(repo="/archive", run_id="run-old", state="halted", done=1, total=2,
+                            card_ids=("01-a", "02-b"),
                             started=now - timedelta(days=3, hours=1), finished=now - timedelta(days=3),
                             figures=(None, None)))
     pages = dict(agents=[], runs=[] if history_only else [live], finished=[new, old], alerts=[], failures=[])
@@ -1258,7 +1260,7 @@ class DashboardTests(unittest.TestCase):
                     frames = frames[len(opening):]
                     for i, frame in enumerate(frames):
                         self.assertEqual(frame[0].startswith(page), i not in (3, 9), frame[0])
-                    self.assertIn(" project ", chosen(frames[0]))
+                    self.assertIn(" project · 2 cards ", chosen(frames[0]))
                     self.assertIn("↵ cards", chosen(frames[0]))
                     self.assertIn("↵ cards", frames[0][23])
                     self.assertFalse(any("01-a" in line for line in frames[0].values()))
@@ -1280,21 +1282,50 @@ class DashboardTests(unittest.TestCase):
                     self.assertIn("01-a", chosen(frames[4]))
                     viewer.assert_called_once_with(Path("/project/cards/01-a.md"))
                     # Left folds the cards onto their run.
-                    self.assertIn(" project ", chosen(frames[6]))
+                    self.assertIn(" project · 2 cards ", chosen(frames[6]))
                     self.assertFalse(any("01-a" in line for line in frames[6].values()))
                     # A click on the run unfolds it; a click on a card only selects it.
-                    self.assertIn(" project ", chosen(frames[7]))
+                    self.assertIn(" project · 2 cards ", chosen(frames[7]))
                     self.assertTrue(any("01-a" in line for line in frames[7].values()))
                     self.assertIn("02-b", chosen(frames[8]))
                     self.assertNotIn("Full card body.", frames[8].values())
                     self.assertIn("Full card body.", frames[9].values())
                     self.assertIn("02-b", chosen(frames[10]))
                     # h folds from a card; Enter on the run unfolds and Enter again folds.
-                    self.assertIn(" project ", chosen(frames[11]))
+                    self.assertIn(" project · 2 cards ", chosen(frames[11]))
                     self.assertFalse(any("01-a" in line for line in frames[11].values()))
                     self.assertTrue(any("01-a" in line for line in frames[12].values()))
                     self.assertFalse(any("01-a" in line for line in frames[13].values()))
                     launcher.assert_not_called()
+
+    def test_run_label_fits_after_the_repo_and_leaves_the_status_visible(self):
+        row = dict(key="live", name="orchard · run-live", repo="/orchard", status="waiting", section="runs")
+        pages = dict(agents=[], runs=[row], finished=[], alerts=[], failures=[])
+        one = ("38-pane-width-and-model-labels",)
+        many = ("01-first", "02-second", "03-third")
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                self.assertEqual(pane.run_name_suffix(one, 40), " · 38 pane width and model labels")
+                self.assertEqual(pane.run_name_suffix(one, 14), " · 38 pane wi…")
+                self.assertEqual(pane.run_name_suffix(one, 4), "")
+                self.assertEqual(pane.run_name_suffix(many, 10), " · 3 cards")
+                self.assertEqual(pane.run_name_suffix(many, 9), "")
+                self.assertEqual(pane.run_name_suffix((), 40), "")
+
+                record = dict(repo="/orchard", run_id="run-live", card_ids=many)
+                frame = list_frame(pane, [row], 0, pages, (16, 100), "agents", {"live": record})
+                y = next(y for y, i in frame["hits"].items() if i == 0)
+                self.assertIn("orchard · 3 cards", frame["lines"][y])
+                self.assertIn((y, frame["lines"][y].index(" · 3 cards"), " · 3 cards", curses.A_DIM),
+                              frame["calls"])
+                self.assertTrue(any(text == "orchard" for line, _, text, _ in frame["calls"] if line == y))
+
+                frame = list_frame(pane, [row], 0, pages, (16, 34), "runs", {"live": dict(record, card_ids=one)})
+                y = next(y for y, i in frame["hits"].items() if i == 0)
+                self.assertIn("waiting", frame["lines"][y])
+                detail = " ".join(frame["lines"][y] for y in frame["lines"] if frame["rule"] < y < 15)
+                self.assertIn("run-live", detail)
+                self.assertIn("38panewidthandmodellabels", "".join(detail.split()))
 
     def test_finished_runs_only_appear_on_the_runs_page(self):
         for pane in (als_pane, packaged_pane):
@@ -1312,7 +1343,8 @@ class DashboardTests(unittest.TestCase):
                 self.assertFalse(any(line.startswith("─ Finished") for line in main.values()))
                 self.assertTrue(runs[0].startswith("RUNS 1 · 2 finished"))
                 self.assertTrue(any(line.startswith("─ Finished ─") for line in runs.values()))
-                self.assertEqual([line.split()[2] for line in finished(runs)], ["project", "archive"])
+                self.assertEqual([" ".join(line.split()[2:6]) for line in finished(runs)],
+                                 ["project · 2 cards", "archive · 2 cards"])
                 self.assertEqual(chosen(runs).split(), chosen(main).split())
                 # f is no longer a toggle, and Right and l open nothing on a run row, live or finished.
                 self.assertEqual(frames[1], main)
@@ -1320,7 +1352,7 @@ class DashboardTests(unittest.TestCase):
                     self.assertEqual(frame, runs)
                 for frame in frames[7:9]:
                     self.assertEqual(frame, frames[6])
-                self.assertIn(" project ", chosen(frames[6]))
+                self.assertIn(" project · 2 cards ", chosen(frames[6]))
                 self.assertIn("run-new · project", frames[6].values())
                 for frame in frames[:9]:
                     self.assertFalse(any(word in frame[23] for word in ("dash", "f all", "f 24h", "l cards")), frame[23])
