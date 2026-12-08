@@ -5,6 +5,7 @@ USAGE
   cat-herdr -d | --dash | --pane
   cat-herdr save
   cat-herdr restore [-n] [--from N] [name...]
+  cat-herdr restore --from-disk [--pick N,...]
   cat-herdr saves
   cat-herdr --session-state <name> [claude|codex]
   cat-herdr install-shortcut [--existing <command>]
@@ -26,6 +27,9 @@ OPTIONS
                 reopen the saved chats in tmux; -n lists what would open and opens nothing;
                 --from N uses save N from cat-herdr saves; names reopen only the chats
                 with that name or tmux session
+  restore --from-disk [--pick N,...]
+                list recent interactive chats found in Claude Code and Codex transcripts and open
+                nothing; --pick N,... opens the numbered ones; names are taken from folders
   saves         list the saves kept for 7 days, newest first
   --session-state <name> [claude|codex]
                 print the state of the named session's active pane

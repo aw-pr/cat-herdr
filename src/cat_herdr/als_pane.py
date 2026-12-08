@@ -185,6 +185,9 @@ SAVED_CHATS_HELP = (
              "effort when they were recorded, name and folder. via and a suffix marks a chat that "
              "reopens through your launcher."),
         ("", "r on a session or a save restores every chat under it that is in the open state."),
+        ("", "Recent transcripts, the last row, is worked out only when you open it: interactive Claude Code "
+             "and Codex chats whose transcripts changed in the last 7 days, grouped by tmux session. "
+             "Names are taken from folders. Nothing opens until you press r and then y."),
     )),
     ("States", (
         ("open", "will open on r, in a tmux session of its old name and in its old folder; when a "
@@ -959,6 +962,8 @@ class SavedChatsTree:
             self.selected = new[1]["key"]
 
     def is_open(self, row):
+        if row.get("lazy"):
+            return bool(self.folds.get(row["key"]))
         return bool(row.get("rows")) and self.folds.get(row["key"], row["kind"] == "session")
 
     def visible(self):
@@ -987,7 +992,7 @@ class SavedChatsTree:
         return self.offset
 
     def text(self, row, depth, selected):
-        fold = "" if not row.get("rows") else "▾ " if self.is_open(row) else "▸ "
+        fold = "" if not (row.get("rows") or row.get("lazy")) else "▾ " if self.is_open(row) else "▸ "
         return f"{'›' if selected else ' '} {'  ' * depth}{fold}{row['text']}"
 
 
@@ -1015,7 +1020,7 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
             refresh_at = time.monotonic() + 2
 
     def load(reveal):
-        tree.load(saved.saves_tree(*chats, sessions), reveal)
+        tree.load(saved.saves_tree(*chats, sessions, tree.folds.get(("transcripts",), False)), reveal)
 
     refresh()
     load(True)
@@ -1031,12 +1036,14 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
         screen.erase()
         if width > 1 and height > 1:
             screen.addstr(0, 0, fit("Saved chats", room), curses.A_BOLD)
-            if not shown and height > 4:
+            top = 2
+            if not any(day["kind"] == "day" for day in tree.days) and height > 4:
                 screen.addstr(2, 0, fit(SAVED_CHATS_EMPTY, room))
-            for y, (row, depth, _) in enumerate(shown[offset:offset + capacity], 2):
+                top = 4
+            for y, (row, depth, _) in enumerate(shown[offset:offset + capacity], top):
                 if y >= height - 2:
                     break
-                chosen = y - 2 + offset == index
+                chosen = y - top + offset == index
                 style = curses.A_BOLD if chosen or row["kind"] == "day" else \
                     curses.A_DIM if row.get("state", "open") != "open" else 0
                 screen.addstr(y, 0, fit(printable(tree.text(row, depth, chosen)), room), style)
@@ -1112,13 +1119,20 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
             tree.position = list_jump(curses.KEY_NPAGE if key == ord(" ") else key, index, on_screen, len(shown))
             tree.selected = None
         elif key in (curses.KEY_RIGHT, ord("l"), curses.KEY_ENTER, 10, 13):
-            if row.get("rows") and not tree.is_open(row):
+            if row.get("lazy") and not tree.is_open(row):
+                tree.folds[row["key"]] = True
+                tree.selected = row["key"]
+                load(False)
+            elif row.get("rows") and not tree.is_open(row):
                 tree.folds[row["key"]] = True
             elif row.get("rows") and key in (curses.KEY_RIGHT, ord("l")):
                 tree.selected = row["rows"][0]["key"]
         elif key in (curses.KEY_LEFT, ord("h")):
             if tree.is_open(row):
                 tree.folds[row["key"]] = False
+                if row.get("lazy"):
+                    tree.selected = row["key"]
+                    load(False)
             elif parent:
                 tree.selected = parent["key"]
 

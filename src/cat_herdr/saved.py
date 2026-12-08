@@ -810,12 +810,29 @@ def day_label(day, today):
     return f"{age} days ago" if age < 7 else day.isoformat()
 
 
-def saves_tree(rows, records, sessions=()):
+def session_rows(plan, vias, owner):
+    """The tmux session rows of a plan, each holding its chat rows, in the order the chats first appear."""
+    groups = {}
+    for number, (chat, state) in enumerate(plan["entries"]):
+        name = chat["tmux_session"]
+        if name not in groups:
+            groups[name] = dict(kind="session", key=("session", owner, name), rows=[], plan=plan, chats=[])
+        groups[name]["chats"].append(chat)
+        groups[name]["rows"].append(dict(kind="chat", key=("chat", owner, number), state=state, plan=plan,
+                                         chats=[chat], text=entry_line(chat, state, vias.get(id(chat), ""))))
+    for name, group in groups.items():
+        group["text"] = f"{name}  {chat_count(len(group['chats']))}"
+    return list(groups.values())
+
+
+def saves_tree(rows, records, sessions=(), transcripts=None):
     """The saves of the history as nested rows, newest first: days, their saves, each save's tmux sessions, their chats.
 
     A row is a dict of kind, key, text and rows, the rows under it. Save, session and chat rows
     also hold the plan of their save and the saved chats under them, which is what restore_row takes.
     `sessions` are the tmux session names the caller holds, for the launcher labels.
+    With `transcripts` false or true, the last row is Recent transcripts, which lists the chats found in
+    transcripts only when it is true.
     """
     entries = history_entries()
     today, shared, launchers = datetime.now().date(), {}, configured_launchers()
@@ -828,19 +845,20 @@ def saves_tree(rows, records, sessions=()):
         vias = launcher_vias(plan, launchers, sessions)
         save = dict(kind="save", key=("save", path.name), text=save_line(entries, index, "%H:%M"), rows=[],
                     plan=plan, chats=[chat for chat, _ in plan["entries"]])
-        groups = {}
-        for number, (chat, state) in enumerate(plan["entries"]):
-            name = chat["tmux_session"]
-            if name not in groups:
-                groups[name] = dict(kind="session", key=("session", path.name, name), rows=[], plan=plan, chats=[])
-                save["rows"].append(groups[name])
-            groups[name]["chats"].append(chat)
-            groups[name]["rows"].append(dict(kind="chat", key=("chat", path.name, number), state=state, plan=plan,
-                                             chats=[chat], text=entry_line(chat, state, vias.get(id(chat), ""))))
-        for name, group in groups.items():
-            group["text"] = f"{name}  {chat_count(len(group['chats']))}"
+        save["rows"] = session_rows(plan, vias, path.name)
         days[-1]["rows"].append(save)
-    return days
+    if transcripts is None:
+        return days
+    return days + [transcripts_row(rows, records, sessions, launchers, shared) if transcripts else
+                   dict(kind="transcripts", key=("transcripts",), text=TRANSCRIPTS_TEXT, rows=[], lazy=True)]
+
+
+def transcripts_row(rows, records, sessions, launchers, shared):
+    plan = transcript_plan(rows, records, shared)
+    row = dict(kind="transcripts", key=("transcripts",), text=TRANSCRIPTS_TEXT, lazy=True,
+               rows=session_rows(plan, launcher_vias(plan, launchers, sessions), "transcripts"),
+               plan=plan, chats=[chat for chat, _ in plan["entries"]])
+    return row
 
 
 def restorable(row):
@@ -858,28 +876,184 @@ def restore_row(row, rows, records, renames=None):
     return restore_chats(restore_row_plan(row, rows, records), renames)
 
 
+TRANSCRIPTS_TEXT = "Recent transcripts"
+TRANSCRIPT_SECONDS = 604800
+TRANSCRIPT_LIMIT = 30
+TRANSCRIPT_HEAD_LINES = 50
+
+
+def head_lines(path, count):
+    """The first `count` lines of a transcript that parse as JSON objects; unreadable lines are skipped."""
+    found = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as stream:
+            for _ in range(count):
+                line = stream.readline()
+                if not line:
+                    break
+                try:
+                    data = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(data, dict):
+                    found.append(data)
+    except OSError:
+        pass
+    return found
+
+
+def claude_candidate(path):
+    ident = native.identifier(path.stem)
+    head = head_lines(path, TRANSCRIPT_HEAD_LINES)
+    if not ident or not any(line.get("entrypoint") == "cli" for line in head):
+        return None
+    folder = next((line["cwd"] for line in head if isinstance(line.get("cwd"), str)), "")
+    return dict(provider="claude", session_id=ident, folder=folder, path=path)
+
+
+def codex_candidate(path):
+    first = head_lines(path, 1)
+    payload = first[0].get("payload") if first else None
+    if not isinstance(payload, dict) or payload.get("source") != "cli":
+        return None
+    ident, folder = native.identifier(payload.get("id")), payload.get("cwd")
+    if not ident or not isinstance(folder, str):
+        return None
+    return dict(provider="codex", session_id=ident, folder=folder, path=path)
+
+
+def claude_title(path):
+    title = ""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                if "customTitle" not in line:
+                    continue
+                try:
+                    data = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(data, dict) and isinstance(data.get("customTitle"), str) and data["customTitle"]:
+                    title = data["customTitle"]
+    except OSError:
+        pass
+    return title
+
+
+def recent_files(pattern_root, pattern):
+    cutoff, found = time.time() - TRANSCRIPT_SECONDS, []
+    try:
+        for path in pattern_root.glob(pattern):
+            try:
+                stamp = path.stat().st_mtime
+            except OSError:
+                continue
+            if stamp >= cutoff and path.is_file():
+                found.append((stamp, path))
+    except OSError:
+        pass
+    return found
+
+
+def transcript_candidates():
+    """Recent interactive Claude and Codex chats found in transcripts, newest first, as saved-chat dicts.
+
+    Each also holds `modified`, the transcript's modification time. Transcripts are only read.
+    """
+    found = [(stamp, claude_candidate, path) for stamp, path in recent_files(Path.home() / ".claude" / "projects", "*/*.jsonl")]
+    found += [(stamp, codex_candidate, path) for stamp, path in recent_files(codex_sessions_dir(), "*/*/*/rollout-*.jsonl")]
+    found.sort(key=lambda item: (item[0], str(item[2])), reverse=True)
+    chats, seen = [], set()
+    for stamp, read, path in found:
+        chat = read(path)
+        if not chat or not os.path.isdir(chat["folder"]) or (chat["provider"], chat["session_id"]) in seen:
+            continue
+        seen.add((chat["provider"], chat["session_id"]))
+        base = os.path.basename(chat["folder"].rstrip("/"))
+        chats.append(dict(chat, modified=stamp, name=base, tmux_session=re.sub(r"[^A-Za-z0-9_-]", "-", base)))
+    return chats
+
+
+def transcript_plan(rows, records, shared=None):
+    """The restore plan of the recent transcripts: chats already running are left out, and at most 30 are kept."""
+    chats = transcript_candidates()
+    plan = restore_plan(rows, records, dict(version=1, saved_at="", chats=chats), shared)
+    kept = [(chat, state) for chat, state in plan["entries"] if state != "running"][:TRANSCRIPT_LIMIT]
+    for chat, _ in kept:
+        if chat["provider"] == "claude":
+            chat["name"] = claude_title(chat["path"]) or chat["name"]
+    return dict(plan, entries=kept)
+
+
+def age_text(seconds):
+    seconds = max(0, int(seconds))
+    for size, unit in ((86400, "d"), (3600, "h"), (60, "m")):
+        if seconds >= size:
+            return f"{seconds // size}{unit} ago"
+    return f"{seconds}s ago"
+
+
+def parse_pick(text):
+    """The numbers of a --pick list, or None when it is not whole numbers separated by commas."""
+    words = text.split(",")
+    return [int(word) for word in words] if all(word.isascii() and word.isdigit() for word in words) else None
+
+
+def from_disk_command(plan, pick, dry_run):
+    entries = plan["entries"]
+    if not entries:
+        print("No recent chats found", file=sys.stderr)
+        return 1
+    if pick is None or dry_run:
+        now = time.time()
+        for number, (chat, _) in enumerate(entries, 1):
+            print(f"{number:>2}  {chat['provider']:<6}  {chat['name']}  {home_path(chat['folder'])}  "
+                  f"{age_text(now - chat['modified'])}")
+        return 0
+    missing = next((number for number in pick if not 1 <= number <= len(entries)), None)
+    if missing is not None:
+        print(f"No candidate {missing}", file=sys.stderr)
+        return 1
+    return print_restore(choose(plan, [entries[number - 1][0] for number in pick]))
+
+
 def restore_options(args):
-    """(dry_run, from_text, names) or None when the arguments are not valid."""
+    """(dry_run, from_text, names, from_disk, pick) or None when the arguments are not valid.
+
+    pick is the list of --pick numbers, None when there is no --pick.
+    """
     dry_run, source, names, rest = False, None, [], list(args)
+    from_disk, pick = False, None
     while rest:
         word = rest.pop(0)
         if word in ("-n", "--dry-run"):
             dry_run = True
         elif word == "--from" and rest and source is None:
             source = rest.pop(0)
+        elif word == "--from-disk" and not from_disk:
+            from_disk = True
+        elif word == "--pick" and rest and pick is None:
+            pick = parse_pick(rest.pop(0))
+            if pick is None:
+                return None
         elif word.startswith("-"):
             return None
         else:
             names.append(word)
-    return dry_run, source, names
+    if pick is not None and not from_disk or from_disk and (source is not None or names):
+        return None
+    return dry_run, source, names, from_disk, pick
 
 
 def restore_command(args, pane):
     options = restore_options(args)
     if options is None:
-        print("usage: cat-herdr restore [-n] [--from N] [name...]", file=sys.stderr)
+        print("usage: cat-herdr restore [-n] [--from N] [name...] | --from-disk [--pick N,...]", file=sys.stderr)
         return 2
     args, source, names = ["-n"] if options[0] else [], options[1], options[2]
+    if options[3]:
+        rows, records, _ = pane.session_snapshot(pane.dashboard_settings().cctop)
+        return from_disk_command(transcript_plan(rows, records), options[4], options[0])
     entry = None
     if source is not None:
         entries = history_entries()
@@ -908,6 +1082,10 @@ def restore_command(args, pane):
                 via += " exists"
             print(f"{state + via:<9} {chat['provider']}{' ' + shown if shown else ''} {chat['name']} {chat['folder']}")
         return 0
+    return print_restore(plan)
+
+
+def print_restore(plan):
     results = restore_chats(plan)
     opened_chats = {id(chat) for chat, _, opened in results if opened}
     for chat in plan["clashed"]:

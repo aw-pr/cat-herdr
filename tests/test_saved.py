@@ -246,7 +246,7 @@ class RestoreTests(unittest.TestCase):
 
     def test_command_exit_codes_and_lines(self):
         code, _, err = self.command("--extra")
-        self.assertEqual((code, err), (2, "usage: cat-herdr restore [-n] [--from N] [name...]\n"))
+        self.assertEqual((code, err), (2, "usage: cat-herdr restore [-n] [--from N] [name...] | --from-disk [--pick N,...]\n"))
         code, _, err = self.command()
         self.assertEqual((code, err), (1, "No saved chats\n"))
         self.seed([self.chat("claude", A, "web", "a", "one"), self.chat("claude", B, "web", "gone", "two")])

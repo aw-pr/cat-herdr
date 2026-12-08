@@ -196,6 +196,14 @@ With names, reopen only the saved chats whose name or tmux session is one of
 them. A name that matches no saved chat is reported on standard error as
 "No saved chat named", nothing opens and the command exits 1.
 .TP
+.BR "cat-herdr restore" " \-\-from\-disk [\-\-pick N,...]"
+List up to 30 recent interactive Claude Code and Codex chats found in their transcripts, newest first, and open nothing.
+With
+.B \-\-pick
+and numbers separated by commas, open those chats as
+.B cat-herdr restore
+does. Names are taken from folders. Exits 1 with "No recent chats found" when there are none.
+.TP
 .B cat-herdr saves
 List the saves kept for 7 days, newest first. With
 .B \-\-from N

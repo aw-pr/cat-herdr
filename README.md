@@ -167,6 +167,8 @@ waiting chats or make a new save with `S`.
 
 Every save is also kept in a `saves` folder beside `saved-chats.json` for `7 days`. An automatic save is kept only when the chats changed. `cat-herdr saves` lists them, newest first, and `cat-herdr restore --from N` restores from one.
 
+When the save is stale or missing, `cat-herdr restore --from-disk` rebuilds the list from transcripts. It lists up to 30 interactive Claude Code and Codex chats whose transcripts changed in the last 7 days, newest first, and opens nothing; `cat-herdr restore --from-disk --pick 1,3` opens the numbered ones. Names are taken from folders: a Claude chat uses its last title when it has one, and each chat's tmux session is its folder's name. Chats already running, with a missing folder or not started from the command line are left out. Saved chats ends with a `Recent transcripts` row that shows the same list once you open it; `r` restores from it as from any save.
+
 Saved chats shows those saves as a tree: days (`Today`, `Yesterday`, `2 days ago`
 to `6 days ago`, then the date), each day's saves with their time, kind, number
 of chats and the chats added and removed since the save before, each save's tmux

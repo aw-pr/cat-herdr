@@ -207,7 +207,7 @@ class SavedTreeTests(SavesCase):
                              (("web", "nope", "gone", "nope"), "No saved chat named nope\nNo saved chat named gone\n")):
             with self.subTest(names=names):
                 self.assertEqual(self.command(*names), (1, "", lines, []))
-        usage = "usage: cat-herdr restore [-n] [--from N] [name...]\n"
+        usage = "usage: cat-herdr restore [-n] [--from N] [name...] | --from-disk [--pick N,...]\n"
         for args in (("--bogus",), ("web", "-x"), ("--from",)):
             with self.subTest(args=args):
                 self.assertEqual(self.command(*args), (2, "", usage, []))
@@ -327,13 +327,14 @@ class SavedChatsPageTests(SavesCase):
             (down, "›       open       claude  one  ~/a", None),
             (10, "›       open       claude  one  ~/a", None),
             (down, "›       open       claude  two  ~/b", None),
-            (down, "›       open       claude  two  ~/b", None),
+            (down, "› ▸ Recent transcripts", None),
+            (up, "›       open       claude  two  ~/b", None),
             (left, "›     ▾ web  2 chats", None),
             (up, f"›   ▾ {self.clock('yesterday')}  manual  2 chats", None),
             (left, f"›   ▸ {self.clock('yesterday')}  manual  2 chats", "web  2 chats"),
             (left, "› ▾ Yesterday", None),
             (ord("g"), "› ▸ Today", None),
-            (ord("G"), f"›   ▸ {self.clock('yesterday')}  manual  2 chats", None),
+            (ord("G"), "› ▸ Recent transcripts", None),
         )
         for pane in PANES:
             with self.subTest(pane=pane.__name__):
@@ -452,7 +453,7 @@ class SavedChatsPageTests(SavesCase):
                 for frame in frames:
                     self.assertEqual(sum(line.startswith("›") for line in frame.values()), 1)
                     self.assertEqual((frame[0], max(frame)), ("Saved chats", SIZE[0] - 1))
-                self.assertEqual([chosen(frame).split()[2] for frame in frames[1:4]], ["00:00", "00:26", "00:00"])
+                self.assertEqual([chosen(frame).split()[2] for frame in frames[1:4]], ["Recent", "00:25", "Recent"])
                 self.assertEqual((chosen(frames[0]).split()[2], chosen(frames[4])), ("00:39", "› ▾ Yesterday"))
                 self.assertNotIn("Yesterday", self.text(frames[1]))
 
