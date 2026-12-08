@@ -176,7 +176,7 @@ SAVE_HELP = ("Save and restore", (
 SAVED_CHATS_HELP = (
     ("Keys", (
         ("↑ k  ↓ j", "move the selection; PgUp and PgDn move a screen, g and G go to the ends"),
-        ("→ l  Enter", "open a day, a save or a tmux session"),
+        ("→ l  Enter", "open a day, a save or a tmux session; Enter on a chat restores it"),
         ("← h", "close an open row, or go to the row it sits under"),
         ("r", "restore the selected chat, tmux session or save; nothing opens until you press y"),
         ("S", "save the chats in tmux now; the tree shows the new save"),
@@ -188,7 +188,8 @@ SAVED_CHATS_HELP = (
         ("", "A save holds its tmux sessions, and a session its chats: state, provider, the model and "
              "effort when they were recorded, name and folder. via and a suffix marks a chat that "
              "reopens through your launcher."),
-        ("", "r on a session or a save restores every chat under it that is in the open state."),
+        ("", "r on a session or a save restores every chat under it that is in the open state. "
+             "Nothing to open says why when they are all running."),
         ("", "Recent transcripts, the last row, is worked out only when you open it: interactive Claude Code "
              "and Codex chats whose transcripts changed in the last 7 days, grouped by tmux session. "
              "Names are taken from folders. Nothing opens until you press r and then y."),
@@ -1108,11 +1109,11 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
         elif key == ord("S"):
             message = autosave.manual_save(*chats)
             load(True)
-        elif key == ord("r"):
+        elif key == ord("r") or (row and row.get("kind") == "chat" and key in (curses.KEY_ENTER, 10, 13)):
             if row and saved.restorable(row):
                 asking = row
             else:
-                message = "Nothing to restore here"
+                message = saved.nothing_to_open_message(row) if row else "Nothing to restore here"
         elif not row:
             continue
         elif key in (curses.KEY_UP, ord("k"), curses.KEY_DOWN, ord("j")):

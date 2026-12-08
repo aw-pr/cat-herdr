@@ -326,6 +326,7 @@ class SavedChatsPageTests(SavesCase):
             (right, "›     ▾ web  2 chats", None),
             (down, "›       open       claude  one  ~/a", None),
             (10, "›       open       claude  one  ~/a", None),
+            (27, "›       open       claude  one  ~/a", None),
             (down, "›       open       claude  two  ~/b", None),
             (down, "› ▸ Recent transcripts", None),
             (up, "›       open       claude  two  ~/b", None),
@@ -378,8 +379,8 @@ class SavedChatsPageTests(SavesCase):
                 self.assertIn(ask, frames[8])
                 self.assertIn("Opened 2 chats", frames[9])
                 self.assertEqual(frames[9].count("running"), 2)
-                for frame in (frames[10], frames[13]):
-                    self.assertIn("Nothing to restore here", frame)
+                for frame, said in ((frames[10], "All 2 chats are already running"), (frames[13], "Nothing to restore here")):
+                    self.assertIn(said, frame)
                     self.assertNotIn("y yes", frame)
                 self.assertTrue(frames[13].splitlines()[1].startswith("› ▾ Today"))
                 self.assertEqual(json.loads(self.path.read_text())["tmux_server"], "sock:1")

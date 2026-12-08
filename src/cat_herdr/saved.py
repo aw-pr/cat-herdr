@@ -866,6 +866,14 @@ def restorable(row):
     return len(openable(choose(row["plan"], row["chats"]))) if row.get("plan") else 0
 
 
+def nothing_to_open_message(row):
+    """Why a tree row has no chat in the open state to restore."""
+    entries = choose(row["plan"], row["chats"])["entries"] if row.get("plan") else []
+    if entries and all(state == "running" for _, state in entries):
+        return "1 chat is already running" if len(entries) == 1 else f"All {len(entries)} chats are already running"
+    return "Nothing to restore here"
+
+
 def restore_row_plan(row, rows, records):
     """The chats under a tree row from its save, planned again from this snapshot."""
     return choose(restore_plan(rows, records, row["plan"]["data"]), row["chats"])
