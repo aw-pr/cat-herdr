@@ -379,12 +379,19 @@ class DashboardAutosave:
         self.snapshot = rows, records
         self.plan = {}
 
+    def due(self):
+        return self.last_attempt is None or time.monotonic() - self.last_attempt >= 900
+
     def refresh(self):
         self.plan = restore_plan(*self.snapshot)
-        if self.last_attempt is not None and time.monotonic() - self.last_attempt < 900:
+        if not self.due():
             return len(openable(self.plan)), ""
         written, error = self.save()
         return (0 if written else len(openable(self.plan))), error
+
+    def refresh_when_due(self):
+        """The refresh of a page that shows no restore count: the saved chats are planned only for a save."""
+        return self.refresh()[1] if self.due() else ""
 
     def save(self):
         if self.snapshot is None:
@@ -471,6 +478,10 @@ def chat_mark(chat):
     return f"{chat['provider']}:{chat['session_id']}"
 
 
+def chat_identity(chat):
+    return chat["provider"], chat["session_id"]
+
+
 def waiting_chats(path, server, plan, live, marks):
     data = load_save(path)
     previous = data.get("tmux_server")
@@ -483,36 +494,42 @@ def waiting_chats(path, server, plan, live, marks):
     return any(chat_mark(chat) not in known for chat in saved_entries(data))
 
 
-def restore_plan(rows, records, data=None):
+def restore_plan(rows, records, data=None, shared=None):
     """[(chat, state)] for the saved chats; the state is running, no folder, no <program> or open.
 
-    Marked panes are read only when a saved chat is not matched by id in the rows.
+    Marked panes are read only when a saved chat is not matched by id in the rows. Plans made
+    from one snapshot can be given the same `shared` dict, and then read them once between them.
     """
-    current = load_save(save_path())
+    shared = {} if shared is None else shared
+    if "current" not in shared:
+        shared["current"] = load_save(save_path())
+    current = shared["current"]
     data = current if data is None else data
     saved_at, chats = read_save(data)
     plan = dict(data=data, current=current, saved_at=saved_at, entries=[], marks=None)
     if not chats:
         return plan
-    live = set()
-    for row in rows:
-        if row.get("tmux"):
-            provider, session_id, _ = row_chat(row, records.get(row["key"], {}))
-            live.add((provider, session_id))
-    marked = None
+    folders, programs = shared.setdefault("folders", {}), shared.setdefault("programs", {})
+    if "live" not in shared:
+        shared["live"] = set()
+        for row in rows:
+            if row.get("tmux"):
+                provider, session_id, _ = row_chat(row, records.get(row["key"], {}))
+                shared["live"].add((provider, session_id))
     for chat in chats:
-        running = (chat["provider"], chat["session_id"]) in live
+        running = chat_identity(chat) in shared["live"]
         if not running:
-            if marked is None:
-                plan["marks"] = pane_marks()
-                marked = set(plan["marks"].values())
-            running = chat_mark(chat) in marked
+            if "marks" not in shared:
+                shared["marks"] = pane_marks()
+                shared["marked"] = set(shared["marks"].values())
+            plan["marks"] = shared["marks"]
+            running = chat_mark(chat) in shared["marked"]
         program = PROGRAMS[chat["provider"]]
         if running:
             state = "running"
-        elif not os.path.isdir(chat["folder"]):
+        elif not looked_up(folders, chat["folder"], os.path.isdir):
             state = "no folder"
-        elif not shutil.which(program):
+        elif not looked_up(programs, program, shutil.which):
             state = f"no {program}"
         else:
             state = "open"
@@ -520,8 +537,35 @@ def restore_plan(rows, records, data=None):
     return plan
 
 
+def looked_up(cache, key, find):
+    if key not in cache:
+        cache[key] = find(key)
+    return cache[key]
+
+
 def openable(plan):
     return [chat for chat, state in plan["entries"] if state == "open"]
+
+
+def choose(plan, chats=None):
+    """The plan narrowed to these saved chats, all of them when none are given.
+
+    A chat saved twice, with one provider and session id, is kept once, so a restore never opens it twice.
+    """
+    wanted = None if chats is None else {id(chat) for chat in chats}
+    seen, entries = set(), []
+    for chat, state in plan["entries"]:
+        if (wanted is None or id(chat) in wanted) and chat_identity(chat) not in seen:
+            seen.add(chat_identity(chat))
+            entries.append((chat, state))
+    return dict(plan, entries=entries)
+
+
+def named_chats(plan, names):
+    """(the plan's chats whose name or tmux session is one of the names, the names that match none)."""
+    chats = [chat for chat, _ in plan["entries"] if chat["name"] in names or chat["tmux_session"] in names]
+    known = {word for chat in chats for word in (chat["name"], chat["tmux_session"])}
+    return chats, [name for name in dict.fromkeys(names) if name not in known]
 
 
 def launcher_words(value):
@@ -553,11 +597,17 @@ def chat_launcher(chat, launchers):
     return max(found, key=lambda pair: len(pair[0]), default=None)
 
 
-def launcher_vias(plan, launchers=None):
-    """{id(chat): suffix} for the chats in the open state that restore would open through a launcher."""
+def launcher_vias(plan, launchers=None, sessions=None):
+    """{id(chat): suffix} for the chats in the open state that restore would open through a launcher.
+
+    tmux is asked for its session names unless the caller already holds them.
+    """
     launchers = configured_launchers() if launchers is None else launchers
     chats = openable(plan) if launchers else []
-    sessions = set(tmux_lines("list-sessions", "-F", "#{session_name}")) if chats else set()
+    if sessions is not None:
+        sessions = set(sessions)
+    else:
+        sessions = set(tmux_lines("list-sessions", "-F", "#{session_name}")) if chats else set()
     vias = {}
     for chat in chats:
         name = chat["tmux_session"]
@@ -659,17 +709,8 @@ def restore_message(results):
     missed = sum(1 for _, state, opened in results if state != "running" and not opened)
     message = f"Opened {chat_count(opened)}"
     if missed:
-        message += f" · {missed} not opened · R lists why"
+        message += f" · {missed} not opened · ? explains"
     return message
-
-
-def restore_notice(plan):
-    entries = plan["entries"]
-    if not entries:
-        return "No saved chats · S saves the chats in tmux"
-    if all(state == "running" for _, state in entries):
-        return "The saved chat is running" if len(entries) == 1 else f"All {len(entries)} saved chats are running"
-    return ""
 
 
 def home_path(folder):
@@ -677,18 +718,6 @@ def home_path(folder):
     if folder == home or folder.startswith(home.rstrip("/") + "/"):
         return "~" + folder[len(home.rstrip("/")):]
     return folder
-
-
-def saved_ago(saved_at, now=None):
-    try:
-        then = datetime.strptime(saved_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-    except ValueError:
-        return ""
-    seconds = max(0, int(((now or datetime.now(timezone.utc)) - then).total_seconds()))
-    for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
-        if seconds >= size:
-            return f"Saved {seconds // size}{unit} ago"
-    return "Saved just now"
 
 
 def entry_line(chat, state, via=""):
@@ -707,12 +736,7 @@ def saves_command(args):
         print("No saves", file=sys.stderr)
         return 1
     for number, (_, data) in enumerate(entries, 1):
-        when = datetime.fromtimestamp(saved_epoch(data["saved_at"])).strftime("%Y-%m-%d %H:%M")
-        line = f"{number}  {when}  {data.get('kind', '')}  {chat_count(len(data['chats']))}"
-        if number < len(entries):
-            now, before = (history_chat_ids(entry) for entry in (data, entries[number][1]))
-            line += f"  +{len(now - before)} \u2212{len(before - now)}"
-        print(line)
+        print(f"{number}  {save_line(entries, number - 1, '%Y-%m-%d %H:%M')}")
     return 0
 
 
@@ -721,26 +745,92 @@ def history_chat_ids(data):
             for chat in data.get("chats", ()) if isinstance(chat, dict)}
 
 
+def saved_time(data):
+    return datetime.fromtimestamp(saved_epoch(data["saved_at"]))
+
+
+def save_line(entries, index, clock):
+    """One save of the history: its local time, kind, chat count, and the chats added and removed since the save before."""
+    data = entries[index][1]
+    line = f"{saved_time(data).strftime(clock)}  {data.get('kind', '')}  {chat_count(len(data['chats']))}"
+    if index + 1 < len(entries):
+        now, before = (history_chat_ids(entry) for entry in (data, entries[index + 1][1]))
+        line += f"  +{len(now - before)} \u2212{len(before - now)}"
+    return line
+
+
+def day_label(day, today):
+    age = (today - day).days
+    if age <= 1:
+        return "Yesterday" if age == 1 else "Today"
+    return f"{age} days ago" if age < 7 else day.isoformat()
+
+
+def saves_tree(rows, records, sessions=()):
+    """The saves of the history as nested rows, newest first: days, their saves, each save's tmux sessions, their chats.
+
+    A row is a dict of kind, key, text and rows, the rows under it. Save, session and chat rows
+    also hold the plan of their save and the saved chats under them, which is what restore_row takes.
+    `sessions` are the tmux session names the caller holds, for the launcher labels.
+    """
+    entries = history_entries()
+    today, shared, launchers = datetime.now().date(), {}, configured_launchers()
+    days = []
+    for index, (path, data) in enumerate(entries):
+        day = saved_time(data).date()
+        if not days or days[-1]["key"] != ("day", day.isoformat()):
+            days.append(dict(kind="day", key=("day", day.isoformat()), text=day_label(day, today), rows=[]))
+        plan = restore_plan(rows, records, data, shared)
+        vias = launcher_vias(plan, launchers, sessions)
+        save = dict(kind="save", key=("save", path.name), text=save_line(entries, index, "%H:%M"), rows=[],
+                    plan=plan, chats=[chat for chat, _ in plan["entries"]])
+        groups = {}
+        for number, (chat, state) in enumerate(plan["entries"]):
+            name = chat["tmux_session"]
+            if name not in groups:
+                groups[name] = dict(kind="session", key=("session", path.name, name), rows=[], plan=plan, chats=[])
+                save["rows"].append(groups[name])
+            groups[name]["chats"].append(chat)
+            groups[name]["rows"].append(dict(kind="chat", key=("chat", path.name, number), state=state, plan=plan,
+                                             chats=[chat], text=entry_line(chat, state, vias.get(id(chat), ""))))
+        for name, group in groups.items():
+            group["text"] = f"{name}  {chat_count(len(group['chats']))}"
+        days[-1]["rows"].append(save)
+    return days
+
+
+def restorable(row):
+    """How many chats a restore of this tree row would open."""
+    return len(openable(choose(row["plan"], row["chats"]))) if row.get("plan") else 0
+
+
+def restore_row(row, rows, records):
+    """Open the chats under a tree row from its save, planned again from this snapshot; restore_chats' results."""
+    return restore_chats(choose(restore_plan(rows, records, row["plan"]["data"]), row["chats"]))
+
+
 def restore_options(args):
-    """(dry_run, from_text) or None when the arguments are not valid."""
-    dry_run, source, rest = False, None, list(args)
+    """(dry_run, from_text, names) or None when the arguments are not valid."""
+    dry_run, source, names, rest = False, None, [], list(args)
     while rest:
         word = rest.pop(0)
         if word in ("-n", "--dry-run"):
             dry_run = True
         elif word == "--from" and rest and source is None:
             source = rest.pop(0)
-        else:
+        elif word.startswith("-"):
             return None
-    return dry_run, source
+        else:
+            names.append(word)
+    return dry_run, source, names
 
 
 def restore_command(args, pane):
     options = restore_options(args)
     if options is None:
-        print("usage: cat-herdr restore [-n] [--from N]", file=sys.stderr)
+        print("usage: cat-herdr restore [-n] [--from N] [name...]", file=sys.stderr)
         return 2
-    args, source = ["-n"] if options[0] else [], options[1]
+    args, source, names = ["-n"] if options[0] else [], options[1], options[2]
     entry = None
     if source is not None:
         entries = history_entries()
@@ -750,9 +840,15 @@ def restore_command(args, pane):
         entry = entries[int(source) - 1][1]
     rows, records, _ = pane.session_snapshot(pane.dashboard_settings().cctop)
     plan = restore_plan(rows, records, entry)
+    chats, unknown = named_chats(plan, names) if names else (None, [])
+    for name in unknown:
+        print(f"No saved chat named {name}", file=sys.stderr)
+    if unknown:
+        return 1
     if not plan["entries"]:
         print("No saved chats", file=sys.stderr)
         return 1
+    plan = choose(plan, chats)
     if args:
         vias = launcher_vias(plan)
         for chat, state in plan["entries"]:

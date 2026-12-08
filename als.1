@@ -18,6 +18,7 @@ als \- list running agent sessions and what each one is doing
 .B cat-herdr restore
 .RB [ \-n ]
 .RB [ \-\-from\ N ]
+.RI [ name ...]
 .br
 .B cat-herdr saves
 .SH DESCRIPTION
@@ -41,8 +42,12 @@ owns state.
 Open the interactive list of cctop sessions and live Claude or Codex tmux panes.
 See DASHBOARD KEYS for the interactive controls.
 Press
+.B s
+on the Agents page to open Saved chats, where
 .B S
-on the Agents page to save chats with a tmux pane.
+saves chats with a tmux pane and
+.B r
+reopens them.
 The main view colours session names by attachment. Manage colours names by
 agent status and shows the provider or pane command, name, activity age,
 model and effort, status, tokens, context left and attachment where available.
@@ -132,12 +137,15 @@ for a status bar. Prints nothing at all when no agent is running.
 .B cat-herdr save
 Save chats from tmux and print what was saved or skipped.
 .TP
-.BR "cat-herdr restore" " [" \-n "] [" "\-\-from N" ]
+.BR "cat-herdr restore" " [" \-n "] [" "\-\-from N" "] [name...]"
 Reopen the saved chats in tmux and print what opened. With
 .B \-n
 (or
 .BR \-\-dry\-run )
 print what would open and open nothing. Exits 1 when a chat that could open did not.
+With names, reopen only the saved chats whose name or tmux session is one of
+them. A name that matches no saved chat is reported on standard error as
+"No saved chat named", nothing opens and the command exits 1.
 .TP
 .B cat-herdr saves
 List the saves kept for 7 days, newest first. With
@@ -248,8 +256,10 @@ takes priority. Card detail shows the full models and accounting.
 .SH STATE
 .SS Save and restore
 Press
+.B s
+on the Agents page to open Saved chats, and
 .B S
-on the Agents page to save Claude Code and Codex chats with a tmux pane
+there to save Claude Code and Codex chats with a tmux pane
 so you can reopen them after a reboot. A Codex chat's id comes from its
 status feed, its command line or the session file it has open. A status
 feed is the surest; press
@@ -264,9 +274,7 @@ Chats whose tmux session name ends with a suffix listed under [restore.launchers
 .PP
 The dashboard saves automatically when it starts, when it quits or is shut down, and every
 15 minutes. After a reboot it keeps the earlier save until you restore the
-waiting chats with
-.B R
-or make a new save with
+waiting chats or make a new save with
 .BR S .
 .PP
 Every save is also kept in a
@@ -275,17 +283,44 @@ directory beside
 .I saved-chats.json
 for 7 days. An automatic save is kept only when the chats changed.
 .PP
+The Saved chats page shows the saves of the
+past 7 days as a tree: days (Today, Yesterday, 2 days ago to 6 days ago, then
+the date), each day's saves with their time, kind, number of chats and the
+chats added and removed since the save before, each save's tmux sessions,
+and each session's chats. The newest day and its newest save start open.
+Up and Down, or
+.B k
+and
+.BR j ,
+move. Right,
+.B l
+or Enter opens a row; Left or
+.B h
+closes it or goes to the row it sits under.
+.BR Esc ,
+.B b
+or
+.B q
+goes back to Agents.
+.PP
 Press
-.B R
-on the Agents page to list the saved chats and what each would do. Nothing
-opens until you press
+.B r
+on a chat, a tmux session or a save to restore it. Cat Herdr asks first and
+opens nothing until you press
 .BR y .
+A session or a save reopens every chat under it that is in the
+.I open
+state.
 Each chat reopens in a tmux session of its old name and in its old folder.
 When a session of that name already exists, the chat opens in a new window
 of it, and nothing already there is typed into, restarted or closed. Window
 layout and splits are not rebuilt.
 .B cat-herdr restore
-does the same from the command line, and
+reopens the chats of
+.I saved-chats.json
+from the command line,
+.B cat-herdr restore
+with names only the chats with that name or tmux session, and
 .B cat-herdr restore \-n
 lists what would open without opening anything. A chat is
 .I running
@@ -302,7 +337,8 @@ After a reboot, run
 in a terminal; before it, run
 .B cat-herdr save
 or press
-.BR S .
+.B S
+on the Saved chats page.
 .SS Chat usage
 The selected Claude or Codex chat shows total tokens and any recorded
 percentage of context left. At 64 columns or wider the Agents list also

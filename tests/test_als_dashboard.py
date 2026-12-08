@@ -283,12 +283,12 @@ class SaveChatsTests(unittest.TestCase):
                 ([], "No chats to save"),
             ):
                 with self.subTest(pane=pane.__name__, expected=expected):
-                    _, after = self.dashboard(pane, rows, records, [ord("S")])
-                    self.assertIn(expected, after.splitlines()[-1])
+                    *_, after = self.dashboard(pane, rows, records, [ord("s"), ord("S"), 3])
+                    self.assertIn(expected, after.splitlines()[-2])
             with self.subTest(pane=pane.__name__), \
                  patch.object(Path, "replace", side_effect=PermissionError("permission denied")):
-                _, after = self.dashboard(pane, ready, records, [ord("S")])
-                self.assertIn("Could not save chats: permission denied", after.splitlines()[-1])
+                *_, after = self.dashboard(pane, ready, records, [ord("s"), ord("S"), 3])
+                self.assertIn("Could not save chats: permission denied", after.splitlines()[-2])
 
     def test_save_key_does_nothing_on_the_runs_page(self):
         row = self.row("dev", source="codex", cwd="/project")
@@ -314,8 +314,8 @@ class SaveChatsTests(unittest.TestCase):
             with self.subTest(pane=pane.__name__), patch.object(saved, "write_save", wraps=saved.write_save) as write:
                 def keys():
                     write.assert_called_once()
-                    for when, key, writes in ((898, -1, 1), (900, -1, 2), (1000, ord("S"), 3),
-                                              (1898, -1, 3), (1900, -1, 4)):
+                    for when, key, writes in ((898, -1, 1), (900, -1, 2), (1000, ord("s"), 2), (1000, ord("S"), 3),
+                                              (1898, -1, 3), (1900, -1, 4), (1900, 27, 4)):
                         clock.return_value = when
                         yield key
                         self.assertEqual(write.call_count, writes)
@@ -404,6 +404,7 @@ class SaveChatsTests(unittest.TestCase):
                         yield -1
                         self.assertEqual(write.call_count, 2 * int(allowed))
                         if manual:
+                            yield ord("s")
                             yield ord("S")
                             write.assert_called_once()
                         yield ord("q")

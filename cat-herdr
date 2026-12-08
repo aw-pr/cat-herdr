@@ -5,7 +5,7 @@ USAGE
   cat-herdr [-w] [-a] [-b]
   cat-herdr -d | --dash | --pane
   cat-herdr save
-  cat-herdr restore [-n] [--from N]
+  cat-herdr restore [-n] [--from N] [name...]
   cat-herdr saves
   cat-herdr --session-state <name> [claude|codex]
   cat-herdr hook-event PROVIDER
@@ -22,9 +22,10 @@ OPTIONS
   -b, --brief   print working/total for a status bar, or nothing if empty
   -d, --dash    open the interactive dashboard (also --pane)
   save          save chats from tmux so you can reopen them after a reboot
-  restore [-n] [--from N]
+  restore [-n] [--from N] [name...]
                 reopen the saved chats in tmux; -n lists what would open and opens nothing;
-                --from N uses save N from cat-herdr saves
+                --from N uses save N from cat-herdr saves; names reopen only the chats
+                with that name or tmux session
   saves         list the saves kept for 7 days, newest first
   --session-state <name> [claude|codex]
                 print the state of the named session's active pane

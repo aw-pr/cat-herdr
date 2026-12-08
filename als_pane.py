@@ -21,13 +21,13 @@ from als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pan
 from als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
                       run_figures, stage_models)
 from src.cat_herdr import saved
-from src.cat_herdr.als_pane import (Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, RESTORE_HELP, RUNS_HELP, SESSION_COLUMNS_HELP,
+from src.cat_herdr.als_pane import (Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SAVED_CHATS_HELP, SESSION_COLUMNS_HELP,
                                     AgentRepoTree, RunRepoTree, agent_row_fields,
                                     card_cells, card_detail_lines, card_header_text, card_layout, chat_detail_fields,
                                     card_row_text, card_status, card_try, edge_card_columns, last_turn, list_jump_numbers,
                                     list_row_gutter, model_span, open_chat_in_tmux, run_row_models,
                                     paint_card_header, paint_card_row, paint_orchestrator_row, paint_subscription_header,
-                                    paint_session_rows, read_tmux_sessions, reopen_identity, restore_page, run_model_details,
+                                    paint_session_rows, read_tmux_sessions, reopen_identity, run_model_details, saved_chats_page,
                                     seat_states, select_node, session_caption, session_chats, show_settings, show_subscription_usage)
 from src.cat_herdr.native import merge_rows, pane_hints, published_identity, snapshots
 from src.cat_herdr.usage import Usage, session_usage
@@ -105,7 +105,7 @@ JUMP_HELP = (("g  G", "first or last row; 5G goes to row five"),
              ("H M L", "top, middle or bottom row on screen"),
              ("C-u C-d", "half a screen up or down; PgUp PgDn a whole screen"))
 PAGE_HELP = {
-    "restore": RESTORE_HELP,
+    "saves": SAVED_CHATS_HELP,
     "agents": AGENTS_HELP,
     "runs": RUNS_HELP,
     "alerts": (
@@ -503,8 +503,9 @@ def help_rows(sections, room, autometta_available):
     return rows
 
 
-def show_help(screen, page, settings=Settings(), *, autometta_available=False, list_views=None):
-    heading = "Manage Sessions" if page == "sessions" else page.title()
+def show_help(screen, page, settings=Settings(), *, autometta_available=False, list_views=None, idle=None):
+    """A page's Help. `idle`, when given, is called every two seconds while Help waits for a key."""
+    heading = HELP_TITLES.get(page, page.title())
     sections = (*PAGE_HELP[page],
                 ("See also", (("s", "Hook setup for agent status feeds"), (",", "Settings"),
                               ("", "Guide: " + HOOK_GUIDE))))
@@ -537,8 +538,11 @@ def show_help(screen, page, settings=Settings(), *, autometta_available=False, l
                     if x < room:
                         screen.addstr(y, x, fit(text, room - x), style)
         screen.refresh()
-        screen.timeout(-1)
+        screen.timeout(-1 if idle is None else 2000)
         key = screen.getch()
+        if key == -1 and idle is not None:
+            idle()
+            continue
         if count_digit(count, key) is not None:
             count = count_digit(count, key)
             continue
@@ -911,7 +915,7 @@ def no_agents_hint(restorable=0):
     if not shutil.which("tmux"):
         return "tmux not found on PATH · install tmux, then run an agent in it"
     if restorable:
-        return f"No agents in tmux · R restores {restorable} saved chat" + ("" if restorable == 1 else "s")
+        return f"No agents in tmux · s restores {restorable} saved chat" + ("" if restorable == 1 else "s")
     return "No agents in tmux · start claude or codex in a tmux pane"
 
 
@@ -2041,8 +2045,9 @@ def run_dashboard(screen, settings, autosave, usage=None):
         autosave.remember(pages.get("all_agents", pages["agents"]), records)
         return pages, records, empty
 
-    def restore_plan_now():
-        return saved.restore_plan(pages.get("all_agents", pages["agents"]), records)
+    def saved_chats(snapshot):
+        current, latest, _ = snapshot
+        return current.get("all_agents", current["agents"]), latest
 
     while True:
         repo_tree.active = list_views["agents"] == "tree"
@@ -2168,7 +2173,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
                                            palette, pages, page, preview, preview_open=preview_mode == "open",
                                            autometta_available=autometta_available, failure_scroll=failure_scroll,
                                            no_tmux_hint=hint if other_chats or show_without_tmux else "",
-                                           restore_hint=f"R:restore {restorable}" if restorable else "",
+                                           restore_hint=f"s:restore {restorable}" if restorable else "",
                                            subscription_usage=usage, jump_numbers=jump_numbers)
         timeout = max(1, int((refresh_at - time.monotonic()) * 1000))
         if page == "agents" and repo_tree.active and repo_tree.pending:
@@ -2343,16 +2348,17 @@ def run_dashboard(screen, settings, autosave, usage=None):
         elif page == "agents" and key == ord("u"):
             show_without_tmux = not show_without_tmux
             message = ""
-        elif page == "agents" and key == ord("S"):
-            message = autosave.manual_save(pages["all_agents"], records)
-        elif page == "agents" and key == ord("R"):
-            message = saved.restore_notice(restore_plan_now())
-            if not message:
-                message = restore_page(screen, restore_plan_now, settings, autometta_available=autometta_available,
-                                       list_views=list_views)
-                preview.clear()
-                screen.clearok(True)
-                refresh_at = 0
+        elif page == "agents" and key == ord("s"):
+            preview.clear()
+            if saved_chats_page(
+                    screen, autosave, lambda: saved_chats(take_snapshot()), saved_chats((pages, records, empty)),
+                    refresh_at, by_name,
+                    lambda idle: show_help(screen, "saves", settings, autometta_available=autometta_available,
+                                           list_views=list_views, idle=idle)):
+                return
+            screen.clearok(True)
+            message = ""
+            refresh_at = 0
         elif section == "repo_group" and key in (curses.KEY_LEFT, ord("h"), curses.KEY_RIGHT, ord("l"),
                                                    curses.KEY_ENTER, 10, 13):
             heading = keys[selected]

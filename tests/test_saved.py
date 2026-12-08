@@ -6,7 +6,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -181,7 +180,7 @@ class RestoreTests(unittest.TestCase):
         results = saved.restore_chats(saved.restore_plan([], {}))
         self.assertEqual(tmux.sleeps, [1])
         self.assertEqual([opened for _, _, opened in results], [True, False])
-        self.assertEqual(saved.restore_message(results), "Opened 1 chat · 1 not opened · R lists why")
+        self.assertEqual(saved.restore_message(results), "Opened 1 chat · 1 not opened · ? explains")
 
     def test_a_failed_open_is_not_opened_and_skips_the_wait(self):
         self.seed([self.chat("claude", A, "web", "a", "one")])
@@ -202,7 +201,7 @@ class RestoreTests(unittest.TestCase):
                    self.chat("claude", C, "w", "b", "three")])
         self.tmux(marks={"%9": f"claude:{C}"})
         self.assertEqual(saved.restore_message(saved.restore_chats(saved.restore_plan([], {}))),
-                         "Opened 1 chat · 1 not opened · R lists why")
+                         "Opened 1 chat · 1 not opened · ? explains")
 
     def test_a_second_restore_finds_the_first_ones_marks(self):
         self.seed([self.chat("claude", A, "web", "a", "one")])
@@ -210,20 +209,9 @@ class RestoreTests(unittest.TestCase):
         saved.restore_chats(saved.restore_plan([], {}))
         self.assertEqual(self.states(), ["running"])
 
-    def test_notices(self):
-        self.assertEqual(saved.restore_notice(saved.restore_plan([], {})), "No saved chats · S saves the chats in tmux")
-        self.seed([self.chat("claude", A, "w", "a", "one")])
-        self.tmux(marks={"%1": f"claude:{A}"})
-        self.assertEqual(saved.restore_notice(saved.restore_plan([], {})), "The saved chat is running")
-        self.seed([self.chat("claude", A, "w", "a", "one"), self.chat("claude", B, "w", "b", "two")])
-        self.tmux(marks={"%1": f"claude:{A}", "%2": f"claude:{B}"})
-        self.assertEqual(saved.restore_notice(saved.restore_plan([], {})), "All 2 saved chats are running")
-        self.tmux()
-        self.assertEqual(saved.restore_notice(saved.restore_plan([], {})), "")
-
     def test_empty_list_hint(self):
-        self.assertEqual(als_pane.no_agents_hint(1), "No agents in tmux · R restores 1 saved chat")
-        self.assertEqual(als_pane.no_agents_hint(4), "No agents in tmux · R restores 4 saved chats")
+        self.assertEqual(als_pane.no_agents_hint(1), "No agents in tmux · s restores 1 saved chat")
+        self.assertEqual(als_pane.no_agents_hint(4), "No agents in tmux · s restores 4 saved chats")
         self.assertIn("start claude or codex", als_pane.no_agents_hint(0))
 
     def test_a_mark_is_the_last_source_of_a_chat_id(self):
@@ -244,15 +232,9 @@ class RestoreTests(unittest.TestCase):
         self.seed([self.chat("codex", A, "w", "a", "one")])
         self.assertEqual(saved.save_chats([row], records)[1], [])
 
-    def test_home_path_and_age(self):
+    def test_home_path(self):
         self.assertEqual(saved.home_path(str(self.home / "a")), "~/a")
         self.assertEqual(saved.home_path(str(self.home) + "x/a"), str(self.home) + "x/a")
-        self.assertEqual(saved.saved_ago("junk"), "")
-        now = datetime(2026, 12, 1, 10, 0, 30, tzinfo=timezone.utc)
-        self.assertEqual(saved.saved_ago("2026-12-01T08:00:00Z", now), "Saved 2h ago")
-        self.assertEqual(saved.saved_ago("2026-12-01T09:55:00Z", now), "Saved 5m ago")
-        self.assertEqual(saved.saved_ago("2026-11-28T10:00:00Z", now), "Saved 3d ago")
-        self.assertEqual(saved.saved_ago("2026-12-01T10:00:00Z", now), "Saved just now")
 
     def command(self, *args):
         pane = SimpleNamespace(session_snapshot=lambda *a: ([], {}, ""),
@@ -263,7 +245,8 @@ class RestoreTests(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
     def test_command_exit_codes_and_lines(self):
-        self.assertEqual(self.command("extra")[0], 2)
+        code, _, err = self.command("--extra")
+        self.assertEqual((code, err), (2, "usage: cat-herdr restore [-n] [--from N] [name...]\n"))
         code, _, err = self.command()
         self.assertEqual((code, err), (1, "No saved chats\n"))
         self.seed([self.chat("claude", A, "web", "a", "one"), self.chat("claude", B, "web", "gone", "two")])

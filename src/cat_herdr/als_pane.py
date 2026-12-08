@@ -152,36 +152,47 @@ REPO_TREE_HELP = ("Repository tree", (
     ("", "Repos are alphabetical. Chats within each repo keep their activity order."),
 ))
 SAVE_HELP = ("Save and restore", (
-    ("S", "Save Claude Code and Codex chats with a tmux pane so you can reopen them after a reboot."),
+    ("s", "Open Saved chats: the saves of the past 7 days as a tree of days, saves, tmux sessions and chats."),
+    ("", "There, r restores the selected chat, session or save once you press y, and S saves the chats in tmux now."),
+    ("", "A save keeps Claude Code and Codex chats with a tmux pane so you can reopen them after a reboot."),
     ("", "A Codex chat's id comes from its status feed, its command line or the session file it has open."),
     ("", "A status feed is the surest. Press s in Help to set one up."),
     ("", "OpenCode and Pi chats are skipped. The file is in Cat Herdr's state directory."),
     ("", "A restored chat reopens with the model, effort and permission flags it was started with; other flags and prompts are not kept."),
     ("", "The dashboard saves automatically when it starts, when it quits or is shut down, and every 15 minutes."),
-    ("", "After a reboot it keeps the earlier save until you restore the waiting chats with R "
-         "or make a new save with S."),
-    ("R", "List the saved chats and what each would do. Nothing opens until you press y."),
+    ("", "After a reboot it keeps the earlier save until you restore the waiting chats or make a new save."),
     ("", "Each chat reopens in a tmux session of its old name and in its old folder. When a session "
          "of that name already exists, the chat opens in a new window of it and nothing already there "
          "is touched. Window layout and splits are not rebuilt."),
     ("", "running: the chat is already open, so it is left alone. no folder: its folder is gone. "
          "no claude, no codex: that program is not on the PATH. A chat in any of those states stays closed."),
 ))
-RESTORE_HELP = (
+SAVED_CHATS_HELP = (
     ("Keys", (
-        ("y", "open the chats marked open, then return to the list"),
-        ("↑ k  ↓ j", "scroll a list longer than the screen"),
-        ("Esc  b  q", "go back without opening anything"),
+        ("↑ k  ↓ j", "move the selection; PgUp and PgDn move a screen, g and G go to the ends"),
+        ("→ l  Enter", "open a day, a save or a tmux session"),
+        ("← h", "close an open row, or go to the row it sits under"),
+        ("r", "restore the selected chat, tmux session or save; nothing opens until you press y"),
+        ("S", "save the chats in tmux now; the tree shows the new save"),
+        ("Esc  b  q", "go back to Agents"),
+    )),
+    ("The tree", (
+        ("", "Saves are kept for 7 days and listed by day, newest first. A save gives its time, whether "
+             "you or the dashboard made it, its chats, and the chats added and removed since the save before."),
+        ("", "A save holds its tmux sessions, and a session its chats: state, provider, the model and "
+             "effort when they were recorded, name and folder. via and a suffix marks a chat that "
+             "reopens through your launcher."),
+        ("", "r on a session or a save restores every chat under it that is in the open state."),
     )),
     ("States", (
-        ("open", "will open on y, in a tmux session of its old name and in its old folder; when a "
+        ("open", "will open on r, in a tmux session of its old name and in its old folder; when a "
                  "session of that name exists it opens in a new window of it"),
         ("running", "already open in tmux, so it is left alone"),
         ("no folder", "the folder it ran in is gone, so it is not opened"),
         ("no claude", "claude is not on the PATH, so it is not opened"),
         ("no codex", "codex is not on the PATH, so it is not opened"),
-        ("", "Nothing already in tmux is typed into, restarted or closed. Window layout and splits "
-             "are not rebuilt."),
+        ("", "States are worked out when the page opens and again before a restore. Nothing already "
+             "in tmux is typed into, restarted or closed. Window layout and splits are not rebuilt."),
     )),
 )
 AGENTS_HELP = (
@@ -278,8 +289,9 @@ RUNS_HELP = (
         ("", "Flat view numbers runs. Tree view numbers repo headings."),
     )),
 )
+HELP_TITLES = {"sessions": "Manage Sessions", "saves": "Saved chats"}
 PAGE_HELP = {
-    "restore": RESTORE_HELP,
+    "saves": SAVED_CHATS_HELP,
     "agents": AGENTS_HELP,
     "runs": RUNS_HELP,
     "alerts": (
@@ -864,8 +876,9 @@ def show_settings(screen, running_settings, list_views=None):
                 notice = "Restart Cat Herdr to apply"
 
 
-def show_help(screen, page, settings=Settings(), *, autometta_available=False, list_views=None):
-    heading = "Manage Sessions" if page == "sessions" else page.title()
+def show_help(screen, page, settings=Settings(), *, autometta_available=False, list_views=None, idle=None):
+    """A page's Help. `idle`, when given, is called every two seconds while Help waits for a key."""
+    heading = HELP_TITLES.get(page, page.title())
     sections = (*PAGE_HELP[page],
                 ("See also", (("s", "Hook setup for agent status feeds"), (",", "Settings"),
                               ("", "Guide: " + HOOK_GUIDE))))
@@ -898,8 +911,11 @@ def show_help(screen, page, settings=Settings(), *, autometta_available=False, l
                     if x < room:
                         screen.addstr(y, x, fit(text, room - x), style)
         screen.refresh()
-        screen.timeout(-1)
+        screen.timeout(-1 if idle is None else 2000)
         key = screen.getch()
+        if key == -1 and idle is not None:
+            idle()
+            continue
         if count_digit(count, key) is not None:
             count = count_digit(count, key)
             continue
@@ -920,50 +936,166 @@ def show_help(screen, page, settings=Settings(), *, autometta_available=False, l
             offset = page_offset(key, offset, max(1, capacity), last)
 
 
-def restore_page(screen, plan_now, settings=Settings(), *, autometta_available=False, list_views=None):
-    """The Restore saved chats page. Returns the message for the main list once the page closes."""
-    plan = plan_now()
-    vias = saved.launcher_vias(plan)
-    offset = 0
+class SavedChatsTree:
+    """Which rows of the Saved chats page are open, and which one is selected."""
+
+    def __init__(self):
+        self.days = []
+        self.folds = {}
+        self.selected = None
+        self.position = 0
+        self.offset = 0
+
+    def load(self, days, reveal):
+        """Take a newly built tree. With reveal, the newest save not seen before is opened and selected."""
+        known = {save["key"] for day in self.days for save in day["rows"]}
+        self.days = days
+        new = next(((day, save) for day in days for save in day["rows"] if save["key"] not in known), None)
+        if reveal and new:
+            for row in new:
+                self.folds[row["key"]] = True
+            self.selected = new[1]["key"]
+
+    def is_open(self, row):
+        return bool(row.get("rows")) and self.folds.get(row["key"], row["kind"] == "session")
+
+    def visible(self):
+        """[(row, depth, parent row)] for the rows on show, from the top."""
+        shown = []
+
+        def walk(rows, depth, parent):
+            for row in rows:
+                shown.append((row, depth, parent))
+                if self.is_open(row):
+                    walk(row["rows"], depth + 1, row)
+
+        walk(self.days, 0, None)
+        return shown
+
+    def index(self, shown):
+        """Where the selection is in the rows on show; a row that has gone leaves it at the same height."""
+        keys = [row["key"] for row, _, _ in shown]
+        self.position = keys.index(self.selected) if self.selected in keys else max(0, min(self.position, len(keys) - 1))
+        self.selected = keys[self.position] if keys else None
+        return self.position
+
+    def scroll(self, index, capacity, total):
+        """The first row to draw so that the selected one is on screen."""
+        self.offset = max(0, min(self.offset, index, total - capacity), index - capacity + 1)
+        return self.offset
+
+    def text(self, row, depth, selected):
+        fold = "" if not row.get("rows") else "▾ " if self.is_open(row) else "▸ "
+        return f"{'›' if selected else ' '} {'  ' * depth}{fold}{row['text']}"
+
+
+SAVED_CHATS_EMPTY = "No saves yet · S saves the chats in tmux"
+SAVED_CHATS_KEYS = "r restore · S save · ↑↓ move · →← open, close · ? Help · Esc back"
+
+
+def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, help_page):
+    """The Saved chats page, open until a back key. Returns True when the dashboard is to quit.
+
+    `chats` is the (rows, records) the calling dashboard holds, `snapshot` takes its next pair and
+    `refresh_at` is when that is due. `sessions` are the tmux session names it holds.
+    `help_page(idle)` opens the page's Help, which calls `idle` while it waits for a key.
+    """
+    tree = SavedChatsTree()
+    sessions = set(sessions)
+    message = error = ""
+    asking = None
+
+    def refresh():
+        nonlocal chats, refresh_at, error
+        if time.monotonic() >= refresh_at:
+            chats = snapshot()
+            error = autosave.refresh_when_due() or error
+            refresh_at = time.monotonic() + 2
+
+    def load(reveal):
+        tree.load(saved.saves_tree(*chats, sessions), reveal)
+
+    refresh()
+    load(True)
     screen.clearok(True)
     while True:
+        refresh()
+        shown = tree.visible()
+        index = tree.index(shown)
         height, width = screen.getmaxyx()
         room = max(1, width - 1)
-        entries = plan["entries"]
-        count = len(saved.openable(plan))
         capacity = max(1, height - 4)
-        last = max(0, len(entries) - capacity)
-        offset = max(0, min(offset, last))
+        offset = tree.scroll(index, capacity, len(shown))
         screen.erase()
         if width > 1 and height > 1:
-            screen.addstr(0, 0, fit("Restore saved chats", room), curses.A_BOLD)
-            ago = saved.saved_ago(plan["saved_at"])
-            if ago and height > 3:
-                screen.addstr(1, 0, fit(ago, room), curses.A_DIM)
-            for y, (chat, state) in enumerate(entries[offset:offset + capacity], 3):
-                if y < height - 1:
-                    line = printable(saved.entry_line(chat, state, vias.get(id(chat), "")))
-                    screen.addstr(y, 0, fit(line, room), 0 if state == "open" else curses.A_DIM)
-            footer = f"y restore {count} · Esc back" if count else "Esc back"
-            if last:
-                footer += " · ↑↓ scroll" if room >= 40 else " · ↑↓"
-            screen.addstr(height - 1, 0, fit(footer, room), curses.A_DIM)
+            screen.addstr(0, 0, fit("Saved chats", room), curses.A_BOLD)
+            if not shown and height > 4:
+                screen.addstr(2, 0, fit(SAVED_CHATS_EMPTY, room))
+            for y, (row, depth, _) in enumerate(shown[offset:offset + capacity], 2):
+                if y >= height - 2:
+                    break
+                chosen = y - 2 + offset == index
+                style = curses.A_BOLD if chosen or row["kind"] == "day" else \
+                    curses.A_DIM if row.get("state", "open") != "open" else 0
+                screen.addstr(y, 0, fit(printable(tree.text(row, depth, chosen)), room), style)
+            status = error or message
+            if asking:
+                status = f"Restore {saved.chat_count(saved.restorable(asking))}? y yes · Esc no"
+            if status and height > 2:
+                screen.addstr(height - 2, 0, fit(status, room), curses.A_BOLD)
+            screen.addstr(height - 1, 0, fit(SAVED_CHATS_KEYS, room), curses.A_DIM)
         screen.refresh()
-        screen.timeout(-1)
+        screen.timeout(max(1, int((refresh_at - time.monotonic()) * 1000)))
         key = screen.getch()
-        if key in (*BACK_KEYS, ord("q"), 3):
-            return ""
-        if key == ord("y") and count:
-            return saved.restore_message(saved.restore_chats(plan_now()))
-        if key == ord("?"):
-            show_help(screen, "restore", settings, autometta_available=autometta_available, list_views=list_views)
+        if key == curses.KEY_RESIZE:
             screen.clearok(True)
-        elif key in (curses.KEY_UP, ord("k")):
-            offset -= 1
-        elif key in (curses.KEY_DOWN, ord("j")):
-            offset += 1
-        elif key in PAGE_KEYS:
-            offset = page_offset(key, offset, max(1, capacity), last)
+            continue
+        if key == -1:
+            continue
+        error = message = ""
+        if key == 3:
+            return True
+        if asking:
+            row, asking = asking, None
+            if key == ord("y"):
+                results = saved.restore_row(row, *chats)
+                message = saved.restore_message(results)
+                sessions.update(chat["tmux_session"] for chat, _, opened in results if opened)
+                load(False)
+            continue
+        row, _, parent = shown[index] if shown else (None, 0, None)
+        if key in (*BACK_KEYS, ord("q")):
+            return False
+        if key == ord("?"):
+            help_page(refresh)
+            screen.clearok(True)
+        elif key == ord("S"):
+            message = autosave.manual_save(*chats)
+            load(True)
+        elif key == ord("r"):
+            if row and saved.restorable(row):
+                asking = row
+            else:
+                message = "Nothing to restore here"
+        elif not row:
+            continue
+        elif key in (curses.KEY_UP, ord("k"), curses.KEY_DOWN, ord("j")):
+            tree.position = index + (-1 if key in (curses.KEY_UP, ord("k")) else 1)
+            tree.selected = None
+        elif key in (*LIST_JUMP_KEYS, ord(" ")):
+            on_screen = range(offset, min(len(shown), offset + capacity))
+            tree.position = list_jump(curses.KEY_NPAGE if key == ord(" ") else key, index, on_screen, len(shown))
+            tree.selected = None
+        elif key in (curses.KEY_RIGHT, ord("l"), curses.KEY_ENTER, 10, 13):
+            if row.get("rows") and not tree.is_open(row):
+                tree.folds[row["key"]] = True
+            elif row.get("rows") and key in (curses.KEY_RIGHT, ord("l")):
+                tree.selected = row["rows"][0]["key"]
+        elif key in (curses.KEY_LEFT, ord("h")):
+            if tree.is_open(row):
+                tree.folds[row["key"]] = False
+            elif parent:
+                tree.selected = parent["key"]
 
 
 def session_chats(rows, records):
@@ -1492,7 +1624,7 @@ def no_agents_hint(restorable=0):
     if not shutil.which("tmux"):
         return "tmux not found on PATH · install tmux, then run an agent in it"
     if restorable:
-        return f"No agents in tmux · R restores {restorable} saved chat" + ("" if restorable == 1 else "s")
+        return f"No agents in tmux · s restores {restorable} saved chat" + ("" if restorable == 1 else "s")
     return "No agents in tmux · start claude or codex in a tmux pane"
 
 
@@ -3355,8 +3487,9 @@ def run_dashboard(screen, settings, autosave, usage=None):
         autosave.remember(pages.get("all_agents", pages["agents"]), records)
         return pages, records, empty
 
-    def restore_plan_now():
-        return saved.restore_plan(pages.get("all_agents", pages["agents"]), records)
+    def saved_chats(snapshot):
+        current, latest, _ = snapshot
+        return current.get("all_agents", current["agents"]), latest
 
     while True:
         repo_tree.active = list_views["agents"] == "tree"
@@ -3482,7 +3615,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
                                            palette, pages, page, preview, preview_open=preview_mode == "open",
                                            autometta_available=autometta_available, failure_scroll=failure_scroll,
                                            no_tmux_hint=hint if other_chats or show_without_tmux else "",
-                                           restore_hint=f"R:restore {restorable}" if restorable else "",
+                                           restore_hint=f"s:restore {restorable}" if restorable else "",
                                            subscription_usage=usage, jump_numbers=jump_numbers)
         timeout = max(1, int((refresh_at - time.monotonic()) * 1000))
         if page == "agents" and repo_tree.active and repo_tree.pending:
@@ -3657,16 +3790,17 @@ def run_dashboard(screen, settings, autosave, usage=None):
         elif page == "agents" and key == ord("u"):
             show_without_tmux = not show_without_tmux
             message = ""
-        elif page == "agents" and key == ord("S"):
-            message = autosave.manual_save(pages["all_agents"], records)
-        elif page == "agents" and key == ord("R"):
-            message = saved.restore_notice(restore_plan_now())
-            if not message:
-                message = restore_page(screen, restore_plan_now, settings, autometta_available=autometta_available,
-                                       list_views=list_views)
-                preview.clear()
-                screen.clearok(True)
-                refresh_at = 0
+        elif page == "agents" and key == ord("s"):
+            preview.clear()
+            if saved_chats_page(
+                    screen, autosave, lambda: saved_chats(take_snapshot()), saved_chats((pages, records, empty)),
+                    refresh_at, by_name,
+                    lambda idle: show_help(screen, "saves", settings, autometta_available=autometta_available,
+                                           list_views=list_views, idle=idle)):
+                return
+            screen.clearok(True)
+            message = ""
+            refresh_at = 0
         elif section == "repo_group" and key in (curses.KEY_LEFT, ord("h"), curses.KEY_RIGHT, ord("l"),
                                                    curses.KEY_ENTER, 10, 13):
             heading = keys[selected]
