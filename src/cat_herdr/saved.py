@@ -17,7 +17,73 @@ from .als_tmux import output
 MARK = "@cat-herdr-chat"
 PROGRAMS = {"claude": "claude", "codex": "codex"}
 ROLLOUT_NAME = re.compile(r"-([0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})\.jsonl$")
-OPEN_COMMANDS = {"claude": ("claude", "--resume"), "codex": ("codex", "resume")}
+LAUNCH_FLAGS = {
+    "claude": dict(
+        valued=("--model", "--effort", "--permission-mode", "--add-dir"),
+        alone=("--dangerously-skip-permissions", "--remote-control"),
+    ),
+    "codex": dict(
+        valued=("-m", "--model", "-s", "--sandbox", "-a", "--ask-for-approval", "-p", "--profile", "-c"),
+        alone=("--dangerously-bypass-approvals-and-sandbox",),
+    ),
+}
+CODEX_EFFORT_KEY = "model_reasoning_effort="
+
+
+def launch_flags(provider, args):
+    """The allowlisted flags of an agent command line, with their values, in their original order."""
+    allowed = LAUNCH_FLAGS.get(provider)
+    if allowed is None or not isinstance(args, (list, tuple)):
+        return []
+    words = [word for word in args if isinstance(word, str)][1:]
+
+    def kept(flag, value):
+        return flag != "-c" or value.startswith(CODEX_EFFORT_KEY)
+
+    launch, index = [], 0
+    while index < len(words):
+        word = words[index]
+        flag, joined, value = word.partition("=")
+        index += 1
+        if word in allowed["alone"]:
+            launch.append(word)
+        elif joined and flag in allowed["valued"] and flag != "-c":
+            launch.append(word)
+        elif word in allowed["valued"]:
+            following = words[index] if index < len(words) else ""
+            if following and not following.startswith("-") and kept(word, following):
+                launch.extend((word, following))
+                index += 1
+    return launch
+
+
+def chat_launch(chat):
+    launch = chat.get("launch")
+    return launch if isinstance(launch, list) and all(isinstance(word, str) for word in launch) else []
+
+
+def launch_summary(chat):
+    """The model and effort a chat was started with, as words to show after its provider."""
+    launch, model, effort = chat_launch(chat), "", ""
+    for index, word in enumerate(launch):
+        flag, joined, value = word.partition("=")
+        if not joined:
+            value = launch[index + 1] if index + 1 < len(launch) else ""
+            flag = word
+        if flag in ("--model", "-m"):
+            model = value
+        elif flag == "--effort":
+            effort = value
+        elif flag == "-c" and value.startswith(CODEX_EFFORT_KEY):
+            effort = value[len(CODEX_EFFORT_KEY):].strip("\"'")
+    return " ".join(part for part in (model, effort) if part)
+
+
+def open_command(chat):
+    launch = chat_launch(chat)
+    if chat["provider"] == "claude":
+        return ["claude", *launch, "--resume", chat["session_id"]]
+    return ["codex", "resume", *launch, chat["session_id"]]
 
 
 def claude_session(pid):
@@ -222,7 +288,10 @@ def save_chats(rows, records, *, automatic_plan=None):
 
         if not chats:
             server = tmux_server(pane)
-        chats.append(dict(chat, session_id=session_id, folder=folder))
+        entry = dict(chat, session_id=session_id, folder=folder)
+        if isinstance(pane.get("args"), (list, tuple)) and pane["args"]:
+            entry["launch"] = launch_flags(provider, pane["args"])
+        chats.append(entry)
 
     if chats and automatic_plan is not None and waiting_chats(path, server, automatic_plan, live, marks):
         return path, [], not_saved
@@ -389,8 +458,7 @@ def openable(plan):
 
 def open_chat(chat, sessions):
     """Open one chat in tmux and mark its pane; the new pane's id, or "" when tmux refused."""
-    program, flag = OPEN_COMMANDS[chat["provider"]]
-    command = [program, flag, chat["session_id"]]
+    command = open_command(chat)
     name = chat["tmux_session"]
     if name in sessions:
         words = ["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", f"={name}:", "-c", chat["folder"], *command]
@@ -472,7 +540,9 @@ def saved_ago(saved_at, now=None):
 
 
 def entry_line(chat, state):
-    return f"{state:<9}  {chat['provider']:<6}  {chat['name']}  {home_path(chat['folder'])}"
+    shown = launch_summary(chat)
+    provider = f"{chat['provider']} {shown}" if shown else chat["provider"]
+    return f"{state:<9}  {provider:<6}  {chat['name']}  {home_path(chat['folder'])}"
 
 
 def restore_command(args, pane):
@@ -486,7 +556,8 @@ def restore_command(args, pane):
         return 1
     if args:
         for chat, state in plan["entries"]:
-            print(f"{state:<9} {chat['provider']} {chat['name']} {chat['folder']}")
+            shown = launch_summary(chat)
+            print(f"{state:<9} {chat['provider']}{' ' + shown if shown else ''} {chat['name']} {chat['folder']}")
         return 0
     results = restore_chats(plan)
     for chat, state, opened in results:

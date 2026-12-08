@@ -282,5 +282,40 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(json.loads(self.path.read_text()), dict(json.loads(before), tmux_server="sock:1"))
 
 
+class LaunchFlagTests(unittest.TestCase):
+    def test_claude_allowlist(self):
+        args = ["claude", "--model", "fable", "--dangerously-skip-permissions", "--effort=low", "--permission-mode", "plan",
+                "--add-dir", "/x", "--remote-control", "word", "--name", "n", "--max-turns", "3", "--continue",
+                "--fork-session", "-m", "x", "--resume", A]
+        self.assertEqual(saved.launch_flags("claude", args), ["--model", "fable", "--dangerously-skip-permissions", "--effort=low",
+                         "--permission-mode", "plan", "--add-dir", "/x", "--remote-control"])
+
+    def test_codex_allowlist(self):
+        args = ["codex", "resume", "--dangerously-bypass-approvals-and-sandbox", A, "-m", "gpt-6", "-c",
+                'model_reasoning_effort="high"', "-c", "other=1", "--sandbox=read-only", "-a", "never", "-p", "work",
+                "-i", "img.png", "--search", "--effort", "high", "--add-dir", "/x"]
+        self.assertEqual(saved.launch_flags("codex", args), ["--dangerously-bypass-approvals-and-sandbox", "-m", "gpt-6", "-c",
+                         'model_reasoning_effort="high"', "--sandbox=read-only", "-a", "never", "-p", "work"])
+
+    def test_value_flag_without_value_is_dropped(self):
+        self.assertEqual(saved.launch_flags("claude", ["claude", "--model", "--effort"]), [])
+        self.assertEqual(saved.launch_flags("claude", ["claude", "--model"]), [])
+
+    def test_open_command_with_and_without_launch(self):
+        claude = dict(provider="claude", session_id=A)
+        codex = dict(provider="codex", session_id=A)
+        self.assertEqual(saved.open_command(claude), ["claude", "--resume", A])
+        self.assertEqual(saved.open_command(codex), ["codex", "resume", A])
+        for bad in ([], "x", {"a": 1}, ["-m", 3]):
+            self.assertEqual(saved.open_command(dict(claude, launch=bad)), ["claude", "--resume", A])
+        self.assertEqual(saved.open_command(dict(claude, launch=["--model", "opus"])), ["claude", "--model", "opus", "--resume", A])
+        self.assertEqual(saved.open_command(dict(codex, launch=["-m", "g"])), ["codex", "resume", "-m", "g", A])
+
+    def test_summary_shows_model_and_effort_only(self):
+        chat = dict(provider="codex", launch=["-m", "g", "-s", "read-only", "-c", "model_reasoning_effort=high"])
+        self.assertEqual(saved.launch_summary(chat), "g high")
+        self.assertEqual(saved.launch_summary(dict(provider="claude", launch=["--dangerously-skip-permissions"])), "")
+
+
 if __name__ == "__main__":
     unittest.main()

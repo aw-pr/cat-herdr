@@ -156,6 +156,8 @@ session file it has open. A status feed is the surest; press `s` in Help to
 set one up. OpenCode and Pi chats are skipped. The file is
 `saved-chats.json` in Cat Herdr's state directory.
 
+A restored chat reopens with the model, effort and permission flags it was started with; other flags and prompts are not kept.
+
 The dashboard saves automatically when it starts, when it quits and every
 half hour. After a reboot it keeps the earlier save until you restore the
 waiting chats with `R` or make a new save with `S`.
