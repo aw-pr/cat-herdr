@@ -1967,6 +1967,29 @@ class DashboardTests(unittest.TestCase):
             self.assertIn("No live tmux pane", als_pane.focus_session({"cctop_session_id": "detached"}))
             launch.assert_not_called()
 
+    def test_open_prompt_sits_on_the_selected_row_or_falls_back_to_the_footer(self):
+        row = dict(key="loose", name="loose", status="working")
+        pages = dict(agents=[row], runs=[], alerts=[], failures=[])
+        for width, beside in ((100, True), (26, False)):
+            screen = Mock()
+            screen.getmaxyx.return_value = (24, width)
+            als_pane.draw(screen, [row], 0, {"loose": {}}, "", "", {}, pages, "agents",
+                          row_prompt="Open in tmux? y/n")
+            drawn = {call.args[0]: call.args[2] for call in screen.addstr.call_args_list}
+            self.assertEqual(any(y < 23 and "y/n" in text for y, text in drawn.items()), beside)
+            self.assertEqual("y/n" in drawn[23], not beside)
+
+    def test_row_capture_cuts_the_row_for_the_prompt_and_replays_it_when_too_tight(self):
+        for room, placed in ((60, True), (12, False)):
+            screen = Mock()
+            capture = als_pane.RowCapture(3)
+            self.assertTrue(capture.holds(3, 0, "› name of a chat that is long", 1))
+            self.assertFalse(capture.holds(4, 0, "other", 0))
+            self.assertEqual(capture.paint(screen, "Kill x? y/n", room), placed)
+            texts = [call.args[2] for call in screen.addstr.call_args_list]
+            self.assertEqual("Kill x? y/n" in texts, placed)
+            self.assertEqual(texts[-1], "Kill x? y/n" if placed else "› name of a chat that is long")
+
     def test_tmux_confirmation_survives_refresh_and_rechecks_the_original_chat(self):
         pane = als_pane
         for disappears in (False, True):
@@ -1977,11 +2000,14 @@ class DashboardTests(unittest.TestCase):
             screen.getmaxyx.return_value = (24, 34)
             keys = iter([ord("u"), 10, -1, ord("n"), 10, ord("q"), 10, ord("y"), ord("q")])
             footers = []
+            asked = []
             now = 0
 
             def read_key():
                 nonlocal now
                 footers.append(screen.addstr.call_args.args[2])
+                asked.append(any(call.args[2] == "Open in tmux? y/n" for call in screen.addstr.call_args_list))
+                screen.addstr.reset_mock()
                 key = next(keys)
                 if key == -1:
                     now += 3
@@ -1998,8 +2024,10 @@ class DashboardTests(unittest.TestCase):
                  patch.object(pane, "open_chat_in_tmux", return_value="Opened") as launch:
                 pane.run(screen, pane.Settings(autometta=False))
                 for index in (2, 3, 5, 7):
-                    self.assertIn("tmux? y/n", footers[index])
+                    self.assertTrue(asked[index])
+                    self.assertNotIn("y/n", footers[index])
                 for index in (4, 6, 8):
+                    self.assertFalse(asked[index])
                     self.assertNotIn("y/n", footers[index])
                 if disappears:
                     launch.assert_not_called()

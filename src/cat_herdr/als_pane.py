@@ -225,7 +225,7 @@ AGENTS_HELP = (
         SUBSCRIPTION_HELP,
     )),
     ("What Enter does", (
-        ("", "A chat opens in its tmux pane. Without a pane, confirm y/n to fork a running or "
+        ("", "A chat opens in its tmux pane. Without a pane, confirm y/n beside the row to fork a running or "
              "unknown chat or resume an exited one. Its preview shows the last prompt and reply."),
         ("", "A run unfolds its cards below its heading. Right also opens halt detail, and PgUp and "
              "PgDn scroll it."),
@@ -324,7 +324,7 @@ PAGE_HELP = {
         ("Select", (("↑ k  ↓ j", "select a session; the preview follows"), COUNT_HELP,)),
         ("Act on the selection", (
             ("Enter", "jump to or attach the session"),
-            ("x", "close the session, after y/n"),
+            ("x", "close the session, after y/n beside its row"),
             ("", "The dashboard's own session is protected."),
         )),
         SESSION_COLUMNS_HELP,
@@ -1274,10 +1274,14 @@ def manage_sessions(screen, palette, cctop=True, preselect=None, *, list_views=N
         height, width = screen.getmaxyx()
         screen.erase()
 
+        capture = None
+
         def line(y, x, value, style=0):
             room = width - x - int(y == height - 1)
             if 0 <= y < height and room > 0:
-                screen.addstr(y, x, fit(value, room), style)
+                value = fit(value, room)
+                if capture is None or not capture.holds(y, x, value, style):
+                    screen.addstr(y, x, value, style)
 
         bold, dim = curses.A_BOLD, curses.A_DIM
         cyan = palette.get(curses.COLOR_CYAN, 0)
@@ -1287,14 +1291,23 @@ def manage_sessions(screen, palette, cctop=True, preselect=None, *, list_views=N
         start = max(0, index - capacity + 1)
         now = datetime.now(timezone.utc)
         visible = [(sid, sessions[sid]) for sid in ids[start:start + capacity]]
+        kill_prompt = f"Kill {pending[1]}? y/n" if pending else ""
+        shown_ids = [sid for sid, _ in visible]
+        if pending and pending[0] in shown_ids:
+            capture = RowCapture(1 + shown_ids.index(pending[0]) * stride)
         paint_session_rows(line, visible, selected, chats, palette, width, stride, now)
+        prompt_placed = capture is not None and capture.paint(screen, kill_prompt, max(1, width - 1), bold)
+        capture = None
         if not selected:
             line(1, 0, "No tmux sessions", dim)
         elif height >= 8:
             item = sessions[selected]
             y = capacity * stride + 1
             line(y, 0, session_caption(item, selected in protected, width, now), dim)
-        prompt = f"Kill {pending[1]}? y/n" if pending else "? Help  " + (notice or "Esc back  x close ↵ jump q")
+        if kill_prompt and not prompt_placed:
+            prompt = kill_prompt
+        else:
+            prompt = "? Help  " + (notice or "Esc back  x close ↵ jump q")
         line(height - 1, 0, prompt)
         layout = (height, width, capacity)
         if geometry != layout:
@@ -1473,6 +1486,38 @@ def paint_row_prompt(screen, y, text, prompt, room, style=0, prompt_style=curses
     screen.addstr(y, 0, fit(text, left), style)
     screen.addstr(y, left + 1, prompt, prompt_style)
     return True
+
+
+OPEN_PROMPT = "Open in tmux? y/n"
+
+
+class RowCapture:
+    """Holds what one row would draw, so a pending prompt can take the row's right edge."""
+
+    def __init__(self, y):
+        self.y = y
+        self.pieces = []
+
+    def holds(self, y, x, text, style):
+        if y != self.y:
+            return False
+        self.pieces.append((x, text, style))
+        return True
+
+    def paint(self, screen, prompt, room, style=0):
+        cells = {}
+        for x, text, _ in self.pieces:
+            for char in text:
+                cells[x] = char
+                for extra in range(1, cell_width(char)):
+                    cells[x + extra] = ""
+                x += cell_width(char)
+        text = "".join(cells.get(x, " ") for x in range(max(cells, default=-1) + 1)).rstrip()
+        if paint_row_prompt(screen, self.y, text, prompt, room, style):
+            return True
+        for x, text, piece_style in self.pieces:
+            screen.addstr(self.y, x, text, piece_style)
+        return False
 
 
 def subscription_header(usage, width, palette, *, now=None):
@@ -2440,18 +2485,22 @@ def agent_row_fields(indices, rows, records, name_start, width, marks, row_end, 
 
 def draw(screen, rows, selected, records, message, empty, palette, pages, page, preview=None, *,
          preview_open=False, autometta_available=True, failure_scroll=None, no_tmux_hint="", restore_hint="",
-         subscription_usage=None, jump_numbers=None):
+         subscription_usage=None, jump_numbers=None, row_prompt=""):
     if jump_numbers is None:
         jump_numbers = list_jump_numbers(pages, page, rows)
     height, width = screen.getmaxyx()
     screen.erase()
+    capture = None
+    prompt_placed = False
 
     def put(y, x, text, style=0, limit=None):
         available = width - x - int(y == height - 1)
         if limit is not None:
             available = min(available, limit)
         if 0 <= y < height and available > 0:
-            screen.addstr(y, x, fit(text, available), style)
+            text = fit(text, available)
+            if capture is None or not capture.holds(y, x, text, style):
+                screen.addstr(y, x, text, style)
 
     ink = curses.A_BOLD
     muted = curses.A_DIM
@@ -2714,6 +2763,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         label, symbol, color = STATES.get(row["status"], UNKNOWN)
         state_ink = palette.get(color, 0)
         chosen = i == selected
+        capture = RowCapture(y) if chosen and row_prompt else None
         put(y, 0, "›" if chosen else " ", ink)
         cue_x, provider_x, provider, row_name_x = gutter(i)
         put(y, cue_x, symbol, state_ink | ink)
@@ -2818,9 +2868,14 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         hint_x = text_end + 2
         if hint and hint_x + len(hint) < right_edge - 1:
             put(y, hint_x, hint, muted)
+        if capture is not None:
+            prompt_placed = capture.paint(screen, row_prompt, max(1, width - 1), ink)
+            capture = None
         y = faint_rules(i, y + 1)
     if content:
         paint_detail(put, end, width, content)
+    if row_prompt and not prompt_placed:
+        message = row_prompt
     if footer:
         if not rows:
             keys = "m:manage r/a q"
@@ -3648,7 +3703,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 cursors[page] = keys[selected]
         if failure_scroll is not None and (not rows or (page, keys[selected]) != failure_scroll["selection"]):
             failure_scroll = None
-        status = autosave_error or ("Open in tmux? y/n" if pending_chat else message)
+        status = autosave_error or (OPEN_PROMPT if pending_chat else message)
         if page == "alerts":
             can_preview = False
             if preview:
@@ -3678,12 +3733,13 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 empty_text = no_agents_hint(restorable)
             hint = "u:hide no tmux" if show_without_tmux else f"u:no tmux {len(other_chats)}"
             jump_numbers = list_jump_numbers(pages, page, rows)
-            hits, tabs, can_preview = draw(screen, rows, selected, records, status, empty_text,
+            hits, tabs, can_preview = draw(screen, rows, selected, records, autosave_error or message, empty_text,
                                            palette, pages, page, preview, preview_open=preview_mode == "open",
                                            autometta_available=autometta_available, failure_scroll=failure_scroll,
                                            no_tmux_hint=hint if other_chats or show_without_tmux else "",
                                            restore_hint=f"s:restore {restorable}" if restorable else "",
-                                           subscription_usage=usage, jump_numbers=jump_numbers)
+                                           subscription_usage=usage, jump_numbers=jump_numbers,
+                                           row_prompt=OPEN_PROMPT if pending_chat and not autosave_error else "")
         timeout = max(1, int((refresh_at - time.monotonic()) * 1000))
         if page == "agents" and repo_tree.active and repo_tree.pending:
             timeout = min(timeout, 125)
