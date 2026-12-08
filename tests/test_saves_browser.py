@@ -228,14 +228,14 @@ class SavedTreeTests(SavesCase):
 
 
 class SavedChatsPageTests(SavesCase):
-    def play(self, pane, keys, rows=(), records=None, clock=None):
+    def play(self, pane, keys, rows=(), records=None, clock=None, size=SIZE):
         """Frames of the dashboard, one before each key; it ends on Ctrl-C when the keys run out."""
         screen = Mock()
-        screen.getmaxyx.return_value = SIZE
+        screen.getmaxyx.return_value = size
         frames, pending = [], iter(keys)
 
         def read_key():
-            frames.append(painted(screen, SIZE[1]))
+            frames.append(painted(screen, size[1]))
             screen.addstr.reset_mock()
             key = next(pending, 3)
             if isinstance(key, signal.Signals):
@@ -311,6 +311,7 @@ class SavedChatsPageTests(SavesCase):
     def test_tree_keys_open_close_and_move(self):
         self.week()
         down, up, left, right = curses.KEY_DOWN, curses.KEY_UP, curses.KEY_LEFT, curses.KEY_RIGHT
+        ask = "Restore 1 chat? y yes · Esc no"
         steps = (
             (ord("k"), "› ▾ Today", None),
             (ord("h"), "› ▸ Today", "web  2 chats"),
@@ -325,7 +326,7 @@ class SavedChatsPageTests(SavesCase):
             (right, "›     ▸ web  2 chats", None),
             (right, "›     ▾ web  2 chats", None),
             (down, "›       open       claude  one  ~/a", None),
-            (10, "›       open       claude  one  ~/a", None),
+            (10, "›       open       claude  one  ~/a".ljust(SIZE[1] - 1 - len(ask)) + ask, None),
             (27, "›       open       claude  one  ~/a", None),
             (down, "›       open       claude  two  ~/b", None),
             (down, "› ▸ Recent transcripts", None),

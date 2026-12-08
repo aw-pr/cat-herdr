@@ -1045,19 +1045,25 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
             if not any(day["kind"] == "day" for day in tree.days) and height > 4:
                 screen.addstr(2, 0, fit(SAVED_CHATS_EMPTY, room))
                 top = 4
+            prompt = ""
+            if asking:
+                prompt = f"Restore {saved.chat_count(saved.restorable(asking))}? y yes · Esc no"
+            if choosing:
+                name = choosing["clashes"][len(choosing["renames"])]
+                prompt = f"Session {name} exists · w new window · n restore as {choosing['names'][name]} · Esc cancel"
+            beside_row = False
             for y, (row, depth, _) in enumerate(shown[offset:offset + capacity], top):
                 if y >= height - 2:
                     break
                 chosen = y - top + offset == index
                 style = curses.A_BOLD if chosen or row["kind"] == "day" else \
                     curses.A_DIM if row.get("state", "open") != "open" else 0
-                screen.addstr(y, 0, fit(printable(tree.text(row, depth, chosen)), room), style)
-            status = error or message
-            if asking:
-                status = f"Restore {saved.chat_count(saved.restorable(asking))}? y yes · Esc no"
-            if choosing:
-                name = choosing["clashes"][len(choosing["renames"])]
-                status = f"Session {name} exists · w new window · n restore as {choosing['names'][name]} · Esc cancel"
+                text = printable(tree.text(row, depth, chosen))
+                if chosen and prompt and paint_row_prompt(screen, y, text, prompt, room, style):
+                    beside_row = True
+                else:
+                    screen.addstr(y, 0, fit(text, room), style)
+            status = "" if beside_row else prompt or error or message
             if status and height > 2:
                 screen.addstr(height - 2, 0, fit(status, room), curses.A_BOLD)
             screen.addstr(height - 1, 0, fit(SAVED_CHATS_KEYS, room), curses.A_DIM)
@@ -1450,6 +1456,23 @@ def fit(text, width):
     if prefix_length(text, width) == len(text):
         return text
     return text[:prefix_length(text, width - 1)] + "…"
+
+
+ROW_PROMPT_MIN_TEXT = 8
+
+
+def paint_row_prompt(screen, y, text, prompt, room, style=0, prompt_style=curses.A_BOLD):
+    """Draw `prompt` flush with column `room` of line `y`, after `text` cut to what is left.
+
+    Returns False, with nothing drawn, when fewer than ROW_PROMPT_MIN_TEXT cells would be left for the text.
+    """
+    prompt = printable(prompt)
+    left = room - sum(cell_width(char) for char in prompt) - 1
+    if left < ROW_PROMPT_MIN_TEXT:
+        return False
+    screen.addstr(y, 0, fit(text, left), style)
+    screen.addstr(y, left + 1, prompt, prompt_style)
+    return True
 
 
 def subscription_header(usage, width, palette, *, now=None):
