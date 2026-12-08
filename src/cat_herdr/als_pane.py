@@ -921,6 +921,7 @@ def show_help(screen, page, settings=Settings(), *, autometta_available=False, l
 def restore_page(screen, plan_now, settings=Settings(), *, autometta_available=False, list_views=None):
     """The Restore saved chats page. Returns the message for the main list once the page closes."""
     plan = plan_now()
+    vias = saved.launcher_vias(plan)
     offset = 0
     screen.clearok(True)
     while True:
@@ -939,7 +940,7 @@ def restore_page(screen, plan_now, settings=Settings(), *, autometta_available=F
                 screen.addstr(1, 0, fit(ago, room), curses.A_DIM)
             for y, (chat, state) in enumerate(entries[offset:offset + capacity], 3):
                 if y < height - 1:
-                    line = printable(saved.entry_line(chat, state))
+                    line = printable(saved.entry_line(chat, state, vias.get(id(chat), "")))
                     screen.addstr(y, 0, fit(line, room), 0 if state == "open" else curses.A_DIM)
             footer = f"y restore {count} · Esc back" if count else "Esc back"
             if last:

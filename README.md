@@ -158,6 +158,8 @@ set one up. OpenCode and Pi chats are skipped. The file is
 
 A restored chat reopens with the model, effort and permission flags it was started with; other flags and prompts are not kept.
 
+Chats whose tmux session name ends with a suffix you list under `[restore.launchers]` in the settings file reopen through your own launcher command; see [the configuration guide](docs/ai-configuration.md).
+
 The dashboard saves automatically when it starts, when it quits and every
 half hour. After a reboot it keeps the earlier save until you restore the
 waiting chats with `R` or make a new save with `S`.

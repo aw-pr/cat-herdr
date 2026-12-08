@@ -233,3 +233,36 @@ class ConfigTests(unittest.TestCase):
         als_pane.run(screen, config.dashboard_settings())
         reader.assert_called_once_with()
         self.assertEqual(snapshot.call_args.args[1], saved)
+
+
+class LauncherConfigTests(unittest.TestCase):
+    setUp = ConfigTests.setUp
+    write_config = ConfigTests.write_config
+    cli = ConfigTests.cli
+
+    def check(self, text):
+        self.write_config(text)
+        return self.cli("--check")
+
+    def test_the_launchers_table_is_read_beside_other_settings(self):
+        self.write_config('[display]\npreview = "open"\n\n[restore.launchers]\nclf = "~/bin/t {base}"\nZ_9 = "x"\n')
+        settings = config.load_settings(self.path)
+        self.assertEqual(settings.launchers, (("clf", "~/bin/t {base}"), ("Z_9", "x")))
+        self.assertEqual(settings.preview, "open")
+        self.assertEqual(config.Settings().launchers, ())
+        self.assertEqual(self.check('[restore.launchers]\naaaaaaaaaaaaaaaa = "x"\n').returncode, 0)
+
+    def test_bad_launchers_name_their_key(self):
+        for line, name in (('"bad key!" = "x"', "bad key!"), ('clf = ""', "clf"), ('abcdefghijklmnopq = "x"', "abcdefghijklmnopq"),
+                           ("clf = 3", "clf"), ("clf = true", "clf"), ('clf = "a \'b"', "clf"),
+                           ('clf = "   "', "clf"), ('clf = "tool {nope}"', "clf")):
+            with self.subTest(line):
+                done = self.check("[restore.launchers]\n" + line + "\n")
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(name, done.stdout + done.stderr)
+
+    def test_no_other_restore_key_is_accepted(self):
+        done = self.check('[restore]\nother = "x"\n')
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("other", done.stdout + done.stderr)
+        self.assertNotEqual(self.check('[restore]\nlaunchers = "x"\n').returncode, 0)

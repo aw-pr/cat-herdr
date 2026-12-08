@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -11,7 +12,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import native
+from . import config, native
 from .als_tmux import output
 
 MARK = "@cat-herdr-chat"
@@ -28,6 +29,9 @@ LAUNCH_FLAGS = {
     ),
 }
 CODEX_EFFORT_KEY = "model_reasoning_effort="
+LAUNCHER_FIELDS = ("base", "name", "session_id", "folder", "provider")
+LAUNCHER_PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
+LAUNCHER_TIMEOUT = 20
 
 
 def launch_flags(provider, args):
@@ -456,16 +460,98 @@ def openable(plan):
     return [chat for chat, state in plan["entries"] if state == "open"]
 
 
-def open_chat(chat, sessions):
-    """Open one chat in tmux and mark its pane; the new pane's id, or "" when tmux refused."""
-    command = open_command(chat)
+def launcher_words(value):
+    """The words of a launcher command, with its first `~` expanded; ValueError when the command is unusable."""
+    try:
+        words = shlex.split(value)
+    except ValueError:
+        raise ValueError("bad launcher command") from None
+    if not words or any(name not in LAUNCHER_FIELDS for word in words for name in LAUNCHER_PLACEHOLDER.findall(word)):
+        raise ValueError("bad launcher command")
+    if words[0] == "~" or words[0].startswith("~/"):
+        words[0] = str(Path.home()) + words[0][1:]
+    return words
+
+
+def configured_launchers():
+    try:
+        settings = config.load_settings(config.config_path())
+    except config.ConfigError:
+        return ()
+    return settings.launchers if settings else ()
+
+
+def chat_launcher(chat, launchers):
+    """(suffix, command) of the longest configured suffix the chat's tmux session ends with, or None."""
+    session = chat["tmux_session"]
+    found = [(suffix, command) for suffix, command in launchers
+             if session.endswith("-" + suffix) and len(session) > len(suffix) + 1]
+    return max(found, key=lambda pair: len(pair[0]), default=None)
+
+
+def launcher_vias(plan, launchers=None):
+    """{id(chat): suffix} for the chats in the open state that restore would open through a launcher."""
+    launchers = configured_launchers() if launchers is None else launchers
+    chats = openable(plan) if launchers else []
+    sessions = set(tmux_lines("list-sessions", "-F", "#{session_name}")) if chats else set()
+    vias = {}
+    for chat in chats:
+        name = chat["tmux_session"]
+        found = chat_launcher(chat, launchers)
+        if found and name not in sessions:
+            vias[id(chat)] = found[0]
+        sessions.add(name)
+    return vias
+
+
+def last_line(text):
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    return lines[-1] if lines else ""
+
+
+def launcher_open(chat, suffix, command):
+    """(pane id, "") when the user's launcher opened the chat's session, else ("", the reason)."""
     name = chat["tmux_session"]
-    if name in sessions:
-        words = ["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", f"={name}:", "-c", chat["folder"], *command]
+    try:
+        words = launcher_words(command)
+    except ValueError as error:
+        return "", str(error)
+    values = dict(base=name[:-(len(suffix) + 1)], name=name, session_id=chat["session_id"],
+                  folder=chat["folder"], provider=chat["provider"])
+    argv = [LAUNCHER_PLACEHOLDER.sub(lambda found: values[found.group(1)], word) for word in words]
+    try:
+        done = subprocess.run(argv, cwd=chat["folder"], capture_output=True, text=True, timeout=LAUNCHER_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return "", "launcher timed out"
+    except OSError as error:
+        return "", f"launcher could not start: {error.strerror or error}"
+    if done.returncode != 0:
+        return "", last_line(done.stderr) or f"launcher exited {done.returncode}"
+    panes = tmux_lines("list-panes", "-t", f"={name}", "-F", "#{pane_id}")
+    if not panes:
+        return "", "launcher left no tmux session"
+    return panes[0], ""
+
+
+def open_chat(chat, sessions, launchers=(), reasons=None):
+    """Open one chat in tmux and mark its pane; the new pane's id, or "" when it did not open.
+
+    The reason a chat did not open is stored in reasons under id(chat).
+    """
+    name = chat["tmux_session"]
+    found = chat_launcher(chat, launchers) if name not in sessions else None
+    if found:
+        pane_id, reason = launcher_open(chat, *found)
+        if reasons is not None and reason:
+            reasons[id(chat)] = reason
     else:
-        words = ["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name, "-c", chat["folder"], *command]
-    done = run_tmux(*words)
-    pane_id = done.stdout.strip() if done is not None and done.returncode == 0 else ""
+        command = open_command(chat)
+        if name in sessions:
+            words = ["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", f"={name}:", "-c", chat["folder"], *command]
+        else:
+            words = ["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name, "-c", chat["folder"], *command]
+        done = run_tmux(*words)
+        pane_id = done.stdout.strip() if done is not None and done.returncode == 0 else ""
     if not pane_id:
         return ""
     sessions.add(name)
@@ -478,8 +564,10 @@ def restore_chats(plan):
     chats = openable(plan)
     sessions = set(tmux_lines("list-sessions", "-F", "#{session_name}")) if chats else set()
     panes = {}
+    launchers = configured_launchers() if chats else ()
+    plan["reasons"] = {}
     for chat in chats:
-        panes[id(chat)] = open_chat(chat, sessions)
+        panes[id(chat)] = open_chat(chat, sessions, launchers, plan["reasons"])
     if any(panes.values()):
         time.sleep(1)
         existing = set(tmux_lines("list-panes", "-a", "-F", "#{pane_id}"))
@@ -539,9 +627,10 @@ def saved_ago(saved_at, now=None):
     return "Saved just now"
 
 
-def entry_line(chat, state):
+def entry_line(chat, state, via=""):
     shown = launch_summary(chat)
     provider = f"{chat['provider']} {shown}" if shown else chat["provider"]
+    state = f"{state} via {via}" if via else state
     return f"{state:<9}  {provider:<6}  {chat['name']}  {home_path(chat['folder'])}"
 
 
@@ -555,14 +644,17 @@ def restore_command(args, pane):
         print("No saved chats", file=sys.stderr)
         return 1
     if args:
+        vias = launcher_vias(plan)
         for chat, state in plan["entries"]:
             shown = launch_summary(chat)
-            print(f"{state:<9} {chat['provider']}{' ' + shown if shown else ''} {chat['name']} {chat['folder']}")
+            via = f" via {vias[id(chat)]}" if id(chat) in vias else ""
+            print(f"{state + via:<9} {chat['provider']}{' ' + shown if shown else ''} {chat['name']} {chat['folder']}")
         return 0
     results = restore_chats(plan)
     for chat, state, opened in results:
         word = "opened" if opened else "not opened" if state == "open" else state
-        print(f"{word:<10} {chat['provider']} {chat['name']} {chat['folder']}")
+        reason = plan.get("reasons", {}).get(id(chat))
+        print(f"{word:<10} {chat['provider']} {chat['name']} {chat['folder']}" + (f" · {reason}" if reason else ""))
     first = next((chat for chat, _, opened in results if opened), None)
     print(f"Opened {chat_count(sum(opened for _, _, opened in results))}")
     if first:

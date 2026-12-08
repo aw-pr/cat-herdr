@@ -319,3 +319,162 @@ class LaunchFlagTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LauncherTmux(Tmux):
+    def __init__(self, launcher=None, **options):
+        super().__init__(**options)
+        self.launcher, self.launched = launcher, []
+
+    def run(self, argv, **kwargs):
+        if argv[0] == "tmux":
+            return super().run(argv, **kwargs)
+        self.launched.append((argv, kwargs))
+        return self.launcher(argv, self)
+
+
+def creates(session, *panes):
+    def launch(argv, tmux):
+        tmux.sessions.add(session)
+        tmux.created.extend(panes)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    return launch
+
+
+class LauncherTests(unittest.TestCase):
+    TABLE = '[restore.launchers]\nclf = "~/bin/tclf {base} --resume {session_id} --no-attach"\n'
+    chat = RestoreTests.chat
+    seed = RestoreTests.seed
+
+    def setUp(self):
+        RestoreTests.setUp(self)
+        env = patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / "config")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def configure(self, text):
+        path = Path(os.environ["XDG_CONFIG_HOME"]) / "cat-herdr" / "config.toml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def tmux(self, launcher=None, **options):
+        tmux = LauncherTmux(launcher, **options)
+        for target in (patch.object(subprocess, "run", side_effect=tmux.run),
+                       patch.object(saved.time, "sleep", side_effect=tmux.sleeps.append)):
+            target.start()
+            self.addCleanup(target.stop)
+        return tmux
+
+    def restore(self):
+        plan = saved.restore_plan([], {})
+        return saved.restore_chats(plan), plan
+
+    def test_a_matching_suffix_runs_the_command_without_a_shell_and_marks_the_first_pane(self):
+        self.configure(self.TABLE)
+        self.seed([self.chat("claude", A, "jev-clf", "a", "one")])
+        tmux = self.tmux(creates("jev-clf", "%70", "%71"))
+        results, _ = self.restore()
+        (argv, kwargs), = tmux.launched
+        self.assertEqual(argv, [str(self.home / "bin" / "tclf"), "jev", "--resume", A, "--no-attach"])
+        self.assertEqual((kwargs["cwd"], kwargs["timeout"], kwargs.get("shell")), (str(self.home / "a"), 20, None))
+        self.assertEqual(tmux.marks, {"%70": f"claude:{A}"})
+        self.assertEqual(tmux.sleeps, [1])
+        self.assertNotIn("new-session", tmux.changes())
+        self.assertEqual([opened for _, _, opened in results], [True])
+
+    def test_names_that_do_not_match_open_the_built_in_way(self):
+        self.configure(self.TABLE)
+        self.seed([self.chat("claude", A, "web", "a", "one"), self.chat("claude", B, "-clf", "b", "two"),
+                   self.chat("claude", C, "jevclf", "c", "three")])
+        tmux = self.tmux(creates("x"))
+        self.restore()
+        self.assertEqual(tmux.launched, [])
+        self.assertEqual(tmux.changes().count("new-session"), 3)
+
+    def test_the_first_chat_of_a_session_uses_the_launcher_and_the_rest_a_window(self):
+        self.configure(self.TABLE)
+        self.seed([self.chat("claude", A, "jev-clf", "a", "one"), self.chat("claude", B, "jev-clf", "b", "two")])
+        tmux = self.tmux(creates("jev-clf", "%70"))
+        self.restore()
+        self.assertEqual(len(tmux.launched), 1)
+        self.assertEqual(tmux.changes(), ["set-option", "new-window", "set-option"])
+
+    def test_an_existing_session_never_uses_the_launcher(self):
+        self.configure(self.TABLE)
+        self.seed([self.chat("claude", A, "jev-clf", "a", "one")])
+        tmux = self.tmux(creates("jev-clf", "%70"), sessions={"jev-clf"})
+        self.restore()
+        self.assertEqual(tmux.launched, [])
+        self.assertEqual(tmux.changes(), ["new-window", "set-option"])
+
+    def test_placeholders_and_quoted_words(self):
+        self.configure('[restore.launchers]\nclf = "tool {name} {folder} {provider} {session_id} {base} --label \'two words\'"\n')
+        self.seed([self.chat("codex", B, "cx-clf", "b", "two")])
+        tmux = self.tmux(creates("cx-clf", "%70"))
+        self.restore()
+        self.assertEqual(tmux.launched[0][0],
+                         ["tool", "cx-clf", str(self.home / "b"), "codex", B, "cx", "--label", "two words"])
+
+    def test_failures_do_not_open_and_the_chat_is_not_opened_by_cat_herdr(self):
+        self.configure(self.TABLE)
+        self.seed([self.chat("claude", A, "jev-clf", "a", "one")])
+        failures = {
+            "exit": (lambda argv, tmux: subprocess.CompletedProcess(argv, 3, "", "warming up\nno such model: zz\n"),
+                     "no such model: zz"),
+            "silent exit": (lambda argv, tmux: subprocess.CompletedProcess(argv, 3, "", ""), "launcher exited 3"),
+            "no session": (lambda argv, tmux: subprocess.CompletedProcess(argv, 0, "", ""), "launcher left no tmux session"),
+        }
+        for label, (launch, reason) in failures.items():
+            with self.subTest(label):
+                tmux = self.tmux(launch)
+                results, plan = self.restore()
+                self.assertEqual([opened for _, _, opened in results], [False])
+                self.assertEqual(plan["reasons"][id(results[0][0])], reason)
+                self.assertEqual(tmux.changes(), [])
+        for error in (subprocess.TimeoutExpired(["x"], 20), FileNotFoundError(2, "No such file")):
+            with self.subTest(type(error).__name__):
+                def launch(argv, tmux, error=error):
+                    raise error
+                tmux = self.tmux(launch)
+                results, _ = self.restore()
+                self.assertEqual([opened for _, _, opened in results], [False])
+                self.assertEqual(tmux.changes(), [])
+
+    def test_a_pane_that_closes_within_the_second_is_not_opened(self):
+        self.configure(self.TABLE)
+        self.seed([self.chat("claude", A, "jev-clf", "a", "one")])
+        self.tmux(creates("jev-clf", "%70"), closes={"%70"})
+        results, _ = self.restore()
+        self.assertEqual([opened for _, _, opened in results], [False])
+
+    def test_a_bad_command_at_restore_is_not_opened_with_that_reason(self):
+        self.configure(self.TABLE)
+        self.seed([self.chat("claude", A, "jev-clf", "a", "one")])
+        tmux = self.tmux(creates("jev-clf", "%70"))
+        with patch.object(saved, "configured_launchers", return_value=(("clf", "tool {bogus}"),)):
+            results, plan = self.restore()
+        self.assertEqual(plan["reasons"][id(results[0][0])], "bad launcher command")
+        self.assertEqual((tmux.launched, tmux.changes()), ([], []))
+
+    def test_vias_name_only_chats_that_would_use_a_launcher(self):
+        self.configure(self.TABLE)
+        self.seed([self.chat("claude", A, "jev-clf", "a", "one"), self.chat("claude", B, "jev-clf", "b", "two"),
+                   self.chat("claude", C, "web", "c", "three")])
+        tmux = self.tmux(creates("x"))
+        plan = saved.restore_plan([], {})
+        vias = saved.launcher_vias(plan)
+        self.assertEqual([vias.get(id(chat)) for chat, _ in plan["entries"]], ["clf", None, None])
+        self.assertEqual((tmux.launched, tmux.changes()), ([], []))
+        self.assertIn("via clf", saved.entry_line(plan["entries"][0][0], "open", "clf"))
+
+    def test_no_table_changes_nothing(self):
+        self.seed([self.chat("claude", A, "jev-clf", "a", "one")])
+        tmux = self.tmux(creates("x"))
+        self.assertEqual(saved.launcher_vias(saved.restore_plan([], {})), {})
+        self.restore()
+        self.assertEqual((tmux.launched, tmux.changes()), ([], ["new-session", "set-option"]))
+
+    def test_longest_suffix_wins(self):
+        launchers = (("cl", "short"), ("clf", "long"))
+        self.assertEqual(saved.chat_launcher({"tmux_session": "jev-clf"}, launchers), ("clf", "long"))
+        self.assertEqual(saved.chat_launcher({"tmux_session": "jev-cl"}, launchers), ("cl", "short"))

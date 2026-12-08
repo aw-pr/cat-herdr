@@ -12,6 +12,7 @@ from pathlib import Path
 
 INTEGRATION_KEYS = {"cctop", "autometta", "subscription_usage"}
 INTEGRATIONS_HEADER = re.compile(r"[ \t]*\[[ \t]*integrations[ \t]*\][ \t]*(?:#[^\r]*)?\r?")
+LAUNCHER_SUFFIX = re.compile(r"[A-Za-z0-9_]{1,16}")
 BOOLEAN_LINE = re.compile(r"[ \t]*([a-z_]+)[ \t]*=[ \t]*(true|false)[ \t]*(?:#[^\r]*)?\r?")
 
 
@@ -21,6 +22,7 @@ class Settings:
     cctop: bool = True
     autometta: bool = True
     subscription_usage: bool = False
+    launchers: tuple = ()
 
 
 class ConfigError(ValueError):
@@ -34,8 +36,28 @@ def config_path():
     return base / "cat-herdr" / "config.toml"
 
 
+def parse_launchers(table):
+    """((suffix, command), ...) from [restore.launchers]; the command is checked but kept as written."""
+    from .saved import launcher_words
+
+    if not isinstance(table, dict):
+        raise ConfigError("restore.launchers must be a TOML table")
+    launchers = []
+    for key, value in table.items():
+        if not LAUNCHER_SUFFIX.fullmatch(key):
+            raise ConfigError(f"restore.launchers.{key}: the key must be 1 to 16 letters, digits or _")
+        if not isinstance(value, str) or not value:
+            raise ConfigError(f"restore.launchers.{key} must be a non-empty string")
+        try:
+            launcher_words(value)
+        except ValueError as error:
+            raise ConfigError(f"restore.launchers.{key}: {error}") from error
+        launchers.append((key, value))
+    return tuple(launchers)
+
+
 def parse_settings(data):
-    sections = {"display": {"preview"}, "integrations": INTEGRATION_KEYS}
+    sections = {"display": {"preview"}, "integrations": INTEGRATION_KEYS, "restore": {"launchers"}}
     for section, values in data.items():
         if section not in sections:
             raise ConfigError(f"unknown section or key {section!r}")
@@ -53,7 +75,8 @@ def parse_settings(data):
     for key, value in integrations.items():
         if not isinstance(value, bool):
             raise ConfigError(f"integrations.{key} must be true or false")
-    return Settings(preview=preview, **integrations)
+    launchers = parse_launchers(data["restore"]["launchers"]) if "launchers" in data.get("restore", {}) else ()
+    return Settings(preview=preview, launchers=launchers, **integrations)
 
 
 def _parse_toml(source):
