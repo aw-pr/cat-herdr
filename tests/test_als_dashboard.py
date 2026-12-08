@@ -155,7 +155,7 @@ class SaveChatsTests(unittest.TestCase):
             (None, "feed-id", "/project"),
             (b"\xff", "feed-id", "/project"),
             (b"[]", "feed-id", "/project"),
-            (b'{"cwd":"/registry"}', "feed-id", "/registry"),
+            (b'{"cwd":"/registry"}', "feed-id", "/project"),
             (b'{"sessionId":"registry-id"}', "registry-id", "/project"),
             (b'{"sessionId":"registry-id","cwd":"/registry"}', "registry-id", "/registry"),
         ):

@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -11,9 +12,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import native
+from .als_tmux import output
 
 MARK = "@cat-herdr-chat"
 PROGRAMS = {"claude": "claude", "codex": "codex"}
+ROLLOUT_NAME = re.compile(r"-([0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})\.jsonl$")
 OPEN_COMMANDS = {"claude": ("claude", "--resume"), "codex": ("codex", "resume")}
 
 
@@ -26,6 +29,30 @@ def claude_session(pid):
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def process_ids(pane):
+    """The pane's own pid then its descendants, leaving out anything that is not a pid."""
+    descendants = pane.get("descendants")
+    ids = [pane.get("pid"), *(descendants if isinstance(descendants, (list, tuple)) else ())]
+    return [pid for pid in ids if type(pid) is int and pid > 0]
+
+
+def claude_registry(pane):
+    """The first registry file of the pane's process or its descendants that holds a session id."""
+    for pid in process_ids(pane):
+        data = claude_session(pid)
+        if isinstance(data.get("sessionId"), str) and data["sessionId"]:
+            return data
+    return {}
+
+
+def resume_id(args):
+    """The session id after `resume` on a Codex command line, "" when there is none."""
+    words = [word for word in args if isinstance(word, str)] if isinstance(args, (list, tuple)) else []
+    if "resume" not in words:
+        return ""
+    return next((found for word in words[words.index("resume") + 1:] if (found := native.identifier(word))), "")
 
 
 def tmux_server(pane):
@@ -87,15 +114,67 @@ def row_chat(row, record, marks=None):
     pane = row["tmux"]
     source = record.get("source") or pane.get("source") or ""
     provider = "claude" if source == "cc" else source
-    registry = claude_session(pane.get("pid")) if provider == "claude" else {}
-    session_id = registry.get("sessionId")
-    if not isinstance(session_id, str) or not session_id:
-        session_id = native.identifier(record.get("harness_session_id"))
+    registry = claude_registry(pane) if provider == "claude" else {}
+    session_id = registry.get("sessionId") or native.identifier(record.get("harness_session_id"))
+    if not session_id and provider == "codex":
+        session_id = resume_id(pane.get("args"))
     if not session_id and marks:
         marked_provider, _, marked = (marks.get(pane.get("pane")) or "").partition(":")
         if marked_provider == provider:
             session_id = native.identifier(marked)
     return provider, session_id, registry
+
+
+def codex_sessions_dir():
+    configured = os.environ.get("CODEX_HOME")
+    return (Path(configured) if configured else Path.home() / ".codex") / "sessions"
+
+
+def open_session_files(pids):
+    """{pid: [session file path]} for the Codex session files these processes hold open."""
+    sessions = codex_sessions_dir()
+    prefixes = {str(sessions) + os.sep, os.path.realpath(sessions) + os.sep}
+    held, current = {}, None
+    for line in output("lsof", "-Fn", "-p", ",".join(map(str, pids))).splitlines():
+        if line.startswith("p") and line[1:].isdecimal():
+            current = int(line[1:])
+        elif line.startswith("n") and current is not None:
+            name = line[1:]
+            if name.startswith(tuple(prefixes)) and ROLLOUT_NAME.search(name):
+                held.setdefault(current, []).append(name)
+    return held
+
+
+def file_session(path):
+    """(session id, working folder) of a Codex session file named for its id; the id is "" when the name has none."""
+    named = ROLLOUT_NAME.search(path)
+    session_id = native.identifier(named.group(1)) if named else ""
+    if not session_id:
+        return "", ""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as stream:
+            first = json.loads(stream.readline())
+        folder = first["payload"]["cwd"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return session_id, ""
+    return session_id, folder if isinstance(folder, str) else ""
+
+
+def open_file_chats(wanted):
+    """{index: (session id, folder)} for the Codex chats whose open session files agree on one id.
+
+    wanted is [(index, pane)]; one lsof runs for all of them.
+    """
+    pids = {pid for _, pane in wanted for pid in process_ids(pane)}
+    held = open_session_files(sorted(pids)) if pids else {}
+    found = {}
+    for index, pane in wanted:
+        files = [(file_session(path)) for pid in process_ids(pane) for path in held.get(pid, ())]
+        files = [file for file in files if file[0]]
+        if len({session_id for session_id, _ in files}) == 1:
+            session_id = files[0][0]
+            found[index] = (session_id, next((folder for found_id, folder in files if folder), ""))
+    return found
 
 
 def save_chats(rows, records, *, automatic_plan=None):
@@ -104,6 +183,7 @@ def save_chats(rows, records, *, automatic_plan=None):
     server = ""
     marks = automatic_plan.get("marks") if automatic_plan is not None else None
     live = set()
+    found = []
     for row in sorted((row for row in rows if row.get("tmux")), key=pane_order):
         pane = row["tmux"]
         record = records.get(row["key"], {})
@@ -111,20 +191,30 @@ def save_chats(rows, records, *, automatic_plan=None):
         # without enough information to attribute a tmux mark to its pane.
         can_read_mark = automatic_plan is None or bool(tmux_server(pane))
         provider, session_id, registry = row_chat(row, record, marks if can_read_mark else None)
+        if provider in ("claude", "codex") and not session_id and can_read_mark and marks is None and path.exists():
+            marks = pane_marks()
+            provider, session_id, registry = row_chat(row, record, marks)
+        found.append([row, provider, session_id, registry, ""])
+
+    wanted = [(index, item[0]["tmux"]) for index, item in enumerate(found)
+              if item[1] == "codex" and not item[2] and process_ids(item[0]["tmux"])]
+    if wanted:
+        for index, (session_id, folder) in open_file_chats(wanted).items():
+            found[index][2], found[index][4] = session_id, folder
+
+    for row, provider, session_id, registry, file_folder in found:
+        pane = row["tmux"]
+        record = records.get(row["key"], {})
         chat = dict(provider=provider, tmux_session=pane.get("session") or "", name=row["name"])
         if provider not in ("claude", "codex"):
             not_saved.append(dict(chat, reason="provider not covered"))
             continue
-
-        if not session_id and can_read_mark and marks is None and path.exists():
-            marks = pane_marks()
-            provider, session_id, registry = row_chat(row, record, marks)
         if not session_id:
             not_saved.append(dict(chat, reason="no session id"))
             continue
 
         live.add(f"{provider}:{session_id}")
-        folders = (registry.get("cwd"), record.get("project_path"), pane.get("cwd"))
+        folders = (registry.get("cwd"), record.get("project_path"), file_folder, pane.get("cwd"))
         folder = next((value for value in folders if isinstance(value, str) and os.path.isabs(value)), "")
         if not folder:
             not_saved.append(dict(chat, reason="no folder"))

@@ -37,6 +37,36 @@ def output(*args):
         return ""
 
 
+# BSD ps cuts every column but the last to its heading's width, and a blank heading is
+# 16 characters: a long comm would lose its path. Naming comm with a wide heading keeps it whole.
+PS_COLUMNS = "pid=,pgid=,tpgid=,tty=,comm=" + "_" * 256 + ",ppid=,args="
+# pid pgid tpgid tty comm, then the parent pid and the command line when ps gave them.
+PS_ROW = re.compile(r"(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.*?)(?:\s+(\d+)(?:\s+(.*))?)?$")
+PACKAGE_PATHS = (("/@anthropic-ai/claude-code/", "cc"), ("/@openai/codex/", "codex"))
+
+
+def command_line_source(words):
+    """cc or codex when the first or second word of a command line names that agent, else ""."""
+    for position, word in enumerate(words[:2]):
+        name = Path(word).name
+        if name in ("claude", "codex"):
+            return PROVIDER_COMMANDS[name]
+        if position == 1:
+            for fragment, source in PACKAGE_PATHS:
+                if fragment in word:
+                    return source
+    return ""
+
+
+def descendants_of(pid, children, depth=4):
+    """Process ids below pid, breadth first, at most depth levels down."""
+    found, level = [], [pid]
+    for _ in range(depth):
+        level = [child for parent in level for child in sorted(children.get(parent, ()))]
+        found.extend(level)
+    return tuple(found)
+
+
 def agent_panes(records=()):
     fields = ("socket_path", "pid", "pane_id", "pane_tty", "session_name", "window_index",
               "pane_index", "@agent", "pane_current_path", "pane_title", "pane_dead")
@@ -56,13 +86,19 @@ def agent_panes(records=()):
     # Use the terminal's foreground process group; background jobs don't own the pane.
     agents = {}
     foreground_pids = {}
-    for line in output("ps", "-axo", "pid=,pgid=,tpgid=,tty=,comm=").splitlines():
-        parts = line.strip().split(None, 4)
-        if len(parts) != 5:
+    command_lines = {}
+    children = {}
+    for line in output("ps", "-axo", PS_COLUMNS).splitlines():
+        row = PS_ROW.match(line.strip())
+        if not row or not row[1].isdecimal():
             continue
-        pid, group, foreground, tty, exe = parts
+        pid, group, foreground, tty, exe, parent, command = row.groups()
+        words = (command or "").split()
+        command_lines[int(pid)] = words
+        if parent:
+            children.setdefault(int(parent), []).append(int(pid))
         binary = Path(exe).name
-        if group != foreground or tty in ("?", "??") or not pid.isdecimal():
+        if group != foreground or tty in ("?", "??"):
             continue
         tty = tty.removeprefix("/dev/")
         pid = int(pid)
@@ -70,6 +106,7 @@ def agent_panes(records=()):
         source = PROVIDER_COMMANDS.get(binary)
         if "/claude/versions/" in exe:
             source = "cc"
+        source = source or command_line_source(words)
         if not source:
             continue
         if tty not in agents or str(pid) == group:
@@ -94,7 +131,8 @@ def agent_panes(records=()):
         panes[pane] = dict(key=f"tmux:{socket}:{server}:{pane}:{pid}", socket=socket, pane=pane,
                            tty=tty, pid=pid, source=source, cwd=cwd, title=title, session=session,
                            tag=tag, name=tag or session, address=f"{session}:{win}.{index}",
-                           foreground_pids=tuple(sorted(live_pids)))
+                           foreground_pids=tuple(sorted(live_pids)),
+                           args=command_lines.get(pid, []), descendants=descendants_of(pid, children))
     session_counts = Counter(p["session"] for p in panes.values())
     for p in panes.values():
         if not p["tag"] and session_counts[p["session"]] > 1:

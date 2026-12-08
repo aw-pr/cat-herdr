@@ -151,7 +151,8 @@ REPO_TREE_HELP = ("Repository tree", (
 ))
 SAVE_HELP = ("Save and restore", (
     ("S", "Save Claude Code and Codex chats with a tmux pane so you can reopen them after a reboot."),
-    ("", "A Codex chat is saved only when a status feed reports it. Press s in Help to set one up."),
+    ("", "A Codex chat's id comes from its status feed, its command line or the session file it has open."),
+    ("", "A status feed is the surest. Press s in Help to set one up."),
     ("", "OpenCode and Pi chats are skipped. The file is in Cat Herdr's state directory."),
     ("", "The dashboard saves automatically when it starts, when it quits and every half hour."),
     ("", "After a reboot it keeps the earlier save until you restore the waiting chats with R "

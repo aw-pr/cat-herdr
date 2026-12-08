@@ -151,8 +151,9 @@ an exited chat.
 | `R` | On the Agents page, list the saved chats and what each would do. `y` reopens them, `Esc` goes back. |
 
 Save Claude Code and Codex chats so you can reopen them after a reboot.
-A Codex chat is saved only when a status feed reports it. Press `s` in Help
-to set one up. OpenCode and Pi chats are skipped. The file is
+A Codex chat's id comes from its status feed, its command line or the
+session file it has open. A status feed is the surest; press `s` in Help to
+set one up. OpenCode and Pi chats are skipped. The file is
 `saved-chats.json` in Cat Herdr's state directory.
 
 The dashboard saves automatically when it starts, when it quits and every
