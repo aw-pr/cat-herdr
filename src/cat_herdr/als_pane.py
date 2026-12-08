@@ -5,6 +5,7 @@ import curses
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -94,6 +95,8 @@ DETACH_HELP = ("prefix d", "detach an attached tmux view and return here; the ag
                            "The prefix is Ctrl-b by default.")
 BACK_TMUX_HELP = ("Go back", (BACK_HELP[1][0], DETACH_HELP, *BACK_HELP[1][1:]))
 TMUX_HELP = ("Tmux", (
+    ("", "Inside tmux 3.2 or later, Enter opens the agent in a popup over Cat Herdr; prefix d closes it and "
+         'returns here. To switch to the agent instead, set jump = "switch" under [tmux] in the settings file.'),
     ("prefix L", "last session, after switching within tmux"),
     ("prefix l", "last window"),
     ("prefix ;", "last pane"),
@@ -472,21 +475,84 @@ def session_snapshot(cctop=True):
     return rows, records, empty
 
 
-def focus_session(row):
+def nested_attach(tmux, target):
+    """argv for a second client of the server `tmux` names, to run from inside tmux."""
+    return ["env", "-u", "TMUX", "-u", "TMUX_PANE", *tmux, "attach-session", "-t", target]
+
+
+def tmux_has_popups():
+    """Whether this tmux is 3.2 or later, the first with display-popup; an unreadable version is older."""
+    try:
+        told = subprocess.run(["tmux", "-V"], capture_output=True, text=True)
+    except OSError:
+        return False
+    found = re.search(r"(\d+)\.(\d+)", told.stdout) if told.returncode == 0 else None
+    return bool(found) and (int(found[1]), int(found[2])) >= (3, 2)
+
+
+def caller_client(tmux, caller):
+    """tty of the most recently active client whose active pane is the caller's, or None."""
+    clients = output(*tmux, "list-clients", "-t", caller,
+                     "-F", "#{pane_id} #{client_activity} #{client_tty}").splitlines()
+    visible = [line.split() for line in clients if line.startswith(caller + " ")]
+    return max(visible, key=lambda c: int(c[1]))[2] if visible else None
+
+
+def own_tmux():
+    """tmux argv for the server the dashboard runs in, or None when its socket cannot be told."""
+    parts = os.environ.get("TMUX", "").rsplit(",", 2)
+    socket = parts[0] if len(parts) == 3 else output("tmux", "display-message", "-p", "#{socket_path}").strip()
+    return ["tmux", "-S", socket] if socket else None
+
+
+def popup_jump(settings, target, *, tmux=None, tty=None, select=False, fresh=False):
+    """Show target in a tmux popup over the caller's own client and wait until it closes.
+
+    Returns the status-line message, "" after a clean close or detach. Returns None when
+    the caller should switch-client as before: by setting, on a tmux without popups,
+    without a client on the caller's pane, when a step before the popup fails, or for a
+    target in the caller's own session, where a popup would mirror the dashboard or move
+    its window. Without `tmux` the target is on the dashboard's own server. `select` shows
+    a target pane in its own session first; `fresh` marks a session just created, which
+    cannot be the caller's.
+    """
+    caller = os.environ.get("TMUX_PANE")
+    if not caller or settings.tmux_jump == "switch" or not tmux_has_popups():
+        return None
+    tmux = tmux or own_tmux()
+    tty = tty or (caller_client(tmux, caller) if tmux else None)
+    if not tty:
+        return None
+    if not fresh:
+        here, there = (output(*tmux, "display-message", "-p", "-t", place, "#{session_id}").strip()
+                       for place in (caller, target))
+        if not here or not there or here == there:
+            return None
+    if select:
+        for step in ("select-window", "select-pane"):
+            if subprocess.run([*tmux, step, "-t", target], capture_output=True).returncode:
+                return None
+    # Not run_in_terminal: tmux draws the popup over the dashboard, whose screen stays as it is.
+    popup = subprocess.run([*tmux, "display-popup", "-c", tty, "-E", "-w", "90%", "-h", "90%",
+                            shlex.join(nested_attach(tmux, target))], capture_output=True)
+    return "" if popup.returncode == 0 else "Could not open tmux popup"
+
+
+def focus_session(row, settings=Settings()):
     pane = row.get("tmux")
     if not pane:
         return "No live tmux pane for this session"
     caller = os.environ.get("TMUX_PANE")
     if caller:
         command = ["tmux", "-S", pane["socket"]]
-        clients = output(*command, "list-clients", "-t", caller,
-                         "-F", "#{pane_id} #{client_activity} #{client_tty}").splitlines()
-        visible = [line.split() for line in clients if line.startswith(caller + " ")]
-        if visible:
-            tty = max(visible, key=lambda c: int(c[1]))[2]
+        tty = caller_client(command, caller)
+        if not tty:
+            return "Attach to this pane to jump"
+        message = popup_jump(settings, pane["pane"], tmux=command, tty=tty, select=True)
+        if message is None:
             result = subprocess.run(command + ["switch-client", "-c", tty, "-t", pane["pane"]], capture_output=True)
-            return "" if result.returncode == 0 else "Could not switch tmux panes"
-        return "Attach to this pane to jump"
+            message = "" if result.returncode == 0 else "Could not switch tmux panes"
+        return message
     return attach_here(["tmux", "-S", pane["socket"]], pane["pane"])
 
 
@@ -544,7 +610,7 @@ def process_gone(pid):
     return False
 
 
-def open_chat_in_tmux(identity, record):
+def open_chat_in_tmux(identity, record, settings=Settings()):
     provider, sid = identity
     gone = process_gone(record.get("pid"))
     if provider == "cc":
@@ -561,8 +627,11 @@ def open_chat_in_tmux(identity, record):
         if created.returncode or not target:
             return "Could not create tmux session"
         if os.environ.get("TMUX_PANE"):
-            switch = subprocess.run(["tmux", "switch-client", "-t", target], capture_output=True)
-            return "" if switch.returncode == 0 else "Could not switch tmux session"
+            message = popup_jump(settings, target, fresh=True)
+            if message is None:
+                switch = subprocess.run(["tmux", "switch-client", "-t", target], capture_output=True)
+                message = "" if switch.returncode == 0 else "Could not switch tmux session"
+            return message
         return attach_here(["tmux"], target)
     except OSError:
         return "Could not open tmux session"
@@ -1247,7 +1316,7 @@ def paint_session_rows(line, items, selected, chats, palette, width, stride, now
         line(y, attachment_x, attachment, attachment_ink(item, palette))
 
 
-def manage_sessions(screen, palette, cctop=True, preselect=None, *, list_views=None):
+def manage_sessions(screen, palette, cctop=True, preselect=None, *, list_views=None, settings=Settings()):
     caller = os.environ.get("TMUX_PANE")
     previous = {}
     geometry = None
@@ -1350,8 +1419,10 @@ def manage_sessions(screen, palette, cctop=True, preselect=None, *, list_views=N
                 pending = selected, sessions[selected]["name"]
         elif selected and key in (curses.KEY_ENTER, 10, 13):
             if caller:
-                result = subprocess.run(["tmux", "switch-client", "-t", selected], capture_output=True, text=True)
-                notice = result.stderr.strip()
+                notice = popup_jump(settings, selected)
+                if notice is None:
+                    result = subprocess.run(["tmux", "switch-client", "-t", selected], capture_output=True, text=True)
+                    notice = result.stderr.strip()
             else:
                 notice = attach_here(["tmux"], selected)
                 geometry = None
@@ -1385,8 +1456,7 @@ def split_session(row, screen):
             return "Could not create a dashboard session"
         host, caller = created.stdout.split()
     direction = "-h" if width >= 2 * height else "-v"
-    split = subprocess.run(tmux + ["split-window", direction, "-t", caller, "env", "-u", "TMUX",
-                           "-u", "TMUX_PANE", *tmux, "attach-session", "-t", pane["pane"]],
+    split = subprocess.run(tmux + ["split-window", direction, "-t", caller, *nested_attach(tmux, pane["pane"])],
                            capture_output=True, text=True)
     if split.returncode:
         if host:
@@ -3769,7 +3839,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 record = latest.get(chat_key, {})
                 if reopen_identity(record) == identity and any(row["key"] == chat_key and not row.get("tmux")
                                                                for row in current["agents"]):
-                    message = open_chat_in_tmux(identity, record)
+                    message = open_chat_in_tmux(identity, record, settings)
                 else:
                     message = "Chat no longer available"
                 preview.clear()
@@ -3872,7 +3942,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 pane = rows[selected].get("tmux")
                 if pane:
                     preselect = pane.get("session")
-            if manage_sessions(screen, palette, settings.cctop, preselect, list_views=list_views) == "quit":
+            if manage_sessions(screen, palette, settings.cctop, preselect, list_views=list_views,
+                               settings=settings) == "quit":
                 return
             screen.clearok(True)
             message = ""
@@ -4024,7 +4095,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             if not target:
                 message = "Selection is no longer active"
             elif section == "agents":
-                message = split_session(target, screen) if key == ord("n") else focus_session(target)
+                message = split_session(target, screen) if key == ord("n") else focus_session(target, settings)
             preview.clear()
             screen.clearok(True)
             refresh_at = 0

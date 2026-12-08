@@ -58,7 +58,9 @@ cat-herdr
 
 Press `Enter` to jump into the session. From a plain terminal, tmux's prefix
 then `d` (`Ctrl-b` `d` by default) brings you back and leaves the agent
-running. Press `?` for the keys and `q` to quit.
+running. When the dashboard itself runs inside tmux 3.2 or later, the session
+opens in a popup over it and the same keys close the popup. Press `?` for the
+keys and `q` to quit.
 
 With no agent running, the dashboard says so and waits. It refreshes every
 two seconds. If tmux is not installed, `cat-herdr` tells you.
@@ -292,6 +294,14 @@ Stock tmux return keys apply inside the dashboard's own panes: prefix then
 `d` to detach (the agent keeps running), prefix then `L` for the last
 session, prefix then `l` for the last window, prefix then `;` for the last
 pane. Check your own bindings with `tmux list-keys -T prefix`.
+
+Inside tmux 3.2 or later, `Enter` or a click on a chat, `Enter` in Manage
+sessions (`m`) and `y` on a reopened chat open the session in a popup over
+the dashboard. Prefix then `d` closes the popup, and the dashboard is on the
+page and row you left. A chat in the dashboard's own tmux session is switched to
+instead, as is every chat on an older tmux. To switch every time, put
+`jump = "switch"` under `[tmux]` in your settings file; see
+[the configuration guide](docs/ai-configuration.md).
 
 ## Optional integrations
 

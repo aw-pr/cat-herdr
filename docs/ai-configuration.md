@@ -21,6 +21,9 @@ preview = "open"
 cctop = false
 autometta = false
 subscription_usage = false
+
+[tmux]
+jump = "switch"
 ```
 
 - `display.preview` defaults to `"hidden"`. `"open"` shows the preview as soon
@@ -43,6 +46,15 @@ subscription_usage = false
   The line is hidden below five rows. Press uppercase `U` on Agents or Runs
   for all reported windows, local reset times and observation times. Use
   the arrow keys to scroll and Esc to return.
+- `tmux.jump` defaults to `"popup"`. It applies when Cat Herdr itself runs
+  inside tmux 3.2 or later: `Enter` or a click on a chat, `Enter` on the
+  Sessions page and `y` on a reopened chat open it in a tmux popup over Cat
+  Herdr. Press the tmux prefix then `d` (`Ctrl-b` `d` by default) to close the
+  popup; Cat Herdr is on the page and row you left. `"switch"` moves your tmux
+  client to the chat instead. A chat in Cat Herdr's own tmux session is always
+  switched to, because a popup of that session would show Cat Herdr inside
+  itself, and so is every chat on a tmux older than 3.2, which has no popups.
+  Outside tmux the setting changes nothing: Cat Herdr attaches to the chat.
 
 ## Reopening chats through your own launcher
 

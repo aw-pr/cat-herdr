@@ -23,9 +23,9 @@ from als_runs import (active_runs, card_progress, failure_card, finished_runs, o
 from src.cat_herdr import saved
 from src.cat_herdr.als_pane import (OPEN_PROMPT, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SAVED_CHATS_HELP, SESSION_COLUMNS_HELP,
                                     AgentRepoTree, RunRepoTree, agent_row_fields,
-                                    card_cells, card_detail_lines, card_header_text, card_layout, chat_detail_fields,
+                                    caller_client, card_cells, card_detail_lines, card_header_text, card_layout, chat_detail_fields,
                                     card_row_text, card_status, card_try, edge_card_columns, last_turn, list_jump_numbers,
-                                    list_row_gutter, model_span, open_chat_in_tmux, run_row_models,
+                                    list_row_gutter, model_span, nested_attach, open_chat_in_tmux, popup_jump, run_row_models,
                                     paint_card_header, paint_card_row, paint_orchestrator_row, paint_subscription_header,
                                     paint_session_rows, read_tmux_sessions, reopen_identity, run_model_details, saved_chats_page,
                                     seat_states, select_node, session_caption, session_chats, show_settings, show_subscription_usage)
@@ -94,6 +94,8 @@ DETACH_HELP = ("prefix d", "detach an attached tmux view and return here; the ag
                            "The prefix is Ctrl-b by default.")
 BACK_TMUX_HELP = ("Go back", (BACK_HELP[1][0], DETACH_HELP, *BACK_HELP[1][1:]))
 TMUX_HELP = ("Tmux", (
+    ("", "Inside tmux 3.2 or later, Enter opens the agent in a popup over Cat Herdr; prefix d closes it and "
+         'returns here. To switch to the agent instead, set jump = "switch" under [tmux] in the settings file.'),
     ("prefix L", "last session, after switching within tmux"),
     ("prefix l", "last window"),
     ("prefix ;", "last pane"),
@@ -276,21 +278,21 @@ def session_snapshot(cctop=True):
     return rows, records, empty
 
 
-def focus_session(row):
+def focus_session(row, settings=Settings()):
     pane = row.get("tmux")
     if not pane:
         return "No live tmux pane for this session"
     caller = os.environ.get("TMUX_PANE")
     if caller:
         command = ["tmux", "-S", pane["socket"]]
-        clients = output(*command, "list-clients", "-t", caller,
-                         "-F", "#{pane_id} #{client_activity} #{client_tty}").splitlines()
-        visible = [line.split() for line in clients if line.startswith(caller + " ")]
-        if visible:
-            tty = max(visible, key=lambda c: int(c[1]))[2]
+        tty = caller_client(command, caller)
+        if not tty:
+            return "Attach to this pane to jump"
+        message = popup_jump(settings, pane["pane"], tmux=command, tty=tty, select=True)
+        if message is None:
             result = subprocess.run(command + ["switch-client", "-c", tty, "-t", pane["pane"]], capture_output=True)
-            return "" if result.returncode == 0 else "Could not switch tmux panes"
-        return "Attach to this pane to jump"
+            message = "" if result.returncode == 0 else "Could not switch tmux panes"
+        return message
     return attach_here(["tmux", "-S", pane["socket"]], pane["pane"])
 
 
@@ -563,7 +565,7 @@ def show_help(screen, page, settings=Settings(), *, autometta_available=False, l
             offset = page_offset(key, offset, max(1, capacity), last)
 
 
-def manage_sessions(screen, palette, cctop=True, preselect=None, *, list_views=None):
+def manage_sessions(screen, palette, cctop=True, preselect=None, *, list_views=None, settings=Settings()):
     caller = os.environ.get("TMUX_PANE")
     previous = {}
     geometry = None
@@ -666,8 +668,10 @@ def manage_sessions(screen, palette, cctop=True, preselect=None, *, list_views=N
                 pending = selected, sessions[selected]["name"]
         elif selected and key in (curses.KEY_ENTER, 10, 13):
             if caller:
-                result = subprocess.run(["tmux", "switch-client", "-t", selected], capture_output=True, text=True)
-                notice = result.stderr.strip()
+                notice = popup_jump(settings, selected)
+                if notice is None:
+                    result = subprocess.run(["tmux", "switch-client", "-t", selected], capture_output=True, text=True)
+                    notice = result.stderr.strip()
             else:
                 notice = attach_here(["tmux"], selected)
                 geometry = None
@@ -701,8 +705,7 @@ def split_session(row, screen):
             return "Could not create a dashboard session"
         host, caller = created.stdout.split()
     direction = "-h" if width >= 2 * height else "-v"
-    split = subprocess.run(tmux + ["split-window", direction, "-t", caller, "env", "-u", "TMUX",
-                           "-u", "TMUX_PANE", *tmux, "attach-session", "-t", pane["pane"]],
+    split = subprocess.run(tmux + ["split-window", direction, "-t", caller, *nested_attach(tmux, pane["pane"])],
                            capture_output=True, text=True)
     if split.returncode:
         if host:
@@ -2228,7 +2231,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 record = latest.get(chat_key, {})
                 if reopen_identity(record) == identity and any(row["key"] == chat_key and not row.get("tmux")
                                                                for row in current["agents"]):
-                    message = open_chat_in_tmux(identity, record)
+                    message = open_chat_in_tmux(identity, record, settings)
                 else:
                     message = "Chat no longer available"
                 preview.clear()
@@ -2331,7 +2334,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 pane = rows[selected].get("tmux")
                 if pane:
                     preselect = pane.get("session")
-            if manage_sessions(screen, palette, settings.cctop, preselect, list_views=list_views) == "quit":
+            if manage_sessions(screen, palette, settings.cctop, preselect, list_views=list_views,
+                               settings=settings) == "quit":
                 return
             screen.clearok(True)
             message = ""
@@ -2483,7 +2487,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             if not target:
                 message = "Selection is no longer active"
             elif section == "agents":
-                message = split_session(target, screen) if key == ord("n") else focus_session(target)
+                message = split_session(target, screen) if key == ord("n") else focus_session(target, settings)
             preview.clear()
             screen.clearok(True)
             refresh_at = 0

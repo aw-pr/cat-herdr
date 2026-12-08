@@ -23,6 +23,7 @@ class Settings:
     autometta: bool = True
     subscription_usage: bool = False
     launchers: tuple = ()
+    tmux_jump: str = "popup"
 
 
 class ConfigError(ValueError):
@@ -57,7 +58,7 @@ def parse_launchers(table):
 
 
 def parse_settings(data):
-    sections = {"display": {"preview"}, "integrations": INTEGRATION_KEYS, "restore": {"launchers"}}
+    sections = {"display": {"preview"}, "integrations": INTEGRATION_KEYS, "restore": {"launchers"}, "tmux": {"jump"}}
     for section, values in data.items():
         if section not in sections:
             raise ConfigError(f"unknown section or key {section!r}")
@@ -71,12 +72,15 @@ def parse_settings(data):
     preview = data.get("display", {}).get("preview", defaults.preview)
     if preview not in ("hidden", "open"):
         raise ConfigError('display.preview must be "hidden" or "open"')
+    jump = data.get("tmux", {}).get("jump", defaults.tmux_jump)
+    if jump not in ("popup", "switch"):
+        raise ConfigError('tmux.jump must be "popup" or "switch"')
     integrations = data.get("integrations", {})
     for key, value in integrations.items():
         if not isinstance(value, bool):
             raise ConfigError(f"integrations.{key} must be true or false")
     launchers = parse_launchers(data["restore"]["launchers"]) if "launchers" in data.get("restore", {}) else ()
-    return Settings(preview=preview, launchers=launchers, **integrations)
+    return Settings(preview=preview, launchers=launchers, tmux_jump=jump, **integrations)
 
 
 def _parse_toml(source):

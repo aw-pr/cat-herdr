@@ -62,6 +62,13 @@ class ConfigTests(unittest.TestCase):
             ('[integrations]\ncctop = "false"\n', "integrations.cctop"),
             ("[integrations]\nautometta = 1\n", "integrations.autometta"),
             ("[integrations]\nextra = true\n", "integrations.extra"),
+            ('[tmux]\njump = "popup"\n', None),
+            ('[tmux]\njump = "switch"\n', None),
+            ('[tmux]\njump = "float"\n', "tmux.jump"),
+            ('[tmux]\njump = ""\n', "tmux.jump"),
+            ("[tmux]\njump = 3\n", "tmux.jump"),
+            ("[tmux]\njump = true\n", "tmux.jump"),
+            ('[tmux]\nsize = "90%"\n', "tmux.size"),
             ("display = false\n", "display"),
             ("[unexpected]\n", "unexpected"),
             ("[display\n", "line 1"),
@@ -77,6 +84,21 @@ class ConfigTests(unittest.TestCase):
                     self.assertIn(str(self.path), result.stderr)
                     self.assertIn(field, result.stderr)
                 self.assertEqual(self.path.read_bytes(), contents.encode())
+
+    def test_the_tmux_jump_is_popup_unless_the_file_says_switch(self):
+        self.assertEqual(config.Settings().tmux_jump, "popup")
+        for contents, jump in (('[display]\npreview = "open"\n', "popup"), ('[tmux]\njump = "popup"\n', "popup"),
+                               ('[tmux]\njump = "switch"\n', "switch")):
+            with self.subTest(contents=contents):
+                self.write_config(contents)
+                self.assertEqual(config.load_settings(self.path).tmux_jump, jump)
+                with patch.object(curses, "wrapper") as wrapper:
+                    als_pane.show_pane()
+                self.assertEqual(wrapper.call_args.args[1].tmux_jump, jump)
+        self.write_config('[tmux]\njump = "float"\n')
+        with self.assertRaisesRegex(SystemExit, "tmux.jump"), patch.object(curses, "wrapper") as wrapper:
+            als_pane.show_pane()
+        wrapper.assert_not_called()
 
     def test_dashboard_reads_preview_setting_and_keys_override_it(self):
         pane = dict(key="agent", name="agent", source="codex", session="agent", address="agent:0.0")

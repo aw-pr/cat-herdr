@@ -32,6 +32,44 @@ from src.cat_herdr import native, saved
 from src.cat_herdr.usage import Usage, session_model, session_usage
 
 
+class RecordingTmux:
+    """Stands in for subprocess.run: answers what a jump reads from tmux and records every argv, so no server is reached."""
+
+    def __init__(self, version="tmux 3.8", version_code=0, clients="%9 200 /dev/ttys009\n%8 900 /dev/ttys021\n",
+                 sessions=None, socket="/tmp/own", created="", failing=()):
+        self.version, self.version_code, self.clients, self.socket = version, version_code, clients, socket
+        self.sessions = {"%9": "$1", "%7": "$2", "$2": "$2"} if sessions is None else sessions
+        self.created, self.failing, self.calls = created, failing, []
+
+    @staticmethod
+    def command(argv):
+        words = argv[3:] if argv[1:2] == ["-S"] else argv[1:]
+        return words[0] if words else ""
+
+    def __call__(self, argv, **options):
+        argv = list(argv)
+        self.calls.append(argv)
+        command, code, told = self.command(argv), 0, ""
+        if command == "-V":
+            code, told = self.version_code, "" if self.version_code else self.version + "\n"
+        elif command in self.failing:
+            code = 1
+        elif command == "list-clients":
+            told = self.clients
+        elif command == "display-message":
+            told = (self.socket if "socket_path" in argv[-1] else self.sessions.get(argv[-2], "")) + "\n"
+        elif command == "new-session":
+            told = self.created + "\n"
+        return subprocess.CompletedProcess(argv, code, told, "")
+
+    def of(self, *commands):
+        return [argv for argv in self.calls if self.command(argv) in commands]
+
+    def changes(self):
+        """Every command that is not a read."""
+        return [argv for argv in self.calls if self.command(argv) not in ("-V", "list-clients", "display-message")]
+
+
 def painted(screen, width):
     """The frame a Mock screen was sent, as one string per line."""
     lines = {}
@@ -2033,7 +2071,7 @@ class DashboardTests(unittest.TestCase):
                     launch.assert_not_called()
                     self.assertIn("no longer available", footers[-1])
                 else:
-                    launch.assert_called_once_with(("codex", "requested"), record)
+                    launch.assert_called_once_with(("codex", "requested"), record, pane.Settings(autometta=False))
                     self.assertIn("Opened", footers[-1])
 
     def test_only_supported_provider_ids_offer_enter(self):
@@ -2066,18 +2104,22 @@ class DashboardTests(unittest.TestCase):
         ]
         for source, pid, error, expected in cases:
             record = {"pid": pid, "project_path": "/example project"} if pid else {}
-            for caller, action in (("%1", "switch-client"), ("", "attach-session")):
-                with self.subTest(command=expected, caller=caller), patch.dict(os.environ, TMUX_PANE=caller), \
+            popup = ["tmux", "-S", "/tmp/own", "display-popup", "-c", "/dev/ttys009", "-E", "-w", "90%", "-h", "90%",
+                     "env -u TMUX -u TMUX_PANE tmux -S /tmp/own attach-session -t '$7'"]
+            for caller, jump, action in (("%9", "popup", popup), ("%9", "switch", ["tmux", "switch-client", "-t", "$7"]),
+                                         ("", "popup", ["tmux", "attach-session", "-t", "$7"])):
+                tmux = RecordingTmux(created="$7")
+                with self.subTest(command=expected, caller=caller, jump=jump), \
+                     patch.dict(os.environ, TMUX_PANE=caller, TMUX="/tmp/own,1,0" if caller else ""), \
                      patch.object(os, "kill", side_effect=error) as probe, \
                      patch.object(als_pane.curses, "def_prog_mode"), patch.object(als_pane.curses, "endwin"), \
-                     patch.object(als_pane.curses, "reset_prog_mode"), patch.object(subprocess, "run") as run:
-                    run.return_value = subprocess.CompletedProcess([], 0, "$7\n", "")
-                    self.assertEqual(als_pane.open_chat_in_tmux((source, "chat"), record), "")
-                    commands = [call.args[0] for call in run.call_args_list]
+                     patch.object(als_pane.curses, "reset_prog_mode"), patch.object(subprocess, "run", tmux):
+                    settings = als_pane.Settings(tmux_jump=jump)
+                    self.assertEqual(als_pane.open_chat_in_tmux((source, "chat"), record, settings), "")
                     cwd = record.get("project_path", str(Path.home()))
-                    self.assertEqual(commands, [
+                    self.assertEqual(tmux.changes(), [
                         ["tmux", "new-session", "-dP", "-F", "#{session_id}", "-c", cwd, *expected],
-                        ["tmux", action, "-t", "$7"],
+                        action,
                     ])
                     if pid:
                         probe.assert_called_once_with(pid, 0)
@@ -3526,6 +3568,228 @@ class DashboardTests(unittest.TestCase):
                 self.assertNotIn("detail", bodies[15])
                 run_proc.assert_not_called()
                 popen.assert_not_called()
+
+
+class PopupJumpTests(unittest.TestCase):
+    """Inside tmux 3.2 or later a jump opens a popup over the dashboard; otherwise it switches the client as before."""
+
+    AGENTS, OWN = ["tmux", "-S", "/tmp/agents"], ["tmux", "-S", "/tmp/own"]
+    ROW = dict(key="alpha", name="alpha", tmux=dict(socket="/tmp/agents", pane="%7", session="work"))
+    SWITCH = [*AGENTS, "switch-client", "-c", "/dev/ttys009", "-t", "%7"]
+
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, TMUX_PANE="%9", TMUX="/tmp/own,1,0"))
+
+    def popup(self, tmux, target):
+        nested = f"env -u TMUX -u TMUX_PANE {' '.join(tmux)} attach-session -t {target}"
+        return [*tmux, "display-popup", "-c", "/dev/ttys009", "-E", "-w", "90%", "-h", "90%", nested]
+
+    def focus(self, pane, tmux, settings=None, row=None):
+        with patch.object(subprocess, "run", tmux):
+            return pane.focus_session(row or self.ROW, *([settings] if settings else []))
+
+    def manage(self, pane, tmux, settings=None):
+        sessions = {"$1": dict(name="cat", attached="1", windows={}, pane="%9"),
+                    "$2": dict(name="work", attached="1", windows={}, pane="%7")}
+        screen = Mock()
+        screen.getmaxyx.return_value = (12, 60)
+        keys = iter([10, ord("b")])
+        footers = []
+
+        def read_key():
+            footers.append(next(c.args[2] for c in reversed(screen.addstr.call_args_list) if c.args[0] == 11))
+            return next(keys)
+
+        screen.getch.side_effect = read_key
+        with patch.object(pane, "tmux_sessions", return_value=(sessions, {"$1"})), \
+             patch.object(pane, "session_snapshot", return_value=([], {}, "")), \
+             patch.object(pane, "paint_window", return_value={}), patch.object(subprocess, "run", tmux):
+            pane.manage_sessions(screen, {}, preselect="work", **(dict(settings=settings) if settings else {}))
+        return footers[-1]
+
+    def test_the_nested_client_is_built_once_for_the_split_and_the_popup(self):
+        self.assertEqual(packaged_pane.nested_attach(self.AGENTS, "%7"),
+                         ["env", "-u", "TMUX", "-u", "TMUX_PANE", "tmux", "-S", "/tmp/agents", "attach-session", "-t", "%7"])
+        screen = Mock()
+        screen.getmaxyx.return_value = (18, 34)
+        for pane in PANES:
+            tmux = RecordingTmux(sessions={"%9": "$1 @1", "%7": "$2 @2"})
+            with self.subTest(module=pane.__name__), patch.object(subprocess, "run", tmux), \
+                 patch.object(packaged_pane, "nested_attach", return_value=["nested", "client"]) as built, \
+                 patch.object(als_pane, "nested_attach", built):
+                self.assertEqual(pane.split_session(self.ROW, screen), "Opened session in split")
+                self.assertEqual(tmux.changes(), [[*self.AGENTS, "split-window", "-v", "-t", "%9", "nested", "client"]])
+                built.assert_called_once_with(self.AGENTS, "%7")
+                tmux.calls.clear()
+                self.assertEqual(pane.focus_session(self.ROW), "")
+                self.assertEqual(tmux.changes()[-1][-1], "nested client")
+
+    def test_the_version_is_read_as_major_and_minor_integers(self):
+        for told, code, popups in (("tmux 3.8", 0, True), ("tmux 3.2", 0, True), ("tmux 3.2a", 0, True),
+                                   ("tmux 3.10", 0, True), ("tmux next-3.4", 0, True), ("tmux 4.0", 0, True),
+                                   ("tmux 10.0", 0, True), ("tmux 3.1", 0, False), ("tmux 3.1c", 0, False),
+                                   ("tmux 2.9", 0, False), ("tmux 1.8", 0, False), ("tmux master", 0, False),
+                                   ("", 0, False), ("tmux 3.8", 1, False)):
+            tmux = RecordingTmux(version=told, version_code=code)
+            with self.subTest(told=told, code=code), patch.object(subprocess, "run", tmux):
+                self.assertIs(packaged_pane.tmux_has_popups(), popups)
+                self.assertEqual(tmux.calls, [["tmux", "-V"]])
+        with patch.object(subprocess, "run", side_effect=FileNotFoundError("tmux")):
+            self.assertIs(packaged_pane.tmux_has_popups(), False)
+
+    def test_enter_on_an_agent_selects_its_pane_then_opens_the_popup_on_its_socket(self):
+        for pane in PANES:
+            tmux = RecordingTmux()
+            with self.subTest(module=pane.__name__):
+                self.assertEqual(self.focus(pane, tmux), "")
+                self.assertEqual(tmux.calls, [
+                    [*self.AGENTS, "list-clients", "-t", "%9", "-F", "#{pane_id} #{client_activity} #{client_tty}"],
+                    ["tmux", "-V"],
+                    [*self.AGENTS, "display-message", "-p", "-t", "%9", "#{session_id}"],
+                    [*self.AGENTS, "display-message", "-p", "-t", "%7", "#{session_id}"],
+                    [*self.AGENTS, "select-window", "-t", "%7"],
+                    [*self.AGENTS, "select-pane", "-t", "%7"],
+                    self.popup(self.AGENTS, "%7"),
+                ])
+
+    def test_a_popup_that_fails_says_so_and_never_switches(self):
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                tmux = RecordingTmux(failing=("display-popup",))
+                self.assertEqual(self.focus(pane, tmux), "Could not open tmux popup")
+                self.assertEqual(tmux.of("switch-client"), [])
+                tmux = RecordingTmux(failing=("display-popup",))
+                self.assertIn("Could not open tmux popup", self.manage(pane, tmux))
+                self.assertEqual(tmux.of("switch-client"), [])
+        tmux = RecordingTmux(failing=("display-popup",), created="$7")
+        with patch.object(subprocess, "run", tmux):
+            self.assertEqual(packaged_pane.open_chat_in_tmux(("codex", "chat"), {}), "Could not open tmux popup")
+        self.assertEqual(tmux.of("switch-client"), [])
+
+    def test_an_agent_jump_switches_as_before_when_a_popup_cannot_be_used(self):
+        cases = dict(
+            setting=(dict(), packaged_pane.Settings(tmux_jump="switch"), []),
+            old_tmux=(dict(version="tmux 3.1c"), None, []),
+            own_session=(dict(sessions={"%9": "$1", "%7": "$1"}), None, []),
+            caller_unknown=(dict(sessions={"%7": "$2"}), None, []),
+            target_unknown=(dict(sessions={"%9": "$1"}), None, []),
+            no_window=(dict(failing=("select-window",)), None, [[*self.AGENTS, "select-window", "-t", "%7"]]),
+            no_pane=(dict(failing=("select-pane",)), None, [[*self.AGENTS, "select-window", "-t", "%7"],
+                                                           [*self.AGENTS, "select-pane", "-t", "%7"]]),
+        )
+        for pane in PANES:
+            for name, (server, settings, attempted) in cases.items():
+                tmux = RecordingTmux(**server)
+                with self.subTest(module=pane.__name__, case=name):
+                    self.assertEqual(self.focus(pane, tmux, settings), "")
+                    self.assertEqual(tmux.changes(), [*attempted, self.SWITCH])
+                    self.assertEqual(len(tmux.of("-V")), 0 if name == "setting" else 1)
+            tmux = RecordingTmux(failing=("switch-client",), version="tmux 3.1")
+            with self.subTest(module=pane.__name__, case="switch fails"):
+                self.assertEqual(self.focus(pane, tmux), "Could not switch tmux panes")
+
+    def test_an_agent_jump_without_a_client_on_this_pane_keeps_its_message(self):
+        for pane in PANES:
+            for clients in ("", "%8 900 /dev/ttys021\n"):
+                tmux = RecordingTmux(clients=clients)
+                with self.subTest(module=pane.__name__, clients=clients):
+                    self.assertEqual(self.focus(pane, tmux), "Attach to this pane to jump")
+                    self.assertEqual(tmux.changes(), [])
+                    self.assertEqual(tmux.of("-V"), [])
+
+    def test_manage_opens_the_session_in_a_popup_on_the_dashboards_own_server(self):
+        for pane in PANES:
+            for variable, asked in (("/tmp/own,1,0", []), ("", [("tmux", "display-message", "-p", "#{socket_path}")])):
+                tmux = RecordingTmux(socket="/tmp/own")
+                with self.subTest(module=pane.__name__, TMUX=variable), patch.dict(os.environ, TMUX=variable):
+                    self.assertEqual(self.manage(pane, tmux), "? Help  Esc back  x close ↵ jump q")
+                    self.assertEqual(tmux.calls, [
+                        ["tmux", "-V"],
+                        *map(list, asked),
+                        [*self.OWN, "list-clients", "-t", "%9", "-F", "#{pane_id} #{client_activity} #{client_tty}"],
+                        [*self.OWN, "display-message", "-p", "-t", "%9", "#{session_id}"],
+                        [*self.OWN, "display-message", "-p", "-t", "$2", "#{session_id}"],
+                        self.popup(self.OWN, "'$2'"),
+                    ])
+
+    def test_manage_switches_as_before_when_a_popup_cannot_be_used(self):
+        cases = dict(
+            setting=(dict(), packaged_pane.Settings(tmux_jump="switch")),
+            old_tmux=(dict(version="tmux 2.9"), None),
+            own_session=(dict(sessions={"%9": "$2", "$2": "$2"}), None),
+            lookup_fails=(dict(sessions={"%9": "$1"}), None),
+            no_client=(dict(clients="%8 900 /dev/ttys021\n"), None),
+            no_socket=(dict(socket=""), None),
+        )
+        for pane in PANES:
+            for name, (server, settings) in cases.items():
+                tmux = RecordingTmux(**server)
+                with self.subTest(module=pane.__name__, case=name), \
+                     patch.dict(os.environ, TMUX="" if name == "no_socket" else "/tmp/own,1,0"):
+                    self.manage(pane, tmux, settings)
+                    self.assertEqual(tmux.changes(), [["tmux", "switch-client", "-t", "$2"]])
+                    self.assertEqual(len(tmux.of("-V")), 0 if name == "setting" else 1)
+
+    def test_a_reopened_chat_opens_in_a_popup_without_a_session_check_or_selection(self):
+        tmux = RecordingTmux(created="$7")
+        with patch.object(subprocess, "run", tmux):
+            self.assertEqual(packaged_pane.open_chat_in_tmux(("codex", "chat"), {"project_path": "/example"}), "")
+        self.assertEqual(tmux.calls, [
+            ["tmux", "new-session", "-dP", "-F", "#{session_id}", "-c", "/example", "codex", "fork", "chat"],
+            ["tmux", "-V"],
+            [*self.OWN, "list-clients", "-t", "%9", "-F", "#{pane_id} #{client_activity} #{client_tty}"],
+            self.popup(self.OWN, "'$7'"),
+        ])
+
+    def test_a_reopened_chat_switches_as_before_when_a_popup_cannot_be_used(self):
+        cases = dict(old_tmux=dict(version="tmux 3.1"), no_client=dict(clients=""))
+        for name, server in cases.items():
+            tmux = RecordingTmux(created="$7", **server)
+            with self.subTest(case=name), patch.object(subprocess, "run", tmux):
+                self.assertEqual(packaged_pane.open_chat_in_tmux(("codex", "chat"), {}), "")
+                self.assertEqual(tmux.changes()[1:], [["tmux", "switch-client", "-t", "$7"]])
+
+    def test_outside_tmux_a_jump_attaches_and_never_reads_the_version(self):
+        for pane in PANES:
+            tmux = RecordingTmux()
+            with self.subTest(module=pane.__name__), patch.dict(os.environ, TMUX_PANE="", TMUX=""), \
+                 patch.object(pane.curses, "def_prog_mode"), patch.object(pane.curses, "endwin"), \
+                 patch.object(pane.curses, "reset_prog_mode"), patch.object(pane.curses, "doupdate"):
+                self.assertEqual(self.focus(pane, tmux), "")
+                self.manage(pane, tmux)
+                self.assertEqual(tmux.calls, [[*self.AGENTS, "attach-session", "-t", "%7"],
+                                              ["tmux", "attach-session", "-t", "$2"]])
+
+    def test_the_dashboard_hands_its_settings_to_each_jump(self):
+        row = dict(self.ROW, status="working")
+        loose = dict(key="loose", name="loose", status="idle")
+        pages = dict(agents=[row, loose], runs=[], alerts=[], failures=[])
+        records = {"alpha": dict(source="codex"), "loose": dict(source="codex", harness_session_id="chat")}
+        settings = packaged_pane.Settings(autometta=False, tmux_jump="switch")
+        for pane in PANES:
+            screen = Mock()
+            screen.getmaxyx.return_value = (24, 80)
+            screen.getch.side_effect = [10, ord("m"), ord("u"), curses.KEY_DOWN, 10, ord("y"), ord("q")]
+            with self.subTest(module=pane.__name__), patch.object(pane.curses, "curs_set"), \
+                 patch.object(pane.curses, "mousemask"), patch.object(pane.curses, "has_colors", return_value=False), \
+                 patch.object(pane, "dashboard_snapshot", return_value=(pages, records, "")), \
+                 patch.object(pane, "tmux_sessions", return_value=({}, set())), \
+                 patch.object(pane, "paint_window", return_value={}), \
+                 patch.object(pane, "focus_session", return_value="") as focus, \
+                 patch.object(pane, "manage_sessions", return_value=None) as manage, \
+                 patch.object(pane, "open_chat_in_tmux", return_value="") as reopen:
+                pane.run(screen, settings)
+                focus.assert_called_once_with(row, settings)
+                self.assertIs(manage.call_args.kwargs["settings"], settings)
+                reopen.assert_called_once_with(("codex", "chat"), records["loose"], settings)
+
+    def test_help_says_how_a_jump_opens_and_how_to_switch_instead(self):
+        for pane in PANES:
+            for page in ("agents", "sessions"):
+                with self.subTest(module=pane.__name__, page=page):
+                    text = " ".join(segment[1] for row in pane.help_rows(pane.PAGE_HELP[page], 80, True) for segment in row)
+                    for phrase in ("tmux 3.2 or later", "popup", 'jump = "switch"', "[tmux]"):
+                        self.assertIn(phrase, text)
 
 
 PANES = (als_pane, packaged_pane)

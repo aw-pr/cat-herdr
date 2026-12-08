@@ -199,6 +199,10 @@ Open Notices from Autometta. In Notices, return to Agents.
 .TP
 .B Enter
 On a chat, jump to its tmux pane or confirm reopening it in a new pane.
+Inside tmux 3.2 or later the jump opens a popup over the dashboard. A chat in
+the dashboard's own tmux session is switched to instead, as is every chat on
+an older tmux. To switch every time, set jump = "switch" under [tmux] in the
+settings file.
 Toggle a repo heading or a run's cards, open the selected card, or show
 the detail for a selected halt or alert.
 .TP
@@ -429,7 +433,8 @@ Include plain shells and dev servers.
 Prints for example 2/7, for a tmux status line.
 .SH TMUX
 To detach an attached tmux view and return to the dashboard while the agent
-keeps running, press the tmux prefix (Ctrl-b by default), then d.
+keeps running, press the tmux prefix (Ctrl-b by default), then d. The same
+keys close the popup that a jump opens inside tmux 3.2 or later.
 .PP
 Bound to
 .B prefix + A

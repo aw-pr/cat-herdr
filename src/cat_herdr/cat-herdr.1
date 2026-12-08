@@ -253,6 +253,7 @@ Open Notices from Autometta. In Notices, return to Agents.
 .TP
 .B Enter
 On a chat, jump to its tmux pane or confirm reopening it in a new pane.
+Inside tmux 3.2 or later the jump opens a popup; see TMUX.
 Toggle a repo heading or a run's cards, open the selected card, or show
 the detail for a selected halt or alert.
 .TP
@@ -476,6 +477,13 @@ pane. For a nested split, send the outer prefix to the inner tmux first
 (default Ctrl-b twice), then d to detach the inner view. Check your bindings
 with
 .IR "tmux list\-keys \-T prefix" .
+.PP
+When the dashboard runs inside tmux 3.2 or later, Enter or a click on a chat,
+Enter in Manage and y on a reopened chat open the session in a popup over the
+dashboard. Prefix then d closes the popup, and the dashboard is on the page
+and row you left. A chat in the dashboard's own tmux session is switched to
+instead, as is every chat on an older tmux. To switch every time, set
+jump = "switch" under [tmux] in the settings file.
 .SH PROVIDERS
 Status feeds are optional. Print a native adapter with
 .B cat-herdr hook-adapter
