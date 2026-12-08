@@ -164,6 +164,8 @@ The dashboard saves automatically when it starts, when it quits or is shut down,
 15 minutes. After a reboot it keeps the earlier save until you restore the
 waiting chats with `R` or make a new save with `S`.
 
+Every save is also kept in a `saves` folder beside `saved-chats.json` for `7 days`. An automatic save is kept only when the chats changed. `cat-herdr saves` lists them, newest first, and `cat-herdr restore --from N` restores from one.
+
 `R` lists the saved chats first and opens nothing until you press `y`. Each chat
 reopens in a tmux session of its old name and in its old folder. When a session
 of that name already exists, the chat opens in a new window of it, and nothing
@@ -280,7 +282,8 @@ its Help leave them out.
 | `cat-herdr -a` | Also list tmux sessions with no agent in them. |
 | `cat-herdr -b` | A one-line `working/total` count for a status bar. Prints nothing when no agent is running. |
 | `cat-herdr save` | Save chats from tmux and print what was saved or skipped. |
-| `cat-herdr restore` | Reopen the saved chats in tmux. `-n` lists what would open and opens nothing. Exits 1 when a chat that could open did not. |
+| `cat-herdr restore` | Reopen the saved chats in tmux. `-n` lists what would open and opens nothing; `--from N` uses save N from `cat-herdr saves`. Exits 1 when a chat that could open did not. |
+| `cat-herdr saves` | List the saves kept for 7 days, newest first, with the chats added and removed since the one before. |
 | `cat-herdr --session-state NAME` | The state of the named session's active pane. |
 | `cat-herdr config --check` | Validate your settings file. |
 

@@ -1,5 +1,6 @@
 """Save tmux chats with a known provider session ID and working directory."""
 
+import calendar
 import json
 import os
 import re
@@ -135,6 +136,10 @@ def tmux_server(pane):
 
 
 def write_save(path, data):
+    write_private_json(path, data)
+
+
+def write_private_json(path, data):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     stream = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
     temporary = Path(stream.name)
@@ -146,6 +151,62 @@ def write_save(path, data):
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+HISTORY_SECONDS = 604800
+
+
+def history_dir():
+    return save_path().with_name("saves")
+
+
+def saved_epoch(saved_at):
+    try:
+        return calendar.timegm(time.strptime(saved_at, "%Y-%m-%dT%H:%M:%SZ"))
+    except (TypeError, ValueError):
+        return None
+
+
+def history_entries():
+    """[(path, data)] for the valid saves in the history, newest first."""
+    found = []
+    try:
+        names = sorted(history_dir().glob("*.json"))
+    except OSError:
+        return []
+    for path in names:
+        data = load_save(path)
+        if data and saved_epoch(data.get("saved_at")) is not None:
+            found.append((path, data))
+    found.sort(key=lambda item: (item[1]["saved_at"], item[0].name), reverse=True)
+    return found
+
+
+def chat_identities(data):
+    return {(chat.get("provider"), chat.get("session_id"), chat.get("tmux_session"))
+            for chat in data.get("chats", ()) if isinstance(chat, dict)}
+
+
+def history_path(saved_at):
+    stem = saved_at.replace(":", "-")
+    directory = history_dir()
+    path, number = directory / f"{stem}.json", 1
+    while path.exists():
+        number += 1
+        path = directory / f"{stem}-{number}.json"
+    return path
+
+
+def write_history(data, kind):
+    entries = history_entries()
+    if kind == "automatic" and entries and chat_identities(entries[0][1]) == chat_identities(data):
+        return
+    write_private_json(history_path(data["saved_at"]), dict(data, kind=kind))
+    cutoff = time.time() - HISTORY_SECONDS
+    newest = history_entries()[0][0]
+    for path, entry in history_entries():
+        if path != newest and saved_epoch(entry["saved_at"]) < cutoff:
+            path.unlink(missing_ok=True)
 
 
 def pane_order(row):
@@ -301,7 +362,9 @@ def save_chats(rows, records, *, automatic_plan=None):
         return path, [], not_saved
     if chats:
         saved_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-        write_save(path, dict(version=1, saved_at=saved_at, tmux_server=server, chats=chats, not_saved=not_saved))
+        data = dict(version=1, saved_at=saved_at, tmux_server=server, chats=chats, not_saved=not_saved)
+        write_save(path, data)
+        write_history(data, "manual" if automatic_plan is None else "automatic")
     return path, chats, not_saved
 
 
@@ -420,14 +483,15 @@ def waiting_chats(path, server, plan, live, marks):
     return any(chat_mark(chat) not in known for chat in saved_entries(data))
 
 
-def restore_plan(rows, records):
+def restore_plan(rows, records, data=None):
     """[(chat, state)] for the saved chats; the state is running, no folder, no <program> or open.
 
     Marked panes are read only when a saved chat is not matched by id in the rows.
     """
-    data = load_save(save_path())
+    current = load_save(save_path())
+    data = current if data is None else data
     saved_at, chats = read_save(data)
-    plan = dict(data=data, saved_at=saved_at, entries=[], marks=None)
+    plan = dict(data=data, current=current, saved_at=saved_at, entries=[], marks=None)
     if not chats:
         return plan
     live = set()
@@ -580,8 +644,8 @@ def restore_chats(plan):
 def release_restore_guard(plan):
     done = run_tmux("display-message", "-p", "#{socket_path}:#{pid}")
     server = done.stdout.strip() if done is not None and done.returncode == 0 else ""
-    data = plan["data"]
-    if server and server != data.get("tmux_server"):
+    data = plan["current"]
+    if server and data and server != data.get("tmux_server"):
         path = save_path()
         if load_save(path) == data:
             try:
@@ -634,12 +698,58 @@ def entry_line(chat, state, via=""):
     return f"{state:<9}  {provider:<6}  {chat['name']}  {home_path(chat['folder'])}"
 
 
-def restore_command(args, pane):
-    if args not in ([], ["-n"], ["--dry-run"]):
-        print("usage: cat-herdr restore [-n]", file=sys.stderr)
+def saves_command(args):
+    if args:
+        print("usage: cat-herdr saves", file=sys.stderr)
         return 2
+    entries = history_entries()
+    if not entries:
+        print("No saves", file=sys.stderr)
+        return 1
+    for number, (_, data) in enumerate(entries, 1):
+        when = datetime.fromtimestamp(saved_epoch(data["saved_at"])).strftime("%Y-%m-%d %H:%M")
+        line = f"{number}  {when}  {data.get('kind', '')}  {chat_count(len(data['chats']))}"
+        if number < len(entries):
+            now, before = (history_chat_ids(entry) for entry in (data, entries[number][1]))
+            line += f"  +{len(now - before)} \u2212{len(before - now)}"
+        print(line)
+    return 0
+
+
+def history_chat_ids(data):
+    return {(chat.get("provider"), chat.get("session_id"))
+            for chat in data.get("chats", ()) if isinstance(chat, dict)}
+
+
+def restore_options(args):
+    """(dry_run, from_text) or None when the arguments are not valid."""
+    dry_run, source, rest = False, None, list(args)
+    while rest:
+        word = rest.pop(0)
+        if word in ("-n", "--dry-run"):
+            dry_run = True
+        elif word == "--from" and rest and source is None:
+            source = rest.pop(0)
+        else:
+            return None
+    return dry_run, source
+
+
+def restore_command(args, pane):
+    options = restore_options(args)
+    if options is None:
+        print("usage: cat-herdr restore [-n] [--from N]", file=sys.stderr)
+        return 2
+    args, source = ["-n"] if options[0] else [], options[1]
+    entry = None
+    if source is not None:
+        entries = history_entries()
+        if not (source.isascii() and source.isdigit() and 1 <= int(source) <= len(entries)):
+            print(f"No save {source} \u00b7 cat-herdr saves lists them", file=sys.stderr)
+            return 1
+        entry = entries[int(source) - 1][1]
     rows, records, _ = pane.session_snapshot(pane.dashboard_settings().cctop)
-    plan = restore_plan(rows, records)
+    plan = restore_plan(rows, records, entry)
     if not plan["entries"]:
         print("No saved chats", file=sys.stderr)
         return 1

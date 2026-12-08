@@ -17,6 +17,9 @@ als \- list running agent sessions and what each one is doing
 .br
 .B cat-herdr restore
 .RB [ \-n ]
+.RB [ \-\-from\ N ]
+.br
+.B cat-herdr saves
 .SH DESCRIPTION
 .B als
 opens the interactive dashboard when run without arguments in a terminal.
@@ -129,12 +132,17 @@ for a status bar. Prints nothing at all when no agent is running.
 .B cat-herdr save
 Save chats from tmux and print what was saved or skipped.
 .TP
-.BR "cat-herdr restore" " [" \-n ]
+.BR "cat-herdr restore" " [" \-n "] [" "\-\-from N" ]
 Reopen the saved chats in tmux and print what opened. With
 .B \-n
 (or
 .BR \-\-dry\-run )
 print what would open and open nothing. Exits 1 when a chat that could open did not.
+.TP
+.B cat-herdr saves
+List the saves kept for 7 days, newest first. With
+.B \-\-from N
+restore uses save N from this list.
 .TP
 .BR \-h ", " \-\-help
 Print the built-in help, which carries the same common commands as this page.
@@ -261,6 +269,12 @@ waiting chats with
 or make a new save with
 .BR S .
 .PP
+Every save is also kept in a
+.I saves
+directory beside
+.I saved-chats.json
+for 7 days. An automatic save is kept only when the chats changed.
+.PP
 Press
 .B R
 on the Agents page to list the saved chats and what each would do. Nothing
@@ -379,6 +393,10 @@ Saved chats under
 or under
 .I $XDG_STATE_HOME/cat-herdr/
 when that variable is set.
+.TP
+.I saves
+Dated copies of each save, kept for 7 days, beside
+.IR saved-chats.json .
 .TP
 .I ~/Scripts/agent-sessions/_tc-core.sh
 The launcher table: suffix to agent, model and colour.
