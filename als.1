@@ -312,9 +312,20 @@ A session or a save reopens every chat under it that is in the
 .I open
 state.
 Each chat reopens in a tmux session of its old name and in its old folder.
-When a session of that name already exists, the chat opens in a new window
-of it, and nothing already there is typed into, restarted or closed. Window
-layout and splits are not rebuilt.
+When a session of that name already exists, the dashboard names it and asks:
+.B w
+opens the chats in a new window of it,
+.B n
+restores them in a session with a numbered new name, and
+.B Esc
+cancels the whole restore. Nothing already there is typed into, restarted or
+closed, and a chat that is already running is never opened twice.
+On the command line such a chat opens in a new window of the session, with a
+warning, and
+.B \-n
+shows
+.I exists
+after its state. Window layout and splits are not rebuilt.
 .B cat-herdr restore
 reopens the chats of
 .I saved-chats.json

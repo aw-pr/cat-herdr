@@ -673,15 +673,59 @@ def open_chat(chat, sessions, launchers=(), reasons=None):
     return pane_id
 
 
-def restore_chats(plan):
-    """Open the chats in the open state, in file order; [(chat, state, opened)] for every saved chat."""
+def session_names():
+    return set(tmux_lines("list-sessions", "-F", "#{session_name}"))
+
+
+def clashing_sessions(plan, sessions=None):
+    """The tmux session names, in file order, that chats in the open state would join and tmux already has."""
     chats = openable(plan)
-    sessions = set(tmux_lines("list-sessions", "-F", "#{session_name}")) if chats else set()
+    if not chats:
+        return []
+    sessions = session_names() if sessions is None else sessions
+    return list(dict.fromkeys(chat["tmux_session"] for chat in chats if chat["tmux_session"] in sessions))
+
+
+def numbered_name(name, taken, launchers=None):
+    """The first of name-2, name-3 ... not in taken; a launcher's suffix stays last (base-2-suffix)."""
+    launchers = configured_launchers() if launchers is None else launchers
+    found = chat_launcher(dict(tmux_session=name), launchers)
+    base, tail = (name[:-(len(found[0]) + 1)], "-" + found[0]) if found else (name, "")
+    number = 2
+    while f"{base}-{number}{tail}" in taken:
+        number += 1
+    return f"{base}-{number}{tail}"
+
+
+def new_session_names(plan, clashes, sessions):
+    """{clashing session: the name restore would use instead}; every name is distinct and unused in tmux or the plan."""
+    taken = set(sessions) | {chat["tmux_session"] for chat in openable(plan)}
+    launchers = configured_launchers()
+    names = {}
+    for name in clashes:
+        names[name] = numbered_name(name, taken, launchers)
+        taken.add(names[name])
+    return names
+
+
+def restore_chats(plan, renames=None):
+    """Open the chats in the open state, in file order; [(chat, state, opened)] for every saved chat.
+
+    A chat whose tmux session exists opens as a new window in it, and is listed in plan["clashed"],
+    unless renames maps that session to another name, which the chat then opens under.
+    """
+    chats = openable(plan)
+    sessions = session_names() if chats else set()
     panes = {}
     launchers = configured_launchers() if chats else ()
     plan["reasons"] = {}
+    plan["clashed"] = [chat for chat in chats if chat["tmux_session"] in sessions]
     for chat in chats:
-        panes[id(chat)] = open_chat(chat, sessions, launchers, plan["reasons"])
+        renamed = chat if not renames or chat["tmux_session"] not in renames else dict(chat, tmux_session=renames[chat["tmux_session"]])
+        reasons = {}
+        panes[id(chat)] = open_chat(renamed, sessions, launchers, reasons)
+        if id(renamed) in reasons:
+            plan["reasons"][id(chat)] = reasons[id(renamed)]
     if any(panes.values()):
         time.sleep(1)
         existing = set(tmux_lines("list-panes", "-a", "-F", "#{pane_id}"))
@@ -804,9 +848,14 @@ def restorable(row):
     return len(openable(choose(row["plan"], row["chats"]))) if row.get("plan") else 0
 
 
-def restore_row(row, rows, records):
-    """Open the chats under a tree row from its save, planned again from this snapshot; restore_chats' results."""
-    return restore_chats(choose(restore_plan(rows, records, row["plan"]["data"]), row["chats"]))
+def restore_row_plan(row, rows, records):
+    """The chats under a tree row from its save, planned again from this snapshot."""
+    return choose(restore_plan(rows, records, row["plan"]["data"]), row["chats"])
+
+
+def restore_row(row, rows, records, renames=None):
+    """Open the chats under a tree row from its save; restore_chats' results."""
+    return restore_chats(restore_row_plan(row, rows, records), renames)
 
 
 def restore_options(args):
@@ -850,13 +899,20 @@ def restore_command(args, pane):
         return 1
     plan = choose(plan, chats)
     if args:
-        vias = launcher_vias(plan)
+        sessions = session_names() if openable(plan) else set()
+        vias = launcher_vias(plan, sessions=sessions)
         for chat, state in plan["entries"]:
             shown = launch_summary(chat)
             via = f" via {vias[id(chat)]}" if id(chat) in vias else ""
+            if state == "open" and chat["tmux_session"] in sessions:
+                via += " exists"
             print(f"{state + via:<9} {chat['provider']}{' ' + shown if shown else ''} {chat['name']} {chat['folder']}")
         return 0
     results = restore_chats(plan)
+    opened_chats = {id(chat) for chat, _, opened in results if opened}
+    for chat in plan["clashed"]:
+        if id(chat) in opened_chats:
+            print(f"warning: session {chat['tmux_session']} exists \u00b7 opened as a new window in it")
     for chat, state, opened in results:
         word = "opened" if opened else "not opened" if state == "open" else state
         reason = plan.get("reasons", {}).get(id(chat))

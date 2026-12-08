@@ -179,8 +179,12 @@ to Agents.
 nothing until you press `y`; a session or a save reopens every chat under it
 that is in the `open` state. Each chat
 reopens in a tmux session of its old name and in its old folder. When a session
-of that name already exists, the chat opens in a new window of it, and nothing
-already there is typed into, restarted or closed. Window layout and splits are
+of that name already exists, the dashboard names it and asks: `w` opens the
+chats in a new window of it, `n` restores them in a session with a numbered new
+name (`name-2`, and so on), and `Esc` cancels the whole restore. Nothing
+already there is typed into, restarted or closed, and a chat that is already
+running is never opened twice. `cat-herdr restore` opens such a chat in a new
+window of the session and warns for each one; `-n` shows `exists` after its state. Window layout and splits are
 not rebuilt. Each chat row gives a state: `open` will reopen, `running` is
 already open in tmux and is left alone, `no folder` means its folder is gone, and
 `no claude` or `no codex` means that program is not on the `PATH`. When a saved

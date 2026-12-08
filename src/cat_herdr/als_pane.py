@@ -162,8 +162,10 @@ SAVE_HELP = ("Save and restore", (
     ("", "The dashboard saves automatically when it starts, when it quits or is shut down, and every 15 minutes."),
     ("", "After a reboot it keeps the earlier save until you restore the waiting chats or make a new save."),
     ("", "Each chat reopens in a tmux session of its old name and in its old folder. When a session "
-         "of that name already exists, the chat opens in a new window of it and nothing already there "
-         "is touched. Window layout and splits are not rebuilt."),
+         "of that name already exists, the dashboard names it and asks: w opens the chats in a new window of it, "
+         "n restores them under a numbered new name, Esc cancels the whole restore. Nothing already there "
+         "is touched, and a chat that is already running is never opened twice. Window layout and splits "
+         "are not rebuilt."),
     ("", "running: the chat is already open, so it is left alone. no folder: its folder is gone. "
          "no claude, no codex: that program is not on the PATH. A chat in any of those states stays closed."),
 ))
@@ -186,7 +188,7 @@ SAVED_CHATS_HELP = (
     )),
     ("States", (
         ("open", "will open on r, in a tmux session of its old name and in its old folder; when a "
-                 "session of that name exists it opens in a new window of it"),
+                 "session of that name exists you choose a new window of it or a new name"),
         ("running", "already open in tmux, so it is left alone"),
         ("no folder", "the folder it ran in is gone, so it is not opened"),
         ("no claude", "claude is not on the PATH, so it is not opened"),
@@ -1003,7 +1005,7 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
     tree = SavedChatsTree()
     sessions = set(sessions)
     message = error = ""
-    asking = None
+    asking = choosing = None
 
     def refresh():
         nonlocal chats, refresh_at, error
@@ -1041,6 +1043,9 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
             status = error or message
             if asking:
                 status = f"Restore {saved.chat_count(saved.restorable(asking))}? y yes · Esc no"
+            if choosing:
+                name = choosing["clashes"][len(choosing["renames"])]
+                status = f"Session {name} exists · w new window · n restore as {choosing['names'][name]} · Esc cancel"
             if status and height > 2:
                 screen.addstr(height - 2, 0, fit(status, room), curses.A_BOLD)
             screen.addstr(height - 1, 0, fit(SAVED_CHATS_KEYS, room), curses.A_DIM)
@@ -1055,13 +1060,33 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
         error = message = ""
         if key == 3:
             return True
+        if choosing:
+            name = choosing["clashes"][len(choosing["renames"])]
+            if key == 27:
+                choosing, message = None, "Restore cancelled"
+            elif key in (ord("w"), ord("n")):
+                choosing["renames"][name] = choosing["names"][name] if key == ord("n") else name
+                if len(choosing["renames"]) == len(choosing["clashes"]):
+                    renames = {old: new for old, new in choosing["renames"].items() if new != old}
+                    results = saved.restore_chats(choosing["plan"], renames)
+                    choosing, message = None, saved.restore_message(results)
+                    sessions.update(chat["tmux_session"] for chat, _, opened in results if opened)
+                    load(False)
+            continue
         if asking:
             row, asking = asking, None
             if key == ord("y"):
-                results = saved.restore_row(row, *chats)
-                message = saved.restore_message(results)
-                sessions.update(chat["tmux_session"] for chat, _, opened in results if opened)
-                load(False)
+                plan = saved.restore_row_plan(row, *chats)
+                taken = saved.session_names() if saved.openable(plan) else set()
+                clashes = saved.clashing_sessions(plan, taken)
+                if clashes:
+                    choosing = dict(plan=plan, clashes=clashes, sessions=taken, renames={},
+                                    names=saved.new_session_names(plan, clashes, taken))
+                else:
+                    results = saved.restore_chats(plan)
+                    message = saved.restore_message(results)
+                    sessions.update(chat["tmux_session"] for chat, _, opened in results if opened)
+                    load(False)
             continue
         row, _, parent = shown[index] if shown else (None, 0, None)
         if key in (*BACK_KEYS, ord("q")):
