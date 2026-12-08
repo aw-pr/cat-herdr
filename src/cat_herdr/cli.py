@@ -25,7 +25,7 @@ OPTIONS
   save          save chats from tmux so you can reopen them after a reboot
   restore [-n] [--from N] [name...]
                 reopen the saved chats in tmux; -n lists what would open and opens nothing;
-                --from N uses save N from cat-herdr saves; names reopen only the chats
+                uses save N from cat-herdr saves; names reopen only the chats
                 with that name or tmux session
   restore --from-disk [--pick N,...]
                 list recent interactive chats found in Claude Code and Codex transcripts and open

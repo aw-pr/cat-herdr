@@ -152,15 +152,18 @@ REPO_TREE_HELP = ("Repository tree", (
     ("", "Repos are alphabetical. Chats within each repo keep their activity order."),
 ))
 SAVE_HELP = ("Save and restore", (
-    ("s", "Open Saved chats: the saves of the past 7 days as a tree of days, saves, tmux sessions and chats."),
-    ("", "There, r restores the selected chat, session or save once you press y, and S saves the chats in tmux now."),
-    ("", "A save keeps Claude Code and Codex chats with a tmux pane so you can reopen them after a reboot."),
-    ("", "A Codex chat's id comes from its status feed, its command line or the session file it has open."),
+    ("", "Cat Herdr saves Claude Code and Codex chats with a tmux pane so you can reopen them after a reboot. "
+         "A Codex chat's id comes from its status feed, its command line or the session file it has open."),
     ("", "A status feed is the surest. Press s in Help to set one up."),
     ("", "OpenCode and Pi chats are skipped. The file is in Cat Herdr's state directory."),
-    ("", "A restored chat reopens with the model, effort and permission flags it was started with; other flags and prompts are not kept."),
-    ("", "The dashboard saves automatically when it starts, when it quits or is shut down, and every 15 minutes."),
-    ("", "After a reboot it keeps the earlier save until you restore the waiting chats or make a new save."),
+    ("", "The dashboard saves by itself when it starts, when it quits or is shut down, and every 15 minutes. "
+         "After a reboot it keeps the earlier save until you restore the waiting chats or make a new save."),
+    ("", "Every save is also kept for 7 days. cat-herdr saves lists them."),
+    ("s", "Open Saved chats: the saves of the past 7 days as a tree of days, saves, tmux sessions and chats."),
+    ("", "There, r restores the selected chat, session or save once you press y, and S saves the chats in tmux now."),
+    ("", "A restored chat reopens with the model, effort and flags it was running with. Cat Herdr adds no "
+         "permission flags or other defaults of its own. To use other flags, start chats through your own "
+         "launcher and list it under [restore.launchers]; see the configuration guide."),
     ("", "Each chat reopens in a tmux session of its old name and in its old folder. When a session "
          "of that name already exists, the dashboard names it and asks: w opens the chats in a new window of it, "
          "n restores them under a numbered new name, Esc cancels the whole restore. Nothing already there "
@@ -168,6 +171,7 @@ SAVE_HELP = ("Save and restore", (
          "are not rebuilt."),
     ("", "running: the chat is already open, so it is left alone. no folder: its folder is gone. "
          "no claude, no codex: that program is not on the PATH. A chat in any of those states stays closed."),
+    ("", "When the save is stale or missing, cat-herdr restore --from-disk rebuilds the list from recent transcripts."),
 ))
 SAVED_CHATS_HELP = (
     ("Keys", (

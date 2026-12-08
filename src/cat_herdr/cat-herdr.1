@@ -317,107 +317,96 @@ give way before model columns. If only one seat fits, the active one
 takes priority. Card detail shows the full models and accounting.
 .SH STATE
 .SS Save and restore
-Press
-.B s
-on the Agents page to open Saved chats, and
-.B S
-there to save Claude Code and Codex chats with a tmux pane
-so you can reopen them after a reboot. A Codex chat's id comes from its
-status feed, its command line or the session file it has open. A status
-feed is the surest; press
-.B s
-in Help to set one up. OpenCode and Pi chats are skipped. The file is
+Cat Herdr saves Claude Code and Codex chats so you can reopen them after a
+reboot. Chats are found in tmux: each pane with one in the foreground is saved
+with its provider, session id, tmux session, folder and name. A Codex chat's id
+comes from its status feed, its command line or the session file it has open.
+A status feed is the surest. OpenCode and Pi chats are skipped. The file is
 .I saved-chats.json
 in Cat Herdr's state directory.
 .PP
-A restored chat reopens with the model, effort and permission flags it was started with; other flags and prompts are not kept.
-.PP
-Chats whose tmux session name ends with a suffix listed under [restore.launchers] in the settings file reopen through your own launcher command; see docs/ai-configuration.md.
-.PP
-The dashboard saves automatically when it starts, when it quits or is shut down, and every
-15 minutes. After a reboot it keeps the earlier save until you restore the
-waiting chats or make a new save with
-.BR S .
+The dashboard saves by itself when it starts, when it quits or is shut down, and
+every 15 minutes. After a reboot it keeps the earlier save until you restore the
+waiting chats or make a new save.
 .PP
 Every save is also kept in a
 .I saves
 directory beside
 .I saved-chats.json
 for 7 days. An automatic save is kept only when the chats changed.
+.B cat-herdr saves
+lists them, newest first.
 .PP
-Every save is also kept in a
-.I saves
-directory beside
-.I saved-chats.json
-for 7 days. An automatic save is kept only when the chats changed.
-.PP
-The Saved chats page shows the saves of the
-past 7 days as a tree: days (Today, Yesterday, 2 days ago to 6 days ago, then
-the date), each day's saves with their time, kind, number of chats and the
-chats added and removed since the save before, each save's tmux sessions,
-and each session's chats. The newest day and its newest save start open.
-Up and Down, or
+Press
+.B s
+on the Agents page to open Saved chats, a tree of days, saves, tmux sessions
+and chats. Up and Down, or
 .B k
 and
 .BR j ,
-move. Right,
+move; Right, Left,
 .B l
-or Enter opens a row; Left or
+and
 .B h
-closes it or goes to the row it sits under.
+open and close rows.
+.B r
+restores the selected chat, session or save once you press
+.BR y ,
+.B S
+saves now,
+.B ?
+is Help, and
 .BR Esc ,
 .B b
 or
 .B q
 goes back to Agents.
 .PP
-Press
-.B r
-on a chat, a tmux session or a save to restore it. Cat Herdr asks first and
-opens nothing until you press
-.BR y .
-A session or a save reopens every chat under it that is in the
-.I open
-state.
-Each chat reopens in a tmux session of its old name and in its old folder.
-When a session of that name already exists, the dashboard names it and asks:
+A restored chat reopens with the model, effort and flags it was running with.
+Cat Herdr adds no permission flags or other defaults of its own. To use other
+flags, start your chats through your own launcher and list its tmux session
+name suffix under [restore.launchers] in the settings file; this is optional
+(see docs/ai-configuration.md).
+.PP
+Each chat reopens in a tmux session of its old name and in its old folder. When
+a session of that name already exists, the dashboard asks:
 .B w
 opens the chats in a new window of it,
 .B n
-restores them in a session with a numbered new name, and
+uses a numbered new name, and
 .B Esc
-cancels the whole restore. Nothing already there is typed into, restarted or
-closed, and a chat that is already running is never opened twice.
-On the command line such a chat opens in a new window of the session, with a
-warning, and
-.B \-n
-shows
-.I exists
-after its state. Window layout and splits are not rebuilt.
-.B cat-herdr restore
-reopens the chats of
-.I saved-chats.json
-from the command line,
-.B cat-herdr restore
-with names only the chats with that name or tmux session, and
-.B cat-herdr restore \-n
-lists what would open without opening anything. A chat is
-.I running
-when it is already open in tmux, so it is left alone.
+cancels. Nothing already there is touched, and a chat that is already running
+is never opened twice. Window layout and splits are not rebuilt. On the command line such a chat opens in a new window,
+with a warning. A chat that is
+.IR running ,
+has
 .I no folder
-means the folder it ran in is gone, and
+or has
 .I no claude
 or
 .I no codex
-means that program is not on the PATH. Those chats stay closed.
+on the PATH stays closed.
 .PP
-After a reboot, run
 .B cat-herdr restore
-in a terminal; before it, run
+reopens the saved chats;
+.B \-n
+lists what would open;
+.B \-\-from N
+uses save N from
+.BR "cat-herdr saves" ;
+names reopen only the chats with that name or tmux session. When the save is
+stale or missing,
+.B cat-herdr restore \-\-from\-disk
+lists recent interactive chats found in transcripts and opens nothing, and
+.B \-\-pick N,...
+opens the numbered ones.
+.PP
+Before a reboot run
 .B cat-herdr save
-or press
-.B S
-on the Saved chats page.
+and after it
+.BR "cat-herdr restore" ;
+if the dashboard was running, it saved on shutdown and there is nothing to do
+beforehand.
 .SS Chat usage
 The selected Claude or Codex chat shows total tokens and any recorded
 percentage of context left. At 64 columns or wider the Agents list also
@@ -521,11 +510,8 @@ when that is set.
 .I saved-chats.json
 Saved chats in Cat Herdr's state directory.
 .TP
-.I saves
+.I saves/
 Dated copies of each save, kept for 7 days, beside
 .IR saved-chats.json .
-.TP
-.I saves
-Dated copies of each save, kept for 7 days, in Cat Herdr's state directory.
 .SH SEE ALSO
 .BR tmux (1)

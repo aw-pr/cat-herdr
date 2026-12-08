@@ -44,35 +44,37 @@ subscription_usage = false
   for all reported windows, local reset times and observation times. Use
   the arrow keys to scroll and Esc to return.
 
-## Reopen chats through your own launcher
+## Reopening chats through your own launcher
 
-By default `cat-herdr restore` reopens a saved chat with its own command. If you
-start chats through a script of your own, add an optional `[restore.launchers]`
-table. Each key is the ending of a tmux session name (1 to 16 letters, digits or
-`_`); each value is the command that reopens such a chat.
+This is optional. Without a table, `cat-herdr restore` and the Saved chats page reopen a chat with the command it was running with: the same provider, session id, model, effort and flags. Cat Herdr adds no permission flags or other defaults of its own, so nothing here is needed unless you want to start chats another way.
+
+If you start chats through a script of your own, for example to give them a standard set of flags, add a `[restore.launchers]` table. Each key is the ending of a tmux session name (1 to 16 letters, digits or `_`); each value is the command that reopens such a chat.
 
 ```toml
 [restore.launchers]
-clf = "~/bin/tclf {base} --resume {session_id} --no-attach"
+work = "~/bin/start-chat {base} --resume {session_id} --no-attach"
 ```
 
-A saved chat whose tmux session name ends with `-clf`, with at least one
-character before it, reopens through that command. A chat with no match keeps
-Cat Herdr's own reopen. These words are replaced in the command:
+A saved chat whose tmux session name ends with `-work`, with at least one
+character before it, reopens through that command: the match is by session name
+suffix, so `api-work` matches and `work` alone does not. A chat with no match,
+and every chat when there is no table, keeps Cat Herdr's own reopen. These words
+are replaced in the command:
 
-- `{base}` is the session name without `-clf`.
+- `{base}` is the session name without `-work`.
 - `{name}` is the full session name.
 - `{session_id}` is the chat's provider session id.
 - `{folder}` is the chat's working folder.
 - `{provider}` is `claude` or `codex`.
 
-The value is split into words the way a shell splits quotes, a leading `~` in
+Your launcher decides which flags the chat gets; Cat Herdr passes only what you
+put in the value. The value is split into words the way a shell splits quotes, a leading `~` in
 the first word becomes your home directory, and no shell runs it. It runs in the
 chat's folder and has 20 seconds. Cat Herdr uses it only when no tmux session
 with that name exists yet, so the command should create the session and leave it
 running without attaching. A launcher that fails, times out or leaves no session
 means the chat did not open; `cat-herdr restore` shows the last line of its
-standard error. `cat-herdr restore -n` shows `via clf` on the chats that would
+standard error. `cat-herdr restore -n` shows `via work` on the chats that would
 use it. `cat-herdr config --check` rejects a bad key, an empty value, a command
 it cannot split and any other placeholder.
 

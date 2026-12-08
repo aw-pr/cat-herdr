@@ -145,57 +145,38 @@ an exited chat.
 
 ### Save and restore
 
+Cat Herdr saves your Claude Code and Codex chats so you can reopen them after a reboot. Chats are found in tmux: every pane with a Claude Code or Codex chat in the foreground is saved with its provider, session id, tmux session name, folder and name. A Codex chat's id comes from its status feed, its command line or the session file it has open. A status feed is the surest; press `s` in Help to set one up. OpenCode and Pi chats are skipped. The save is `saved-chats.json` in Cat Herdr's state directory.
+
+The dashboard saves by itself when it starts, when it quits or is shut down, and every 15 minutes. After a reboot it keeps the earlier save until you restore the waiting chats or make a new save.
+
+Every save is also kept in a `saves` folder beside `saved-chats.json` for 7 days. An automatic save is kept only when the chats changed. `cat-herdr saves` lists them, newest first, with the chats added and removed since the one before, and `cat-herdr restore --from N` restores from one.
+
+Press `s` on the Agents page to open the Saved chats page. It shows the saves as a tree: days (`Today`, `Yesterday`, `2 days ago` to `6 days ago`, then the date), each day's saves with their time, kind, number of chats and the chats added and removed since the save before, each save's tmux sessions, and each session's chats. The newest day and its newest save start open. Up and Down, or `k` and `j`, move. Right, `l` or `Enter` opens a row; Left or `h` closes it or goes to the row it sits under. `r` restores the selected chat, tmux session or save, and `S` saves now. `?` is Help and `Esc`, `b` or `q` goes back to Agents.
+
+`r` asks first and opens nothing until you press `y`; a session or a save reopens every chat under it that is in the `open` state. Each chat row gives a state: `open` will reopen, `running` is already open in tmux and is left alone, `no folder` means its folder is gone, and `no claude` or `no codex` means that program is not on the `PATH`. When a saved chat can open, the main list's footer says `s:restore` with the number.
+
+A restored chat reopens with the model, effort and flags it was running with. Cat Herdr adds no permission flags or other defaults of its own, so a chat never reopens with more permission than it had. If you want other flags, start your chats through your own launcher and have Cat Herdr reopen them through it: chats whose tmux session name ends with a suffix you list under `[restore.launchers]` reopen through your launcher command. Setting this up is optional; see [Reopening chats through your own launcher](docs/ai-configuration.md#reopening-chats-through-your-own-launcher).
+
+Each chat reopens in a tmux session of its old name and in its old folder. When a session of that name already exists, the dashboard names it and asks: `w` opens the chats in a new window of it, `n` restores them in a session with a numbered new name (`name-2`, and so on), and `Esc` cancels the whole restore. Nothing already there is typed into, restarted or closed, and a chat that is already running is never opened twice. `cat-herdr restore` opens such a chat in a new window of the session and warns for each one; `-n` shows `exists` after its state. Window layout and splits are not rebuilt.
+
+When the save is stale or missing, `cat-herdr restore --from-disk` rebuilds the list from recent transcripts. It lists up to 30 interactive Claude Code and Codex chats whose transcripts changed in the last 7 days, newest first, and opens nothing; `cat-herdr restore --from-disk --pick 1,3` opens the numbered ones. Names are taken from folders: a Claude chat uses its last title when it has one, and each chat's tmux session is its folder's name. Chats already running, with a missing folder or not started from the command line are left out. Saved chats ends with a `Recent transcripts` row that shows the same list once you open it; `r` restores from it as from any save.
+
 | Key | Action |
 | --- | --- |
 | `s` | On the Agents page, open the Saved chats page. |
 | `r` | On Saved chats, restore the selected chat, tmux session or save. `y` reopens, `Esc` cancels. |
 | `S` | On Saved chats, save chats with a tmux pane. |
+| `?` | On Saved chats, open Help. |
+| `Esc` | On Saved chats, go back to Agents. |
 
-Save Claude Code and Codex chats so you can reopen them after a reboot.
-A Codex chat's id comes from its status feed, its command line or the
-session file it has open. A status feed is the surest; press `s` in Help to
-set one up. OpenCode and Pi chats are skipped. The file is
-`saved-chats.json` in Cat Herdr's state directory.
+| Command | Result |
+| --- | --- |
+| `cat-herdr save` | Save chats from tmux and print what was saved or skipped. |
+| `cat-herdr saves` | List the saves kept for 7 days, newest first. |
+| `cat-herdr restore [-n] [--from N] [name...]` | Reopen the saved chats. `-n` lists what would open and opens nothing; names reopen only the chats with that name or tmux session. |
+| `cat-herdr restore --from-disk [--pick N,...]` | List recent transcripts, or open the numbered ones. |
 
-A restored chat reopens with the model, effort and permission flags it was started with; other flags and prompts are not kept.
-
-Chats whose tmux session name ends with a suffix you list under `[restore.launchers]` in the settings file reopen through your own launcher command; see [the configuration guide](docs/ai-configuration.md).
-
-The dashboard saves automatically when it starts, when it quits or is shut down, and every
-15 minutes. After a reboot it keeps the earlier save until you restore the
-waiting chats or make a new save with `S`.
-
-Every save is also kept in a `saves` folder beside `saved-chats.json` for `7 days`. An automatic save is kept only when the chats changed. `cat-herdr saves` lists them, newest first, and `cat-herdr restore --from N` restores from one.
-
-When the save is stale or missing, `cat-herdr restore --from-disk` rebuilds the list from transcripts. It lists up to 30 interactive Claude Code and Codex chats whose transcripts changed in the last 7 days, newest first, and opens nothing; `cat-herdr restore --from-disk --pick 1,3` opens the numbered ones. Names are taken from folders: a Claude chat uses its last title when it has one, and each chat's tmux session is its folder's name. Chats already running, with a missing folder or not started from the command line are left out. Saved chats ends with a `Recent transcripts` row that shows the same list once you open it; `r` restores from it as from any save.
-
-Saved chats shows those saves as a tree: days (`Today`, `Yesterday`, `2 days ago`
-to `6 days ago`, then the date), each day's saves with their time, kind, number
-of chats and the chats added and removed since the save before, each save's tmux
-sessions, and each session's chats. The newest day and its newest save start
-open. Up and Down, or `k` and `j`, move. Right, `l` or `Enter` opens a row; Left
-or `h` closes it or goes to the row it sits under. `Esc`, `b` or `q` goes back
-to Agents.
-
-`r` restores the selected chat, tmux session or save. It asks first and opens
-nothing until you press `y`; a session or a save reopens every chat under it
-that is in the `open` state. Each chat
-reopens in a tmux session of its old name and in its old folder. When a session
-of that name already exists, the dashboard names it and asks: `w` opens the
-chats in a new window of it, `n` restores them in a session with a numbered new
-name (`name-2`, and so on), and `Esc` cancels the whole restore. Nothing
-already there is typed into, restarted or closed, and a chat that is already
-running is never opened twice. `cat-herdr restore` opens such a chat in a new
-window of the session and warns for each one; `-n` shows `exists` after its state. Window layout and splits are
-not rebuilt. Each chat row gives a state: `open` will reopen, `running` is
-already open in tmux and is left alone, `no folder` means its folder is gone, and
-`no claude` or `no codex` means that program is not on the `PATH`. When a saved
-chat can open, the main list's footer says `s:restore` with the number.
-`cat-herdr restore` reopens the chats of `saved-chats.json` from the command
-line, and `cat-herdr restore NAME...` only the chats with that name or tmux
-session.
-
-Before a reboot, then after it:
+Before a reboot, then after it (or nothing at all, if the dashboard was running and saved when the machine shut down):
 
 ```sh
 cat-herdr save
@@ -303,6 +284,7 @@ its Help leave them out.
 | `cat-herdr save` | Save chats from tmux and print what was saved or skipped. |
 | `cat-herdr restore [-n] [--from N] [name...]` | Reopen the saved chats in tmux. `-n` lists what would open and opens nothing; `--from N` uses save N from `cat-herdr saves`; names reopen only the chats with that name or tmux session. Exits 1 when a chat that could open did not, or when a name matches no saved chat. |
 | `cat-herdr saves` | List the saves kept for 7 days, newest first, with the chats added and removed since the one before. |
+| `cat-herdr restore --from-disk [--pick N,...]` | List recent interactive chats found in Claude Code and Codex transcripts and open nothing; `--pick N,...` opens the numbered ones. |
 | `cat-herdr --session-state NAME` | The state of the named session's active pane. |
 | `cat-herdr config --check` | Validate your settings file. |
 
