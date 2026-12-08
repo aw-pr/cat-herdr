@@ -6,12 +6,14 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import sysconfig
 import time
 import textwrap
 import unicodedata
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -155,7 +157,7 @@ SAVE_HELP = ("Save and restore", (
     ("", "A status feed is the surest. Press s in Help to set one up."),
     ("", "OpenCode and Pi chats are skipped. The file is in Cat Herdr's state directory."),
     ("", "A restored chat reopens with the model, effort and permission flags it was started with; other flags and prompts are not kept."),
-    ("", "The dashboard saves automatically when it starts, when it quits and every half hour."),
+    ("", "The dashboard saves automatically when it starts, when it quits or is shut down, and every 15 minutes."),
     ("", "After a reboot it keeps the earlier save until you restore the waiting chats with R "
          "or make a new save with S."),
     ("R", "List the saved chats and what each would do. Nothing opens until you press y."),
@@ -3265,15 +3267,48 @@ def terminal_palette():
     return palette
 
 
+SHUTDOWN_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+
+
+class Shutdown(BaseException):
+    pass
+
+
+@contextmanager
+def ending_on_shutdown_signals():
+    ended = []
+
+    def end(signum, frame):
+        if not ended:
+            ended.append(signum)
+            raise Shutdown()
+
+    earlier = {}
+    try:
+        for number in SHUTDOWN_SIGNALS:
+            earlier[number] = signal.signal(number, end)
+    except ValueError:
+        pass
+    try:
+        yield
+    finally:
+        ended.append(0)
+        for number, handler in earlier.items():
+            signal.signal(number, handler)
+
+
 def run(screen, settings=Settings()):
     autosave = saved.DashboardAutosave()
     usage = SubscriptionUsage() if settings.subscription_usage else None
-    try:
-        run_dashboard(screen, settings, autosave, usage)
-    finally:
-        if usage is not None:
-            usage.close()
-        autosave.save()
+    with ending_on_shutdown_signals():
+        try:
+            run_dashboard(screen, settings, autosave, usage)
+        except Shutdown:
+            pass
+        finally:
+            if usage is not None:
+                usage.close()
+            autosave.save()
 
 
 def run_dashboard(screen, settings, autosave, usage=None):

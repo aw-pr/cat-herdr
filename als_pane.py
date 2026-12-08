@@ -21,7 +21,7 @@ from als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pan
 from als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
                       run_figures, stage_models)
 from src.cat_herdr import saved
-from src.cat_herdr.als_pane import (AGENTS_HELP, CARD_STATES, RESTORE_HELP, RUNS_HELP, SESSION_COLUMNS_HELP,
+from src.cat_herdr.als_pane import (Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, RESTORE_HELP, RUNS_HELP, SESSION_COLUMNS_HELP,
                                     AgentRepoTree, RunRepoTree, agent_row_fields,
                                     card_cells, card_detail_lines, card_header_text, card_layout, chat_detail_fields,
                                     card_row_text, card_status, card_try, edge_card_columns, last_turn, list_jump_numbers,
@@ -1986,12 +1986,15 @@ def terminal_palette():
 def run(screen, settings=Settings()):
     autosave = saved.DashboardAutosave()
     usage = SubscriptionUsage() if settings.subscription_usage else None
-    try:
-        run_dashboard(screen, settings, autosave, usage)
-    finally:
-        if usage is not None:
-            usage.close()
-        autosave.save()
+    with ending_on_shutdown_signals():
+        try:
+            run_dashboard(screen, settings, autosave, usage)
+        except Shutdown:
+            pass
+        finally:
+            if usage is not None:
+                usage.close()
+            autosave.save()
 
 
 def run_dashboard(screen, settings, autosave, usage=None):

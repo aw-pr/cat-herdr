@@ -318,7 +318,7 @@ class DashboardAutosave:
 
     def refresh(self):
         self.plan = restore_plan(*self.snapshot)
-        if self.last_attempt is not None and time.monotonic() - self.last_attempt < 1800:
+        if self.last_attempt is not None and time.monotonic() - self.last_attempt < 900:
             return len(openable(self.plan)), ""
         written, error = self.save()
         return (0 if written else len(openable(self.plan))), error

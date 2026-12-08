@@ -3,6 +3,7 @@ import curses
 import io
 import itertools
 import json
+import signal
 import os
 import sqlite3
 import subprocess
@@ -248,6 +249,9 @@ class SaveChatsTests(unittest.TestCase):
             key = next(pending, ord("q"))
             if isinstance(key, KeyboardInterrupt):
                 raise key
+            if isinstance(key, signal.Signals):
+                signal.getsignal(key)(key, None)
+                return -1
             return key
 
         screen.getch.side_effect = read_key
@@ -302,7 +306,7 @@ class SaveChatsTests(unittest.TestCase):
                 self.assertEqual(runs, after)
                 self.assertEqual(write.call_count, 2)
 
-    def test_start_half_hour_and_manual_save_reset(self):
+    def test_start_fifteen_minutes_and_manual_save_reset(self):
         row = self.row("dev", source="codex", cwd="/project")
         records = {"dev": dict(harness_session_id="feed-id")}
         for pane in (als_pane, packaged_pane):
@@ -310,8 +314,8 @@ class SaveChatsTests(unittest.TestCase):
             with self.subTest(pane=pane.__name__), patch.object(saved, "write_save", wraps=saved.write_save) as write:
                 def keys():
                     write.assert_called_once()
-                    for when, key, writes in ((1798, -1, 1), (1800, -1, 2), (1900, ord("S"), 3),
-                                              (3698, -1, 3), (3700, -1, 4)):
+                    for when, key, writes in ((898, -1, 1), (900, -1, 2), (1000, ord("S"), 3),
+                                              (1898, -1, 3), (1900, -1, 4)):
                         clock.return_value = when
                         yield key
                         self.assertEqual(write.call_count, writes)
@@ -321,6 +325,35 @@ class SaveChatsTests(unittest.TestCase):
                 self.assertEqual(write.call_count, 5)
                 self.assertNotIn("Saved", frames[0])
                 self.assertNotIn("Saved", frames[2])
+
+    def test_shutdown_signals_save_once_and_hand_the_handlers_back(self):
+        row = self.row("dev", source="codex", cwd="/project")
+        records = {"dev": dict(harness_session_id="feed-id")}
+        for pane in (als_pane, packaged_pane):
+            for number in (signal.SIGTERM, signal.SIGHUP, None):
+                earlier = {each: signal.getsignal(each) for each in (signal.SIGTERM, signal.SIGHUP)}
+                with self.subTest(pane=pane.__name__, signal=number), \
+                        patch.object(saved, "write_save", wraps=saved.write_save) as write:
+                    self.dashboard(pane, [row], records, [-1, number or ord("q")])
+                    self.assertEqual(write.call_count, 2)
+                    self.assertEqual(write.call_args.args[1]["chats"][0]["session_id"], "feed-id")
+                    for each, handler in earlier.items():
+                        self.assertIs(signal.getsignal(each), handler)
+
+    def test_automatic_save_boundary_is_nine_hundred_seconds(self):
+        row = self.row("dev", source="codex", cwd="/project")
+        for pane in (als_pane, packaged_pane):
+            for when, writes in ((899, 1), (900, 2)):
+                clock = Mock(return_value=0)
+                with self.subTest(pane=pane.__name__, when=when), \
+                        patch.object(saved, "write_save", wraps=saved.write_save) as write:
+                    def keys():
+                        clock.return_value = when
+                        yield -1
+                        self.assertEqual(write.call_count, writes)
+                        yield ord("q")
+
+                    self.dashboard(pane, [row], {"dev": dict(harness_session_id="feed-id")}, keys(), clock=clock)
 
     def test_quit_and_interrupt_save_from_the_last_snapshot(self):
         row = self.row("dev", source="codex", cwd="/project")
