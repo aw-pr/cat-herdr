@@ -16,8 +16,10 @@ printf '%s\n' "$input" | cat-herdr statusline claude >/dev/null 2>&1 || true
 cwd=$(echo "$input" | jq -r '.workspace.current_dir // .cwd // ""')
 dir_name=$(basename "$cwd")
 
-model=$(echo "$input" | jq -r '.model.display_name // ""')
-effort=$(echo "$input" | jq -r '.effort.level // empty')
+model=$(printf '%s' "$input" | jq -r '
+  .model.display_name? | strings | select(length <= 80 and (test("[\\p{C}\\p{Zl}\\p{Zp}]") | not))')
+model=${model//\\/\\\\}
+effort=$(printf '%s' "$input" | jq -r '.effort.level? | strings | select(test("\\A[a-z]{1,8}\\z"))')
 ctx_remaining=$(echo "$input" | jq -r '.context_window.remaining_percentage // empty')
 five_hour=$(echo "$input" | jq -r '.rate_limits.five_hour.used_percentage // empty')
 seven_day=$(echo "$input" | jq -r '.rate_limits.seven_day.used_percentage // empty')

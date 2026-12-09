@@ -12,6 +12,15 @@ als \- list running agent sessions and what each one is doing
 .B cat-herdr config \-\-check
 .br
 .B cat-herdr statusline claude
+.br
+.B cat-herdr save
+.br
+.B cat-herdr restore
+.RB [ \-n ]
+.RB [ \-\-from\ N ]
+.RI [ name ...]
+.br
+.B cat-herdr saves
 .SH DESCRIPTION
 .B als
 opens the interactive dashboard when run without arguments in a terminal.
@@ -31,18 +40,24 @@ owns state.
 .TP
 .BR \-d ", " \-\-dash " (also " \-\-pane )
 Open the interactive list of cctop sessions and live Claude or Codex tmux panes.
-Use Up/Down or k/j to select, Enter or a click to focus a live tmux
-pane, n to open the selected session in a new tmux split, and q to quit.
-The main view colours session names by attachment. Management colours names by
-agent activity and shows the activity followed by attached (green) or detached
-(orange, or yellow on basic terminals).
-The live tmux preview starts hidden. The first Down or j on the top row opens
-it without moving the selection when a preview fits. Further presses move the
-selection and the preview follows. Right opens the preview. Left hides it and
-keeps it hidden while you scroll.
-By default the chat list shows chats with a tmux pane. Press
-.B u
-to show or hide the other chats. Tmux chats come first, and each group
+See DASHBOARD KEYS for the interactive controls.
+Press
+.B s
+on the Agents page to open Saved chats, where
+.B S
+saves chats with a tmux pane and
+.B r
+reopens them.
+The main view colours session names by attachment. Manage colours names by
+agent status and shows the provider or pane command, name, activity age,
+model and effort, status, tokens, context left and attachment where available.
+Attached is green and detached is orange (yellow on basic terminals).
+Age, model and figures come from the active pane's chat or the most recent chat
+in the session. Status is the most urgent chat status. Sessions without a chat
+use tmux activity for age. Narrow panes hide some columns.
+The live tmux preview starts hidden by default.
+By default the chat list shows chats with a tmux pane.
+Tmux chats come first, and each group
 lists working chats, then those awaiting a reply, then idle chats.
 Selecting a Claude or Codex chat without a pane shows its latest prompt and
 reply. With a provider session ID, Enter offers to open a new tmux pane.
@@ -53,13 +68,13 @@ Active Autometta runs follow under an Autometta heading, live dispatches before 
 On the main list a run's row names its repo. The chat registered as fleet orchestrator heads
 that section, and an unfolded run shows the chat registered for its repo beneath it, marked
 orch; Left on it folds the run. An unfolded run's cards sit under a column header, and a faint rule closes off each run. Enter, the preview and n act on that chat as on
-its own row. A registration that is closed or expired shows dimmed, with not listening. Stage
-and verifier failures from the past 72 hours follow under a Failures heading.
+its own row. A registration that is closed or expired shows dimmed, with not listening.
+Failures on Agents lists repo-wide halts from the past 72 hours.
+Find a card failure in its run's cards on Agents or Runs, or in Alerts.
 On a run row, Enter opens that run's queued and completed cards beneath it as
 a tree, and Enter again or Left or h folds them away; the selected row says,
 dimmed, what Enter does there. Right and l leave the run row and the
-main list unchanged. Runs that finished in the last 6 hours follow the live
-ones under a Finished heading, newest first. A finished row gives its repo,
+main list unchanged. A finished row gives its repo,
 whether it is done, failed or halted, its cards done, finish time, length,
 percentage of estimate and tokens; a narrow row drops the length, then the
 finish time, then the cards done. Enter or a click unfolds a finished run as
@@ -71,10 +86,14 @@ state, objective, tokens, percentage of estimate and attempts. Up and Down move 
 selection; a click selects a card and shows it in the pane without opening
 the full card, and Enter opens the full card. On a failure row, Right opens
 the failure's detail panel, the same as Enter; Esc or b closes it.
+On Agents and in flat Runs, the repo is followed by the card name for a one-card
+run or a dim card count for a multi-card run. In narrow panes, the name
+shortens and either label can drop away to leave room for the other columns.
+The detail pane for a one-card run shows its run ID and card name.
 A run row ends with its stage's worker and verifier models. The one at work
 shows in blue with the percentage of its own token estimate spent so far,
-counting its live dispatch; the other is dimmed. A narrow row keeps only the
-blue one.
+counting its live dispatch, and the other is dimmed. When only one model
+fits, the active seat takes priority.
 Each card row leads with the main list's coloured symbol for its state. A
 card with a live dispatch reads as its run row does, for example
 worker \(pc in progress; a narrow row keeps only the queue state. In a full
@@ -84,35 +103,24 @@ card to open the card in nvim or vim, whichever is installed. It opens
 read-only, because a queued card is frozen against its contract test, and
 quitting the editor returns to the same page.
 .PP
-The runs-only view, reached with r, is the main list's Autometta section on a
-page of its own, with every finished run where the main list keeps only
-the last 6 hours. Its
-rows read as they do on the main list and answer the same keys: Enter or a
-click unfolds a run's cards beneath it, Enter on a card opens the full card,
-v opens it in nvim or vim, and Left or h folds the cards onto their run.
-Right and l do nothing on a run row. The list scrolls, and a marker at its
+The Runs view, reached with r, opens flat with live runs followed by
+finished runs, newest first. Press t to group them under alphabetical
+repo headings with run counts. Each repo keeps the same run order, and
+each run shows its card name or count. Enter or a click toggles a repo
+heading or unfolds a run's cards beneath it. Enter on a card opens the
+full card, and v opens it in nvim or vim. The list scrolls, and a marker at its
 edge says how many rows lie beyond it. The detail pane gives the selected
 run's cards complete, percentage of estimate and total tokens, a dash meaning
 nothing has been spent yet, and the view's help describes every column.
 .PP
-Type a count before a move to repeat it, as in vim: 3j or 3 then Down moves
-three rows. Counts work in every list, in Manage, in help and in a full card,
-and the footer shows the count while you type it.
-In every list, g and G jump to the first and last row (5G to row five),
-H, M and L to the top, middle and bottom row on screen, Ctrl-u and Ctrl-d
-half a screen, and PgUp and PgDn a whole screen.
-Press m to manage all tmux sessions, opening on the selected chat's own
-session when it has one. Use j/k or the arrows to inspect a
-session's windows, panes and live preview. Use x then y to close the selected session,
-Enter to jump, and Esc or b to go back. The session hosting the dashboard is protected.
-Alerts show local date and time (DD/MM HH:MM). Press r for the runs view, which lists every finished run
-below the live ones, a for all outstanding alerts of any age, or o for
-Autometta's notices.
-In Alerts, Enter or Right opens the selected alert's detail below the list.
-PgUp and PgDn scroll the detail. Esc, b, Backspace or Delete closes it and
-keeps the selection. Press the same keys again to return to the previous view,
-or q to quit the dashboard. Pressing r again in Runs or a again in Alerts
-returns to Agents.
+Manage lists every tmux session with a live preview where available. The
+caption shows how long ago the selected session was last attached, when
+known. Use x then y to close the selected session, Enter to jump, and Esc
+to go back. The dashboard's own session is protected.
+.PP
+Alerts show local date and time (DD/MM HH:MM). In Alerts, Enter or Right
+opens the selected alert's detail below the list. PgUp and PgDn scroll it.
+Esc, b, Backspace or Delete closes it and keeps the selection.
 .TP
 .BR \-w ", " \-\-watch
 Refresh the table in place every two seconds. Press q or Ctrl+C to quit.
@@ -126,9 +134,235 @@ Print one line,
 .IR working / total ,
 for a status bar. Prints nothing at all when no agent is running.
 .TP
+.B cat-herdr save
+Save chats from tmux and print what was saved or skipped.
+.TP
+.BR "cat-herdr restore" " [" \-n "] [" "\-\-from N" "] [name...]"
+Reopen the saved chats in tmux and print what opened. With
+.B \-n
+(or
+.BR \-\-dry\-run )
+print what would open and open nothing. Exits 1 when a chat that could open did not.
+With names, reopen only the saved chats whose name or tmux session is one of
+them. A name that matches no saved chat is reported on standard error as
+"No saved chat named", nothing opens and the command exits 1.
+.TP
+.BR "cat-herdr restore" " \-\-from\-disk [\-\-pick N,...]"
+List up to 30 recent interactive Claude Code and Codex chats found in their transcripts, newest first, and open nothing.
+With
+.B \-\-pick
+and numbers separated by commas, open those chats as
+.B cat-herdr restore
+does. Names are taken from folders. Exits 1 with "No recent chats found" when there are none.
+.TP
+.B cat-herdr saves
+List the saves kept for 7 days, newest first. With
+.B \-\-from N
+restore uses save N from this list.
+.TP
 .BR \-h ", " \-\-help
 Print the built-in help, which carries the same common commands as this page.
+.SH DASHBOARD KEYS
+.TP
+.BR "Up, Down, k, j"
+Move the selection. On flat Agents, the first Down or j on the top row
+opens the live preview when it fits.
+.TP
+.B u
+On Agents, show or hide chats without a tmux pane.
+.TP
+.B t
+On Agents, group chats by repo in a tree, or return to the flat list.
+Linked worktrees share a repo heading. On a heading, Left or h folds it,
+and Right or l expands it or selects the first chat if it is already open.
+On a chat, Left or h closes the preview or returns to the heading.
+On Runs, t switches between the flat list and the repo tree.
+Agents and Runs each remember their last view between launches and default
+to flat. Open Help with ?, then press a comma for Settings. Use Space or
+Enter on Agents view or Runs view under Display to switch that page's view.
+Choices are stored in
+.I list-view.json
+under
+.IR $XDG_STATE_HOME/cat-herdr/ ,
+or
+.I ~/.local/state/cat-herdr/
+when that variable is unset.
+.TP
+.B r
+Open Runs for live and finished runs. In Runs, return to Agents.
+.TP
+.B a
+Open Alerts for outstanding escalations. In Alerts, return to Agents.
+.TP
+.B o
+Open Notices from Autometta. In Notices, return to Agents.
+.TP
+.B Enter
+On a chat, jump to its tmux pane or confirm reopening it in a new pane.
+Inside tmux 3.2 or later the jump opens a popup over the dashboard. A chat in
+the dashboard's own tmux session is switched to instead, as is every chat on
+an older tmux. To switch every time, set jump = "switch" under [tmux] in the
+settings file.
+Toggle a repo heading or a run's cards, open the selected card, or show
+the detail for a selected halt or alert.
+.TP
+.BR "Esc, b, Backspace, Delete"
+On Agents, close the preview or halt detail. On Runs, return to the
+previous page.
+.TP
+.B q
+Quit the dashboard.
+.TP
+.BR "Right, l, Left, h"
+On a chat, show or hide the preview. On Runs, Left or h folds cards onto
+their run. In the Runs tree, Left on a folded run selects its repo.
+Right opens a run's cards. On a repo heading, Left folds it and Right
+opens it or selects its first run if already open.
+.TP
+.B n
+Open a chat in a new split beside the dashboard.
+.TP
+.B m
+Open Manage Sessions, starting on the selected chat's session when available.
+.TP
+.B v
+Open a selected card in nvim or vim, read-only.
+.TP
+.B U
+On Agents and Runs, open subscription usage details when enabled in
+Settings. The header shows session and weekly usage for Claude and Codex,
+time left until reset, and the age of older readings where available.
+The header shortens as the pane narrows.
+.TP
+.BR "?, s, ,"
+Press ? for the current page's Help. In Help, s opens Hook Setup and
+a comma opens Settings.
+.SS List navigation
+Type a count before a move to repeat it. For example, 3j or 3 then Down
+moves three rows. On Agents and Runs, 1 through 9 jump to a labelled
+heading, 0 selects node ten, and 10g selects node ten. A run shortcut
+selects and expands the run. Repeat it to fold the cards. Flat Agents
+numbers its first chat via the Agents heading, then live runs. Tree view
+numbers repo headings, then live runs. Runs numbers runs in flat view
+and repo headings in tree view.
+.TP
+.BR "g, G"
+Go to the first or last row. Use 10G or 10gg for row ten.
+.TP
+.BR "H, M, L"
+Go to the top, middle or bottom row on screen.
+.TP
+.BR "Ctrl-u, Ctrl-d"
+Move half a screen up or down.
+.TP
+.BR "PgUp, PgDn"
+Move a whole screen up or down.
+.SS Pane width and models
+The Agents list shows the observed model and effort where available.
+As the pane narrows, the Enter hint and token total give way first.
+The model can then shorten to its family and effort, and the context
+figure can give way. The selected chat's detail shows full values.
+Run and card rows can shorten model labels too. Card accounting columns
+give way before model columns. If only one seat fits, the active one
+takes priority. Card detail shows the full models and accounting.
 .SH STATE
+.SS Save and restore
+Cat Herdr saves Claude Code and Codex chats so you can reopen them after a
+reboot. Chats are found in tmux: each pane with one in the foreground is saved
+with its provider, session id, tmux session, folder and name. A Codex chat's id
+comes from its status feed, its command line or the session file it has open.
+A status feed is the surest. OpenCode and Pi chats are skipped. The file is
+.I saved-chats.json
+in Cat Herdr's state directory.
+.PP
+The dashboard saves by itself when it starts, when it quits or is shut down, and
+every 15 minutes. After a reboot it keeps the earlier save until you restore the
+waiting chats or make a new save.
+.PP
+Every save is also kept in a
+.I saves
+directory beside
+.I saved-chats.json
+for 7 days. An automatic save is kept only when the chats changed.
+.B cat-herdr saves
+lists them, newest first.
+.PP
+Press
+.B s
+on the Agents page to open Saved chats, a tree of days, saves, tmux sessions
+and chats. Up and Down, or
+.B k
+and
+.BR j ,
+move; Right, Left,
+.B l
+and
+.B h
+open and close rows.
+.B r
+restores the selected chat, session or save once you press
+.BR y ;
+.B Enter
+on a chat does the same.
+When every chat under the row is already running the page says so
+(1 chat is already running, All N chats are already running);
+otherwise, with nothing to open, it says Nothing to restore here.
+.B S
+saves now,
+.B ?
+is Help, and
+.BR Esc ,
+.B b
+or
+.B q
+goes back to Agents.
+.PP
+A restored chat reopens with the model, effort and flags it was running with.
+Cat Herdr adds no permission flags or other defaults of its own. To use other
+flags, start your chats through your own launcher, have it mark the tmux pane with
+@cat-herdr-launcher, and list that key under [restore.launchers] in the settings
+file; this is optional
+(see docs/ai-configuration.md).
+.PP
+Each chat reopens in a tmux session of its old name and in its old folder. When
+a session of that name already exists, the dashboard asks:
+.B w
+opens the chats in a new window of it,
+.B n
+uses a numbered new name, and
+.B Esc
+cancels. Nothing already there is touched, and a chat that is already running
+is never opened twice. Window layout and splits are not rebuilt. On the command line such a chat opens in a new window,
+with a warning. A chat that is
+.IR running ,
+has
+.I no folder
+or has
+.I no claude
+or
+.I no codex
+on the PATH stays closed.
+.PP
+.B cat-herdr restore
+reopens the saved chats;
+.B \-n
+lists what would open;
+.B \-\-from N
+uses save N from
+.BR "cat-herdr saves" ;
+names reopen only the chats with that name or tmux session. When the save is
+stale or missing,
+.B cat-herdr restore \-\-from\-disk
+lists recent interactive chats found in transcripts and opens nothing, and
+.B \-\-pick N,...
+opens the numbered ones.
+.PP
+Before a reboot run
+.B cat-herdr save
+and after it
+.BR "cat-herdr restore" ;
+if the dashboard was running, it saved on shutdown and there is nothing to do
+beforehand.
 .SS Chat usage
 The selected Claude or Codex chat shows total tokens and any recorded
 percentage of context left. At 64 columns or wider the Agents list also
@@ -199,6 +433,10 @@ Include plain shells and dev servers.
 .B als \-b
 Prints for example 2/7, for a tmux status line.
 .SH TMUX
+To detach an attached tmux view and return to the dashboard while the agent
+keeps running, press the tmux prefix (Ctrl-b by default), then d. The same
+keys close the popup that a jump opens inside tmux 3.2 or later.
+.PP
 Bound to
 .B prefix + A
 in
@@ -209,6 +447,17 @@ in a popup. The status line carries
 .B als \-b
 on a five second interval.
 .SH FILES
+.TP
+.I saved-chats.json
+Saved chats under
+.IR ~/.local/state/cat-herdr/ ,
+or under
+.I $XDG_STATE_HOME/cat-herdr/
+when that variable is set.
+.TP
+.I saves/
+Dated copies of each save, kept for 7 days, beside
+.IR saved-chats.json .
 .TP
 .I ~/Scripts/agent-sessions/_tc-core.sh
 The launcher table: suffix to agent, model and colour.

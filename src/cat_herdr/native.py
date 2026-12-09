@@ -9,6 +9,9 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .als_runs import EFFORT_TAGS
+from .config import ConfigError, config_path, load_settings
+
 PROVIDERS = ("claude", "codex", "opencode", "pi")
 ASSETS = Path(__file__).with_name("adapters")
 LABELS = {"reply": "waiting_input", "approve": "waiting_permission"}
@@ -19,6 +22,16 @@ LIFECYCLE = {"SessionStart": "start", "UserPromptSubmit": "working", "Stop": "id
 
 def identifier(value):
     return value if isinstance(value, str) and ID.fullmatch(value) else ""
+
+
+def model_observation(model, effort):
+    if not isinstance(model, str) or len(model) > 80 or not model.isprintable():
+        return "", None
+    model = model.strip()
+    if not any(char.isalnum() for char in model):
+        return "", None
+    level = effort if isinstance(effort, str) and effort in EFFORT_TAGS else None
+    return model, level
 
 
 def transition(provider, event):
@@ -94,30 +107,56 @@ def writable_db():
 def statusline_claude():
     try:
         event = json.load(sys.stdin)
-        if not isinstance(event, dict) or not isinstance(event.get("context_window"), dict):
+        if not isinstance(event, dict):
             return
-        sid = identifier(event.get("session_id"))
-        remaining = event["context_window"].get("remaining_percentage")
-        if not sid or type(remaining) not in (int, float) or not 0 <= remaining <= 100:
-            return
-        with closing(writable_db()) as db, db:
-            db.execute("CREATE TABLE IF NOT EXISTS claude_context (sid TEXT PRIMARY KEY, remaining INTEGER)")
-            db.execute("INSERT OR REPLACE INTO claude_context VALUES (?, ?)", (sid, round(remaining)))
-    except (ValueError, RecursionError, sqlite3.Error, OSError):
-        # A status line must keep working even when the feed is unavailable.
+    except (ValueError, RecursionError, OSError):
         return
+    sid = identifier(event.get("session_id"))
+    context, model, effort = (event.get(key) for key in ("context_window", "model", "effort"))
+    remaining = context.get("remaining_percentage") if isinstance(context, dict) else None
+    has_context = type(remaining) in (int, float) and 0 <= remaining <= 100
+    name, level = model_observation(model.get("display_name") if isinstance(model, dict) else None,
+                                    effort.get("level") if isinstance(effort, dict) else None)
+    if sid and (has_context or name):
+        try:
+            with closing(writable_db()) as db, db:
+                if has_context:
+                    db.execute("CREATE TABLE IF NOT EXISTS claude_context (sid TEXT PRIMARY KEY, remaining INTEGER)")
+                    db.execute("INSERT OR REPLACE INTO claude_context VALUES (?, ?)", (sid, round(remaining)))
+                if name:
+                    db.execute("CREATE TABLE IF NOT EXISTS claude_models (sid TEXT PRIMARY KEY, model TEXT, effort TEXT)")
+                    db.execute("INSERT OR REPLACE INTO claude_models VALUES (?, ?, ?)", (sid, name, level))
+        except (sqlite3.Error, OSError):
+            pass
+    try:
+        settings = load_settings(config_path())
+        if settings and settings.subscription_usage:
+            from .subscription_usage import save_claude
+            save_claude(event.get("rate_limits"))
+    except (ConfigError, OSError):
+        # A status line must keep working even when the feed is unavailable.
+        pass
 
 
-def claude_context_left(sid):
+def claude_reading(query, sid):
     path = db_path()
     try:
         if path.is_file():
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-                row = db.execute("SELECT remaining FROM claude_context WHERE sid=?", (sid,)).fetchone()
-                return row[0] if row else None
+                return db.execute(query, (sid,)).fetchone()
     except (OSError, sqlite3.Error):
         pass
     return None
+
+
+def claude_context_left(sid):
+    row = claude_reading("SELECT remaining FROM claude_context WHERE sid=?", sid)
+    return row[0] if row else None
+
+
+def claude_model(sid):
+    row = claude_reading("SELECT model, effort FROM claude_models WHERE sid=?", sid)
+    return model_observation(*row) if row else ("", None)
 
 
 def update_request(db, key, action, category, rid):

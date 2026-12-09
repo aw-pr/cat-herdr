@@ -1,5 +1,12 @@
 # Configure an installed Cat Herdr
 
+From Agents, press `?` for Help, then `,` for Settings. Use the arrow keys to
+select a setting, then press Space or Enter to change and save it. Press Esc
+twice to return to Agents. Restart Cat Herdr to apply changes to subscription
+usage, cctop or Autometta. Changes under **Display** apply immediately.
+
+## Edit the settings file
+
 Edit `$XDG_CONFIG_HOME/cat-herdr/config.toml` when `XDG_CONFIG_HOME` is an
 absolute path. If the variable is unset, empty or relative, use
 `~/.config/cat-herdr/config.toml`. The dashboard reads the file at startup.
@@ -13,6 +20,10 @@ preview = "open"
 [integrations]
 cctop = false
 autometta = false
+subscription_usage = false
+
+[tmux]
+jump = "switch"
 ```
 
 - `display.preview` defaults to `"hidden"`. `"open"` shows the preview as soon
@@ -20,13 +31,125 @@ autometta = false
   it and Left or `h` to hide it for the current dashboard session.
 - `integrations.cctop` defaults to `true`. Set it to `false` to skip cctop and
   keep live tmux discovery.
-- `integrations.autometta` defaults to `true`. Set it to `false` to hide Runs
-  and Alerts and show any live agent panes in the Agents list. With the
-  defaults, absent integrations stay quiet.
+- `integrations.autometta` defaults to `true`. Set it to `false` to hide Runs,
+  Alerts and Notices and show any live agent panes in the Agents list. With the
+  defaults, absent integrations stay quiet. Run rows on Agents and flat Runs show
+  the repo followed by the card name for a one-card run or a dim count for a
+  multi-card run. The suffix can drop away in narrow panes. The detail pane
+  for a one-card run shows its run ID and card name.
+- `integrations.subscription_usage` defaults to `false`. Set it to `true`
+  for a line at the top of Agents and Runs showing Claude and Codex session
+  usage, time left in the session, weekly usage and time left in the week,
+  such as `3h 5m` or `5d 4h`, where available. On narrow panes the line
+  drops the weekly countdown first, then shortens the display. It may show
+  only the provider with the highest reported usage or just `U details`.
+  The line is hidden below five rows. Press uppercase `U` on Agents or Runs
+  for all reported windows, local reset times and observation times. Use
+  the arrow keys to scroll and Esc to return.
+- `tmux.jump` defaults to `"popup"`. It applies when Cat Herdr itself runs
+  inside tmux 3.2 or later: `Enter` or a click on a chat, `Enter` on the
+  Sessions page and `y` on a reopened chat open it in a tmux popup over Cat
+  Herdr. Press the tmux prefix then `d` (`Ctrl-b` `d` by default) to close the
+  popup; Cat Herdr is on the page and row you left. `"switch"` moves your tmux
+  client to the chat instead. A chat in Cat Herdr's own tmux session is always
+  switched to, because a popup of that session would show Cat Herdr inside
+  itself, and so is every chat on a tmux older than 3.2, which has no popups.
+  Outside tmux the setting changes nothing: Cat Herdr attaches to the chat.
+
+## Reopening chats through your own launcher
+
+This is optional. Without a table, `cat-herdr restore` and the Saved chats page reopen a chat with the command it was running with: the same provider, session id, model, effort and flags. Cat Herdr adds no permission flags or other defaults of its own, so nothing here is needed unless you want to start chats another way.
+
+If you start chats through a script of your own, for example to give them a standard set of flags, do two things. Have the script mark the tmux pane it starts with the user option `@cat-herdr-launcher`, set to a short key (1 to 16 letters, digits or `_`), and add a `[restore.launchers]` table whose key is that same word and whose value is the command that reopens such a chat.
+
+```sh
+tmux set-option -p -t "$pane" @cat-herdr-launcher work
+```
+
+```toml
+[restore.launchers]
+work = "~/bin/start-chat {base} --resume {session_id} --no-attach"
+```
+
+You can set the option on the pane, the window or the session; tmux gives a pane
+the value from the nearest level that sets it. When Cat Herdr saves chats, either
+by `cat-herdr save` or by its automatic save, it records the mark on each saved
+chat. A mark that is not 1 to 16 letters, digits or `_` is ignored, and so is a
+chat with no mark. The session name plays no part in the choice.
+
+A saved chat marked `work` reopens through that command. A chat with no mark, a
+mark that is not a key of the table, or a save made before marks existed keeps
+Cat Herdr's own reopen, and so does every chat when there is no table. These words
+are replaced in the command:
+
+- `{base}` is the session name without a trailing `-work`, when something is left before it; otherwise the whole session name.
+- `{name}` is the full session name.
+- `{session_id}` is the chat's provider session id.
+- `{folder}` is the chat's working folder.
+- `{provider}` is `claude` or `codex`.
+- `{effort}` is the thinking level the chat last showed, such as `high`, or else the `--effort` it was started with. It is empty when neither is known, so write it as `--effort={effort}` if your launcher treats an empty level as its default.
+
+Your launcher decides which flags the chat gets; Cat Herdr passes only what you
+put in the value. The value is split into words the way a shell splits quotes, a leading `~` in
+the first word becomes your home directory, and no shell runs it. It runs in the
+chat's folder and has 20 seconds. Cat Herdr uses it only when no tmux session
+with that name exists yet, so the command should create the session and leave it
+running without attaching. A launcher that fails, times out or leaves no session
+means the chat did not open; `cat-herdr restore` shows the last line of its
+standard error. `cat-herdr restore -n` shows `via work` on the chats that would
+use it. `cat-herdr config --check` rejects a bad key, an empty value, a command
+it cannot split and any other placeholder.
 
 Run `cat-herdr config --check` after an edit. The checker prints the file path
 and reports invalid TOML or unsupported settings without rewriting the file.
 Fix any error it reports before starting the dashboard.
+
+## Agents and Runs views
+
+Agents and Runs each remember their flat or tree view between launches. Both
+default to flat. Press `t` on either page to switch, or change **Agents view**
+or **Runs view** under **Display** in Settings. Cat Herdr stores these choices
+in `$XDG_STATE_HOME/cat-herdr/list-view.json` or, when `XDG_STATE_HOME` is unset,
+`~/.local/state/cat-herdr/list-view.json`.
+
+In the Runs tree, each repo heading shows its run count and lists live runs
+first, then finished runs newest first. Each run shows its card name or count.
+
+| Key | Action in the Runs tree |
+| --- | --- |
+| `t` | Return to the flat list. |
+| `Enter` | Toggle the selected repo or run, or open the selected card. |
+| Left | Fold the selected repo or run. On a folded run, select its repo heading. |
+| Right | Open the selected repo or run. On an open repo, select its first run. |
+| `1`–`9`, `0` | Jump to a numbered repo heading. |
+
+## Subscription accounts
+
+Codex usage comes from the installed Codex CLI in ChatGPT sign-in mode.
+The detail screen reports a missing CLI, signed-out account, API-key mode or
+an unavailable reading. These checks use the account and rate-limit endpoints
+and consume no billable turn. For Claude, follow the Subscription usage
+section of the Provider Hooks guide to forward the status-line feed.
+Claude subscription readings arrive after Claude Code reports its account
+windows. Until then Cat Herdr shows “awaiting Claude reading”. API-key sessions
+can still supply per-chat context through the same feed.
+
+The header shows the age of a reading from 90 seconds and dims the age after
+five minutes. Usage remains visible until its window resets. A reading without
+a reset time shows the percentage on its own.
+
+Sign in through the provider CLI. Codex supports `cli_auth_credentials_store = "keyring"`
+in its own config if you want its login in OS storage such as macOS Keychain.
+Cat Herdr leaves provider settings and credential stores untouched. If you
+keep credentials in 1Password, use it separately from the dashboard and
+approve vault access outside agent terminals.
+[Codex credential storage](https://developers.openai.com/codex/auth) ·
+[1Password CLI app integration security](https://developer.1password.com/docs/cli/app-integration-security/)
+
+An agent running as your OS user can have access to that user's files and
+unlocked credential stores. Run unattended agents as a separate OS user,
+with a separate home and no access to your provider files or unlocked vault,
+to protect the login in your own account.
 
 ## Try a setting in isolation
 

@@ -4,11 +4,9 @@ class CatHerdr < Formula
   desc "Terminal dashboard for Claude Code and Codex agents in tmux"
   homepage "https://github.com/aw-pr/cat-herdr"
   # Homebrew reads the copy in the aw-pr/homebrew-cat-herdr tap, so change
-  # that one first. Both pin the first public commit until the v0.1.0
-  # release archive exists.
-  url "https://github.com/aw-pr/cat-herdr/archive/885c370ee2d977c8dcd216f083c95bc61e26eb9f.tar.gz"
-  version "0.1.0"
-  sha256 "40488d80cc523393d258113b242ebb949a8f9fcbaa89040ad950e5da32d78e6e"
+  # that one first.
+  url "https://github.com/aw-pr/cat-herdr/releases/download/v0.1.0/cat_herdr-0.1.0.tar.gz"
+  sha256 "bcd31894fd5eba5ad2db2f4165aa69f4b18b333abca5fdf7d5dfcabfe4d890ad"
   license "MIT"
 
   depends_on "python@3.12"

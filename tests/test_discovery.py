@@ -5,6 +5,11 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+if __package__:
+    from . import _isolated_environment
+else:
+    import _isolated_environment
+
 from als_tmux import agent_panes
 
 

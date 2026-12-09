@@ -42,6 +42,30 @@ def card_ceiling(path):
         return None
 
 
+EFFORT_TAGS = {"minimal": "min", "low": "L", "medium": "M", "high": "H", "xhigh": "xH", "max": "max"}
+
+
+@lru_cache(maxsize=64)
+def read_card_efforts(path, mtime_ns, size):
+    text = path.read_text(encoding="utf-8")
+    efforts = {}
+    for seat in ("worker", "verifier"):
+        found = re.search(rf"^\s*[-*]?\s*\*\*{seat} effort:\*\*\s*([a-z]+)\b", text, re.M | re.I)
+        tag = EFFORT_TAGS.get(found[1].lower()) if found else None
+        if tag:
+            efforts[seat] = tag
+    return efforts
+
+
+def card_efforts(path):
+    """{seat: short effort tag} from the card's Worker effort and Verifier effort fields."""
+    try:
+        stat = path.stat()
+        return read_card_efforts(path, stat.st_mtime_ns, stat.st_size)
+    except (OSError, ValueError):
+        return {}
+
+
 def card_parts(path):
     try:
         stat = path.stat()
@@ -98,6 +122,7 @@ def active_runs():
     home = controller_home()
     enabled = set(subscribers(home))
     stages = {}
+    card_ids = defaultdict(set)
     unfinished = set()
     receipts = []
     # A disabled subscriber can still have a live dispatch finishing up.
@@ -113,6 +138,8 @@ def active_runs():
                 continue
             stages[repo, stage_id] = stage
             run_id = stage.get("run_id")
+            if isinstance(run_id, str) and run_id.strip():
+                card_ids[str(repo), run_id].add(stage_id)
             unfinished_status = (stage.get("status") in ("pending", "in_progress")
                                   or (stage.get("status") in ("failed", "verifier_failed", "stalled")
                                       and fix_loop_open(stage)))
@@ -125,6 +152,8 @@ def active_runs():
     for repo, run_id in unfinished:
         runs.append(dict(key=("waiting", repo, run_id), repo=repo, run_id=run_id, stage="",
                          role="waiting", source="", pids=set(), thread=None))
+    for run in runs:
+        run["card_ids"] = tuple(card_ids.get((run["repo"], run["run_id"]), ()))
     return sorted(runs, key=lambda r: (r["repo"], r["run_id"], r["stage"], r["role"]))
 
 
@@ -327,6 +356,21 @@ def stage_spend(repo, stage_id, run_id):
     return total, uncached, attempts
 
 
+def worker_in_flight(repo, stage, run_id):
+    """1 while this stage's worker is running and has not yet written its receipt, else 0.
+
+    A worker's cost-log receipt lands only when it exits, so without this a
+    first attempt would read as no attempt for its whole run.
+    """
+    started = stage.get("started_at")
+    if stage.get("status") != "in_progress" or not stage.get("worker_pid") or not isinstance(started, str):
+        return 0
+    receipted = any(r.get("stage_id") == stage.get("id") and r.get("role") == "worker"
+                    and r.get("run_id") in (None, run_id) and str(r.get("ts") or "") >= started
+                    for r in cost_log(repo))
+    return 0 if receipted else 1
+
+
 def card_file(repo, card):
     """This card's file: an explicit state field, then stage-cards/, then docs/stages/."""
     path = card.get("card") or card.get("card_path")
@@ -344,13 +388,16 @@ def run_card_rows(repo, run_id):
     rows = []
     for card in cards:
         total, uncached, attempts = stage_spend(repo, card["id"], run_id)
+        attempts += worker_in_flight(repo, card, run_id)
         estimate = stage_estimate(repo, card)
         percent = round(100 * uncached / estimate) if uncached is not None and estimate else None
         path = card_file(repo, card)
         objective = card_parts(repo / path)[1] if path else ""
+        efforts = card_efforts(repo / path) if path else {}
         rows.append(dict(id=card["id"], state=card_state(card), total=total, percent=percent,
                          attempts=attempts, ceiling=card_ceiling(repo / path) if path else None,
-                         worker=short_model(card.get("worker")), verifier=short_model(card.get("verifier")),
+                         worker=seat_label(card.get("worker"), efforts.get("worker")),
+                         verifier=seat_label(card.get("verifier"), efforts.get("verifier")),
                          path=path, objective=objective))
     return rows, card_progress(cards)
 
@@ -442,11 +489,13 @@ def finished_runs(live):
         for run_id, cards in by_run.items():
             if (str(repo), run_id) in live:
                 continue
+            card_ids = tuple(cards)
             cards = list(cards.values())
             started, finished = run_times(cards)
             runs.append(dict(repo=str(repo), run_id=run_id, state=finished_state(cards),
                              done=sum(card_state(card) == "completed" for card in cards), total=len(cards),
-                             started=started, finished=finished, figures=finished_figures(repo, run_id)))
+                             card_ids=card_ids, started=started, finished=finished,
+                             figures=finished_figures(repo, run_id)))
     oldest = datetime.min.replace(tzinfo=timezone.utc)
     return sorted(runs, key=lambda run: run["finished"] or oldest, reverse=True)
 
@@ -458,6 +507,12 @@ def short_model(identity):
     """A card's model identity without its address, and Claude models without the family name."""
     name = identity.split("<")[0].strip() if isinstance(identity, str) else ""
     return name[len("Claude "):] if name.startswith("Claude ") else name
+
+
+def seat_label(identity, effort):
+    """A seat's short model name followed by its card's effort tag, such as "Opus 5.5 xH"."""
+    name = short_model(identity)
+    return f"{name} {effort}" if name and effort else name
 
 
 def stage_models(repo, run_id, stage_id, role=None, live_spent=None):
@@ -475,6 +530,8 @@ def stage_models(repo, run_id, stage_id, role=None, live_spent=None):
     if card is None:
         return []
     active = SEAT_OF_ROLE.get(role) if stage_id else None
+    path = card_file(repo, card)
+    efforts = card_efforts(repo / path) if path else {}
     models = []
     for seat in ("worker", "verifier"):
         identity = card.get(seat)
@@ -487,7 +544,7 @@ def stage_models(repo, run_id, stage_id, role=None, live_spent=None):
             spent.append(live_spent)
         estimate = role_estimate(repo, seat, identity)
         percent = round(100 * sum(spent) / estimate) if spent and None not in spent and estimate else None
-        models.append((seat, short_model(identity), percent, seat == active))
+        models.append((seat, seat_label(identity, efforts.get(seat)), percent, seat == active))
     return models
 
 

@@ -1,3 +1,4 @@
+import curses
 import os
 import subprocess
 import sys
@@ -5,6 +6,11 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
+
+if __package__:
+    from . import _isolated_environment
+else:
+    import _isolated_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -56,6 +62,13 @@ class ConfigTests(unittest.TestCase):
             ('[integrations]\ncctop = "false"\n', "integrations.cctop"),
             ("[integrations]\nautometta = 1\n", "integrations.autometta"),
             ("[integrations]\nextra = true\n", "integrations.extra"),
+            ('[tmux]\njump = "popup"\n', None),
+            ('[tmux]\njump = "switch"\n', None),
+            ('[tmux]\njump = "float"\n', "tmux.jump"),
+            ('[tmux]\njump = ""\n', "tmux.jump"),
+            ("[tmux]\njump = 3\n", "tmux.jump"),
+            ("[tmux]\njump = true\n", "tmux.jump"),
+            ('[tmux]\nsize = "90%"\n', "tmux.size"),
             ("display = false\n", "display"),
             ("[unexpected]\n", "unexpected"),
             ("[display\n", "line 1"),
@@ -71,6 +84,21 @@ class ConfigTests(unittest.TestCase):
                     self.assertIn(str(self.path), result.stderr)
                     self.assertIn(field, result.stderr)
                 self.assertEqual(self.path.read_bytes(), contents.encode())
+
+    def test_the_tmux_jump_is_popup_unless_the_file_says_switch(self):
+        self.assertEqual(config.Settings().tmux_jump, "popup")
+        for contents, jump in (('[display]\npreview = "open"\n', "popup"), ('[tmux]\njump = "popup"\n', "popup"),
+                               ('[tmux]\njump = "switch"\n', "switch")):
+            with self.subTest(contents=contents):
+                self.write_config(contents)
+                self.assertEqual(config.load_settings(self.path).tmux_jump, jump)
+                with patch.object(curses, "wrapper") as wrapper:
+                    als_pane.show_pane()
+                self.assertEqual(wrapper.call_args.args[1].tmux_jump, jump)
+        self.write_config('[tmux]\njump = "float"\n')
+        with self.assertRaisesRegex(SystemExit, "tmux.jump"), patch.object(curses, "wrapper") as wrapper:
+            als_pane.show_pane()
+        wrapper.assert_not_called()
 
     def test_dashboard_reads_preview_setting_and_keys_override_it(self):
         pane = dict(key="agent", name="agent", source="codex", session="agent", address="agent:0.0")
@@ -136,3 +164,127 @@ class ConfigTests(unittest.TestCase):
                 self.assertEqual(cctop.called, cctop_enabled)
                 self.assertEqual(runs.called, autometta_enabled)
                 self.assertEqual(alerts.called, autometta_enabled)
+
+    def test_toggle_inserts_a_missing_key_and_preserves_formatting(self):
+        self.path.parent.mkdir(parents=True)
+        before = (b"\t[ integrations ] # keep\r\n\t cctop\t= true\t# keep\r\n"
+                  b"\r\n[display]\r\npreview = 'open' # final comment")
+        self.path.write_bytes(before)
+        self.path.chmod(0o640)
+        result = config.toggle_integration("subscription_usage")
+        expected = before.replace(b"# keep\r\n\r\n", b"# keep\r\nsubscription_usage = true\r\n\r\n")
+        self.assertEqual(self.path.read_bytes(), expected)
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(result, config.Settings(preview="open", subscription_usage=True))
+
+    def test_competing_config_writers_keep_both_changes(self):
+        self.write_config("[integrations]\n# keep this comment\n")
+        self.path.chmod(0o640)
+        command = ("import sys; from cat_herdr.config import toggle_integration; "
+                   "sys.stdin.read(); toggle_integration(sys.argv[1])")
+        with subprocess.Popen([sys.executable, "-B", "-c", command, "cctop"],
+                              env=self.env, stdin=subprocess.PIPE) as first, \
+             subprocess.Popen([sys.executable, "-B", "-c", command, "autometta"],
+                              env=self.env, stdin=subprocess.PIPE) as second:
+            first.stdin.close()
+            second.stdin.close()
+            self.assertEqual(first.wait(timeout=10), 0)
+            self.assertEqual(second.wait(timeout=10), 0)
+        self.assertEqual(config.load_settings(self.path), config.Settings(cctop=False, autometta=False))
+        self.assertIn(b"# keep this comment\n", self.path.read_bytes())
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o640)
+
+    def test_failed_rename_keeps_the_saved_state_and_cleans_up(self):
+        self.write_config("[integrations]\nsubscription_usage = false\n")
+        self.path.chmod(0o640)
+        before = self.path.read_bytes()
+        screen = Mock()
+        screen.getmaxyx.return_value = (24, 80)
+        screen.getch.side_effect = [ord(" "), 27]
+        with patch.object(config.os, "replace", side_effect=OSError("private failure detail")) as rename:
+            als_pane.show_settings(screen, config.Settings())
+        rename.assert_called_once()
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+        shown = [call.args[2] for call in screen.addstr.call_args_list]
+        self.assertEqual([line.split()[-1] for line in shown if "Subscription usage" in line], ["off", "off"])
+        self.assertTrue(any("Could not read or write" in line for line in shown))
+        self.assertFalse(any("private failure detail" in line or "Restart" in line for line in shown))
+
+    def test_return_toggles_the_selected_integration_like_space(self):
+        screen = Mock()
+        screen.getmaxyx.return_value = (24, 80)
+        screen.getch.side_effect = [10, curses.KEY_DOWN, curses.KEY_ENTER, curses.KEY_DOWN, 13, 27]
+        als_pane.show_settings(screen, config.Settings())
+        self.assertEqual(config.load_settings(self.path),
+                         config.Settings(subscription_usage=True, cctop=False, autometta=False))
+        shown = [call.args[2] for call in screen.addstr.call_args_list]
+        self.assertTrue(any("Space or Return toggle" in line for line in shown))
+
+    def test_dashboard_applies_saved_integrations_only_on_restart(self):
+        pages = dict(agents=[], all_agents=[], runs=[], finished=[], alerts=[], failures=[])
+        self.enterContext(patch.object(curses, "curs_set"))
+        self.enterContext(patch.object(curses, "mousemask"))
+        self.enterContext(patch.object(curses, "has_colors", return_value=False))
+        snapshot = self.enterContext(patch.object(als_pane, "dashboard_snapshot", return_value=(pages, {}, "")))
+        self.enterContext(patch.object(als_pane, "tmux_sessions", return_value=({}, set())))
+        self.enterContext(patch.object(als_pane, "hook_setup_lines", return_value=()))
+        reader = self.enterContext(patch.object(als_pane, "SubscriptionUsage"))
+        reader.return_value.summary.return_value = ""
+        screen = Mock()
+        screen.getmaxyx.return_value = (24, 80)
+        keys = iter([ord("?"), ord(","), ord(" "), curses.KEY_DOWN, ord(" "),
+                     curses.KEY_DOWN, ord(" "), 27, 27, ord("q")])
+
+        def read_key():
+            key = next(keys)
+            if key == ord(" ") and not self.path.exists():
+                self.write_config('[display]\npreview = "open" # newer external edit\n')
+            return key
+
+        screen.getch.side_effect = read_key
+        als_pane.run(screen, config.dashboard_settings())
+        reader.assert_not_called()
+        self.assertTrue(all(call.args[1] == config.Settings() for call in snapshot.call_args_list))
+        self.assertIn(b'preview = "open" # newer external edit\n', self.path.read_bytes())
+        saved = config.Settings(preview="open", cctop=False, autometta=False, subscription_usage=True)
+        self.assertEqual(config.dashboard_settings(), saved)
+        screen.getch.side_effect = None
+        screen.getch.return_value = ord("q")
+        als_pane.run(screen, config.dashboard_settings())
+        reader.assert_called_once_with()
+        self.assertEqual(snapshot.call_args.args[1], saved)
+
+
+class LauncherConfigTests(unittest.TestCase):
+    setUp = ConfigTests.setUp
+    write_config = ConfigTests.write_config
+    cli = ConfigTests.cli
+
+    def check(self, text):
+        self.write_config(text)
+        return self.cli("--check")
+
+    def test_the_launchers_table_is_read_beside_other_settings(self):
+        self.write_config('[display]\npreview = "open"\n\n[restore.launchers]\nclf = "~/bin/t {base}"\nZ_9 = "x"\n')
+        settings = config.load_settings(self.path)
+        self.assertEqual(settings.launchers, (("clf", "~/bin/t {base}"), ("Z_9", "x")))
+        self.assertEqual(settings.preview, "open")
+        self.assertEqual(config.Settings().launchers, ())
+        self.assertEqual(self.check('[restore.launchers]\naaaaaaaaaaaaaaaa = "x"\n').returncode, 0)
+
+    def test_bad_launchers_name_their_key(self):
+        for line, name in (('"bad key!" = "x"', "bad key!"), ('clf = ""', "clf"), ('abcdefghijklmnopq = "x"', "abcdefghijklmnopq"),
+                           ("clf = 3", "clf"), ("clf = true", "clf"), ('clf = "a \'b"', "clf"),
+                           ('clf = "   "', "clf"), ('clf = "tool {nope}"', "clf")):
+            with self.subTest(line):
+                done = self.check("[restore.launchers]\n" + line + "\n")
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(name, done.stdout + done.stderr)
+
+    def test_no_other_restore_key_is_accepted(self):
+        done = self.check('[restore]\nother = "x"\n')
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("other", done.stdout + done.stderr)
+        self.assertNotEqual(self.check('[restore]\nlaunchers = "x"\n').returncode, 0)

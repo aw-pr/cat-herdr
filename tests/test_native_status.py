@@ -15,6 +15,11 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+if __package__:
+    from . import _isolated_environment
+else:
+    import _isolated_environment
+
 ROOT = Path(__file__).resolve().parents[1]
 TRACE = json.loads((Path(__file__).with_name("fixtures") / "native-interactive.json").read_text())
 ENTRY = Path(os.environ.get("CAT_HERDR_TEST_BIN", ROOT / "cat-herdr"))

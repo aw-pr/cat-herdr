@@ -1,16 +1,25 @@
 import calendar
 import curses
+import io
 import itertools
 import json
+import signal
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
+
+if __package__:
+    from . import _isolated_environment
+else:
+    import _isolated_environment
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import als_alerts
@@ -19,7 +28,59 @@ import als_runs
 import als_tmux
 from src.cat_herdr import als_pane as packaged_pane
 from src.cat_herdr import als_runs as packaged_runs
-from src.cat_herdr.usage import Usage, session_usage
+from src.cat_herdr import native, saved
+from src.cat_herdr.usage import Usage, session_model, session_usage
+
+
+class RecordingTmux:
+    """Stands in for subprocess.run: answers what a jump reads from tmux and records every argv, so no server is reached."""
+
+    def __init__(self, version="tmux 3.8", version_code=0, clients="%9 200 /dev/ttys009\n%8 900 /dev/ttys021\n",
+                 sessions=None, socket="/tmp/own", created="", failing=(), pane="60 20"):
+        self.version, self.version_code, self.clients, self.socket = version, version_code, clients, socket
+        self.pane = pane
+        self.sessions = {"%9": "$1", "%7": "$2", "$2": "$2"} if sessions is None else sessions
+        self.created, self.failing, self.calls = created, failing, []
+
+    @staticmethod
+    def command(argv):
+        words = argv[3:] if argv[1:2] == ["-S"] else argv[1:]
+        return words[0] if words else ""
+
+    def __call__(self, argv, **options):
+        argv = list(argv)
+        self.calls.append(argv)
+        command, code, told = self.command(argv), 0, ""
+        if command == "-V":
+            code, told = self.version_code, "" if self.version_code else self.version + "\n"
+        elif command in self.failing:
+            code = 1
+        elif command == "list-clients":
+            told = self.clients
+        elif command == "display-message" and "pane_width" in argv[-1]:
+            told = self.pane + "\n"
+        elif command == "display-message":
+            told = (self.socket if "socket_path" in argv[-1] else self.sessions.get(argv[-2], "")) + "\n"
+        elif command == "new-session":
+            told = self.created + "\n"
+        return subprocess.CompletedProcess(argv, code, told, "")
+
+    def of(self, *commands):
+        return [argv for argv in self.calls if self.command(argv) in commands]
+
+    def changes(self):
+        """Every command that is not a read."""
+        return [argv for argv in self.calls if self.command(argv) not in ("-V", "list-clients", "display-message")]
+
+
+POPUP_SIZE = ["display-message", "-p", "-t", "%9", "#{pane_width} #{pane_height}"]
+POPUP_SHAPE = ["-t", "%9", "-w", "58", "-h", "19", "-x", "#{e|+|:#{popup_pane_left},2}", "-y", "#{popup_pane_bottom}"]
+POPUP_COLOURS = ["-s", "fg=terminal,bg=terminal", "-S", "fg=terminal,bg=terminal"]
+
+
+def popup_argv(tmux, nested, shape=POPUP_SHAPE, colours=POPUP_COLOURS):
+    """The display-popup a jump sends for a 60 by 20 dashboard pane %9 on tmux 3.8."""
+    return [*tmux, "display-popup", "-c", "/dev/ttys009", "-E", *shape, *colours, nested]
 
 
 def painted(screen, width):
@@ -36,7 +97,37 @@ def chosen(frame):
     return next((line for line in frame.values() if line.startswith("›")), "")
 
 
-def replay_runs(pane, keys, size=(24, 100)):
+def chat_rows(in_tmux=12, without=("long",)):
+    """Chats with a tmux pane to preview, then chats without one."""
+    window = dict(attached="1", windows={"%1": ("%1", 0, 0, 80, 24)})
+    rows = [dict(key=f"c{n:02d}", name=f"c{n:02d}", status="idle", tmux={"session": f"c{n:02d}"}, preview=window)
+            for n in range(in_tmux)]
+    return rows + [dict(key=name, name=name, status="idle") for name in without]
+
+
+def chat_records(rows):
+    """A Claude record for each row; a chat without tmux can be reopened, so its last turn is read."""
+    return {row["key"]: dict(source="cc", **({} if row.get("tmux") else {"reopen": ("cc", row["key"])}))
+            for row in rows}
+
+
+def list_frame(pane, rows, selected, pages, size, page="agents", records=None, reply="", **options):
+    """One drawn frame: its lines, the detail rule's line, the rows hit and the preview's top and height."""
+    screen = Mock()
+    screen.getmaxyx.return_value = size
+    with patch.object(pane, "paint_window", return_value={}) as paint, \
+         patch.object(pane, "reopen_identity", side_effect=lambda record: record.get("reopen")), \
+         patch.object(pane, "last_turn", return_value=("Question", reply)):
+        hits, _, offered = pane.draw(screen, rows, selected, chat_records(rows) if records is None else records,
+                                     "", "", {}, pages, page, {}, **options)
+    lines = painted(screen, size[1])
+    rule = next((y for y, line in lines.items() if 0 < y < size[0] - 1 and line == "─" * size[1]), None)
+    return dict(lines=lines, rule=rule, hits=hits, offered=offered,
+                calls=[call.args for call in screen.addstr.call_args_list],
+                preview=paint.call_args.args[2:4] if paint.called else None)
+
+
+def replay_runs(pane, keys, size=(24, 100), *, history_only=False, refresh_live_as=None):
     """Drive the dashboard over one live run and two finished ones, an old and a recent.
 
     A string key clicks the first row showing that text. Returns the frame before each key,
@@ -46,13 +137,15 @@ def replay_runs(pane, keys, size=(24, 100)):
     live = dict(key="live", name="project · 02", status="worker", section="runs", waiting=False)
     new = dict(key="new", name="project · run-new", status="run_done", section="finished")
     old = dict(key="old", name="archive · run-old", status="run_halted", section="finished")
-    records = dict(live=dict(repo="/project", run_id="run-x", stage="02-b"),
+    records = dict(live=dict(repo="/project", run_id="run-x", stage="02-b", card_ids=("01-a", "02-b")),
                    new=dict(repo="/project", run_id="run-new", state="done", done=2, total=2,
+                            card_ids=("01-a", "02-b"),
                             started=now - timedelta(hours=3), finished=now - timedelta(hours=2), figures=(1000, 50)),
                    old=dict(repo="/archive", run_id="run-old", state="halted", done=1, total=2,
+                            card_ids=("01-a", "02-b"),
                             started=now - timedelta(days=3, hours=1), finished=now - timedelta(days=3),
                             figures=(None, None)))
-    pages = dict(agents=[], runs=[live], finished=[new, old], alerts=[], failures=[])
+    pages = dict(agents=[], runs=[] if history_only else [live], finished=[new, old], alerts=[], failures=[])
     cards = [dict(id=card, state=state, total=None, percent=None, attempts=0, path=f"cards/{card}.md",
                   objective=f"Objective of {card}.") for card, state in (("01-a", "completed"), ("02-b", "pending"))]
     screen, mouse = Mock(), Mock()
@@ -70,17 +163,330 @@ def replay_runs(pane, keys, size=(24, 100)):
         return key
 
     screen.getch.side_effect = read_key
+
+    def refresh_from_help(*args, **kwargs):
+        if refresh_live_as:
+            pages["runs"] = [dict(live, key=refresh_live_as)]
+            records[refresh_live_as] = records.pop("live")
+
     with patch.object(pane.curses, "curs_set"), patch.object(pane.curses, "mousemask"), \
          patch.object(pane.curses, "has_colors", return_value=False), \
          patch.object(pane.curses, "getmouse", new=mouse), \
          patch.object(pane, "dashboard_snapshot", return_value=(pages, records, "")), \
          patch.object(pane, "tmux_sessions", return_value=({}, set())), \
+         patch.object(pane, "show_help", side_effect=refresh_from_help), \
          patch.object(pane, "run_card_rows", return_value=(cards, None)), \
          patch.object(pane, "view_card", return_value="") as viewer, \
          patch.object(pane.subprocess, "Popen") as launcher, \
          patch.object(Path, "read_text", return_value="Full card body."):
         pane.run(screen)
     return frames, viewer, launcher
+
+
+class SaveChatsTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.home = Path(scratch.name).resolve()
+        self.state = self.home / "state" / "cat-herdr"
+        self.path = self.state / "saved-chats.json"
+        self.registry = self.home / ".claude" / "sessions"
+        self.registry.mkdir(parents=True)
+        env = patch.dict(os.environ, {"HOME": str(self.home), "XDG_STATE_HOME": str(self.state.parent)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def row(self, name, **pane):
+        return dict(key=name, name=name, status="idle", tmux=dict(session=name, **pane))
+
+    def test_claude_registry_id_and_folder_have_independent_fallbacks(self):
+        row = self.row("web", source="cc", pid=4321, cwd="/pane")
+        record = dict(harness_session_id="feed-id", project_path="/project")
+        path = self.registry / "4321.json"
+        for contents, session_id, folder in (
+            (None, "feed-id", "/project"),
+            (b"\xff", "feed-id", "/project"),
+            (b"[]", "feed-id", "/project"),
+            (b'{"cwd":"/registry"}', "feed-id", "/project"),
+            (b'{"sessionId":"registry-id"}', "registry-id", "/project"),
+            (b'{"sessionId":"registry-id","cwd":"/registry"}', "registry-id", "/registry"),
+        ):
+            with self.subTest(contents=contents):
+                if contents is not None:
+                    path.write_bytes(contents)
+                _, chats, missed = saved.save_chats([row], {"web": record})
+                self.assertEqual(chats, [dict(provider="claude", name="web", tmux_session="web",
+                                              session_id=session_id, folder=folder)])
+                self.assertEqual(missed, [])
+
+        _, chats, missed = saved.save_chats([self.row("web", source="cc", cwd="/pane")],
+                                            {"web": dict(harness_session_id="feed-id")})
+        self.assertEqual([(chat["session_id"], chat["folder"]) for chat in chats], [("feed-id", "/pane")])
+        self.assertEqual(missed, [])
+
+    def test_codex_only_uses_a_valid_feed_id_and_ignores_the_claude_registry(self):
+        (self.registry / "4321.json").write_text('{"sessionId":"claude-id","cwd":"/registry"}')
+        row = self.row("dev", source="codex", pid=4321, cwd="/pane")
+        records = {"dev": dict(session_id="unverified-id", project_path="/project")}
+        for bad_id in (None, "bad id", "x" * 257):
+            with self.subTest(bad_id=bad_id):
+                records["dev"]["harness_session_id"] = bad_id
+                _, chats, missed = saved.save_chats([row], records)
+                self.assertEqual(chats, [])
+                self.assertEqual(missed, [dict(provider="codex", name="dev", tmux_session="dev",
+                                               reason="no session id")])
+
+        records["dev"]["harness_session_id"] = "feed:id"
+        for folder, expected in (("/project", "/project"), ("", "/pane")):
+            with self.subTest(project_path=folder):
+                records["dev"]["project_path"] = folder
+                _, chats, missed = saved.save_chats([row], records)
+                self.assertEqual(chats, [dict(provider="codex", name="dev", tmux_session="dev",
+                                              session_id="feed:id", folder=expected)])
+                self.assertEqual(missed, [])
+
+    def test_unsupported_providers_and_chats_without_a_pane(self):
+        rows = [self.row("open", source="opencode"), self.row("pi", source="cc"),
+                self.row("outside", source="cc"), self.row("thin", source="codex")]
+        rows[2]["tmux"] = None
+        records = {"pi": dict(source="pi", harness_session_id="reported"),
+                   "outside": dict(harness_session_id="outside", project_path="/outside"),
+                   "thin": dict(harness_session_id="thin")}
+        _, chats, missed = saved.save_chats(rows, records)
+        self.assertEqual(chats, [])
+        self.assertEqual(missed, [
+            dict(provider="opencode", name="open", tmux_session="open", reason="provider not covered"),
+            dict(provider="pi", name="pi", tmux_session="pi", reason="provider not covered"),
+            dict(provider="codex", name="thin", tmux_session="thin", reason="no folder"),
+        ])
+        self.assertFalse(self.state.exists())
+
+    def test_replaces_a_nonempty_save_and_preserves_an_existing_directory_mode(self):
+        self.state.mkdir(parents=True)
+        self.state.chmod(0o750)
+        self.path.write_bytes(b"old save\n")
+        self.path.chmod(0o644)
+        old = self.path.stat()
+        row = self.row("dev", source="codex", cwd="/project")
+        saved.save_chats([row], {"dev": dict(harness_session_id="feed-id")})
+        self.assertEqual(json.loads(self.path.read_text())["chats"][0]["session_id"], "feed-id")
+        self.assertNotEqual(self.path.stat().st_ino, old.st_ino)
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.state.stat().st_mode & 0o777, 0o750)
+        before = self.path.stat(), self.path.read_bytes()
+        for rows in ([], [row]):
+            saved.save_chats(rows, {})
+            self.assertEqual((self.path.stat().st_ino, self.path.stat().st_mtime_ns, self.path.read_bytes()),
+                             (before[0].st_ino, before[0].st_mtime_ns, before[1]))
+
+    def test_failed_replacement_keeps_the_old_file_and_removes_the_temporary_file(self):
+        self.state.mkdir(parents=True)
+        self.path.write_bytes(b"old save\n")
+        row = self.row("dev", source="codex", cwd="/project")
+        with patch.object(Path, "replace", side_effect=PermissionError("permission denied")):
+            with self.assertRaisesRegex(PermissionError, "permission denied"):
+                saved.save_chats([row], {"dev": dict(harness_session_id="feed-id")})
+        self.assertEqual(self.path.read_bytes(), b"old save\n")
+        self.assertEqual(list(self.state.iterdir()), [self.path])
+
+    def dashboard(self, pane, rows, records, keys, *, autometta=False, clock=None):
+        screen = Mock()
+        screen.getmaxyx.return_value = (24, 100)
+        frames, pending = [], iter(keys)
+
+        def read_key():
+            frames.append(painted(screen, 100))
+            screen.addstr.reset_mock()
+            key = next(pending, ord("q"))
+            if isinstance(key, KeyboardInterrupt):
+                raise key
+            if isinstance(key, signal.Signals):
+                signal.getsignal(key)(key, None)
+                return -1
+            return key
+
+        screen.getch.side_effect = read_key
+        with patch.object(pane.curses, "curs_set"), patch.object(pane.curses, "mousemask"), \
+             patch.object(pane.curses, "has_colors", return_value=False), \
+             patch.object(pane, "session_snapshot", return_value=(rows, records, "")) as snapshot, \
+             patch.object(pane, "tmux_sessions", return_value=({}, set())), \
+             patch.object(pane, "autometta_live", return_value=True), \
+             patch.object(pane, "active_runs", return_value=[]), \
+             patch.object(pane, "finished_runs", return_value=[]), \
+             patch.object(pane, "current_alerts", return_value=[]), \
+             patch.object(pane, "orchestrators", return_value={}), \
+             patch.object(pane.time, "monotonic", side_effect=clock, return_value=0):
+            pane.run(screen, pane.Settings(autometta=autometta))
+        if clock is None:
+            snapshot.assert_called_once()
+        return ["\n".join(frame.values()) for frame in frames]
+
+    def test_dashboard_save_messages(self):
+        ready = [self.row(name, source="codex", cwd="/project") for name in ("one", "two", "three")]
+        skipped = [self.row(name, source="codex") for name in ("four", "five")]
+        records = {row["key"]: dict(harness_session_id=row["key"]) for row in ready}
+        for pane in (als_pane, packaged_pane):
+            for rows, expected in (
+                (ready[:1], "Saved 1 chat"),
+                (ready, "Saved 3 chats"),
+                (ready + skipped, "Saved 3 chats · 2 not saved · ? explains"),
+                (skipped, "No chats saved · 2 not saved · ? explains"),
+                ([], "No chats to save"),
+            ):
+                with self.subTest(pane=pane.__name__, expected=expected):
+                    *_, after = self.dashboard(pane, rows, records, [ord("s"), ord("S"), 3])
+                    self.assertIn(expected, after.splitlines()[-2])
+            with self.subTest(pane=pane.__name__), \
+                 patch.object(Path, "replace", side_effect=PermissionError("permission denied")):
+                *_, after = self.dashboard(pane, ready, records, [ord("s"), ord("S"), 3])
+                self.assertIn("Could not save chats: permission denied", after.splitlines()[-2])
+
+    def test_save_key_does_nothing_on_the_runs_page(self):
+        row = self.row("dev", source="codex", cwd="/project")
+        for pane in (als_pane, packaged_pane):
+            with self.subTest(pane=pane.__name__), patch.object(saved, "write_save", wraps=saved.write_save) as write:
+                def keys():
+                    yield ord("r")
+                    yield ord("S")
+                    write.assert_called_once()
+                    yield ord("q")
+
+                _, runs, after = self.dashboard(pane, [row], {"dev": dict(harness_session_id="feed-id")}, keys(),
+                                                autometta=True)
+                self.assertIn("No Autometta runs", runs)
+                self.assertEqual(runs, after)
+                self.assertEqual(write.call_count, 2)
+
+    def test_start_fifteen_minutes_and_manual_save_reset(self):
+        row = self.row("dev", source="codex", cwd="/project")
+        records = {"dev": dict(harness_session_id="feed-id")}
+        for pane in (als_pane, packaged_pane):
+            clock = Mock(return_value=0)
+            with self.subTest(pane=pane.__name__), patch.object(saved, "write_save", wraps=saved.write_save) as write:
+                def keys():
+                    write.assert_called_once()
+                    for when, key, writes in ((898, -1, 1), (900, -1, 2), (1000, ord("s"), 2), (1000, ord("S"), 3),
+                                              (1898, -1, 3), (1900, -1, 4), (1900, 27, 4)):
+                        clock.return_value = when
+                        yield key
+                        self.assertEqual(write.call_count, writes)
+                    yield ord("q")
+
+                frames = self.dashboard(pane, [row], records, keys(), clock=clock)
+                self.assertEqual(write.call_count, 5)
+                self.assertNotIn("Saved", frames[0])
+                self.assertNotIn("Saved", frames[2])
+
+    def test_shutdown_signals_save_once_and_hand_the_handlers_back(self):
+        row = self.row("dev", source="codex", cwd="/project")
+        records = {"dev": dict(harness_session_id="feed-id")}
+        for pane in (als_pane, packaged_pane):
+            for number in (signal.SIGTERM, signal.SIGHUP, None):
+                earlier = {each: signal.getsignal(each) for each in (signal.SIGTERM, signal.SIGHUP)}
+                with self.subTest(pane=pane.__name__, signal=number), \
+                        patch.object(saved, "write_save", wraps=saved.write_save) as write:
+                    self.dashboard(pane, [row], records, [-1, number or ord("q")])
+                    self.assertEqual(write.call_count, 2)
+                    self.assertEqual(write.call_args.args[1]["chats"][0]["session_id"], "feed-id")
+                    for each, handler in earlier.items():
+                        self.assertIs(signal.getsignal(each), handler)
+
+    def test_automatic_save_boundary_is_nine_hundred_seconds(self):
+        row = self.row("dev", source="codex", cwd="/project")
+        for pane in (als_pane, packaged_pane):
+            for when, writes in ((899, 1), (900, 2)):
+                clock = Mock(return_value=0)
+                with self.subTest(pane=pane.__name__, when=when), \
+                        patch.object(saved, "write_save", wraps=saved.write_save) as write:
+                    def keys():
+                        clock.return_value = when
+                        yield -1
+                        self.assertEqual(write.call_count, writes)
+                        yield ord("q")
+
+                    self.dashboard(pane, [row], {"dev": dict(harness_session_id="feed-id")}, keys(), clock=clock)
+
+    def test_quit_and_interrupt_save_from_the_last_snapshot(self):
+        row = self.row("dev", source="codex", cwd="/project")
+        records = {"dev": dict(harness_session_id="feed-id")}
+        for pane in (als_pane, packaged_pane):
+            for key in (ord("q"), 3, KeyboardInterrupt()):
+                raised = isinstance(key, KeyboardInterrupt)
+                with (
+                    self.subTest(pane=pane.__name__, key=key),
+                    patch.object(saved, "write_save", wraps=saved.write_save) as write,
+                ):
+                    def run():
+                        self.dashboard(pane, [row], records, [ord("r"), key], autometta=True)
+
+                    if raised:
+                        with self.assertRaises(KeyboardInterrupt):
+                            run()
+                    else:
+                        run()
+                    self.assertEqual(write.call_count, 2)
+                    self.assertEqual(write.call_args.args[1]["chats"][0]["session_id"], "feed-id")
+
+    def test_automatic_save_guards_and_manual_overwrite(self):
+        row = self.row("dev", source="codex", cwd="/project", key="tmux:sock:1:%1:4000")
+        records = {"dev": dict(harness_session_id="feed-id")}
+        for pane in (als_pane, packaged_pane):
+            for rows, server, session_id, manual, allowed in (
+                ([], "sock:1", "old-id", False, False),
+                ([row], "elsewhere:2", "old-id", False, False),
+                ([row], "elsewhere:2", "old-id", True, False),
+                ([row], "elsewhere:2", "feed-id", False, True),
+                ([row], "sock:1", "old-id", False, True),
+            ):
+                with (
+                    self.subTest(pane=pane.__name__, server=server, session_id=session_id, manual=manual),
+                    patch.object(saved, "pane_marks", return_value={}),
+                    patch.object(saved, "write_save", wraps=saved.write_save) as write,
+                ):
+                    chat = dict(provider="codex", session_id=session_id, tmux_session="dev", folder="/missing", name="dev")
+                    self.state.mkdir(parents=True, exist_ok=True)
+                    self.path.write_text(json.dumps(dict(version=1, tmux_server=server, chats=[chat], not_saved=[])))
+                    before = self.path.read_bytes()
+                    clock = Mock(return_value=0)
+
+                    def keys():
+                        self.assertEqual(write.call_count, int(allowed))
+                        clock.return_value = 1800
+                        yield -1
+                        self.assertEqual(write.call_count, 2 * int(allowed))
+                        if manual:
+                            yield ord("s")
+                            yield ord("S")
+                            write.assert_called_once()
+                        yield ord("q")
+
+                    self.dashboard(pane, rows, records, keys(), clock=clock)
+                    if allowed or manual:
+                        self.assertEqual(json.loads(self.path.read_text())["chats"][0]["session_id"], "feed-id")
+                    else:
+                        write.assert_not_called()
+                        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_automatic_save_error_clears_at_the_next_key_and_is_shown_once(self):
+        row = self.row("dev", source="codex", cwd="/project")
+        for pane in (als_pane, packaged_pane):
+            clock = Mock(return_value=0)
+
+            def keys():
+                yield -1
+                yield ord("u")
+                clock.return_value = 1800
+                yield -1
+                yield ord("q")
+
+            with (
+                self.subTest(pane=pane.__name__),
+                patch.object(saved, "write_save", side_effect=PermissionError("permission denied")) as write,
+            ):
+                frames = self.dashboard(pane, [row], {"dev": dict(harness_session_id="feed-id")}, keys(), clock=clock)
+                self.assertEqual(write.call_count, 3)
+                message = "Could not save chats: permission denied"
+                self.assertEqual([message in frame for frame in frames], [True, True, False, False])
 
 
 class SessionUsageTests(unittest.TestCase):
@@ -90,6 +496,7 @@ class SessionUsageTests(unittest.TestCase):
         self.home = Path(tmp.name)
         self.codex = self.home / "custom-codex"
         env = patch.dict(os.environ, {"HOME": str(self.home), "CODEX_HOME": str(self.codex),
+                                      "XDG_CONFIG_HOME": str(self.home / "config"),
                                       "XDG_STATE_HOME": str(self.home / "state")})
         env.start()
         self.addCleanup(env.stop)
@@ -191,6 +598,86 @@ class SessionUsageTests(unittest.TestCase):
             self.assertEqual(session_usage(dict(source="cc", harness_session_id=sid)).remaining, 61)
         self.assertEqual(session_usage(one), Usage(626, 61, 226))
         self.assertEqual(session_usage(dict(source="cc", harness_session_id="other")), Usage())
+
+    def test_claude_model_observations_replace_effort_and_keep_context_private(self):
+        def feed(display_name, effort, sid="one", **fields):
+            event = dict(session_id=sid, model=dict(display_name=display_name), effort=dict(level=effort),
+                         transcript_path="/fixture/private", **fields)
+            with patch("sys.stdin", new=io.StringIO(json.dumps(event))):
+                native.statusline_claude()
+
+        one = dict(source="cc", harness_session_id="one")
+        two = dict(source="cc", harness_session_id="two")
+        self.assertEqual(session_model(one), "")
+        feed("Claude Sonnet 5.5", "low", sid="two", context_window=dict(remaining_percentage=51))
+        for level, tag in (("minimal", "min"), ("low", "L"), ("medium", "M"),
+                           ("high", "H"), ("xhigh", "xH"), ("max", "max")):
+            feed("Claude Opus 5.5", level)
+            self.assertEqual(session_model(one), f"Opus 5.5 {tag}")
+        for invalid in (None, [], "\x1b[0mBad", "Model\nUntrusted", "a" * 81, "   "):
+            feed(invalid, "medium", context_window=dict(remaining_percentage=61))
+            self.assertEqual(session_model(one), "Opus 5.5 max")
+        for unsupported in (None, ["high"], "turbo"):
+            feed("Claude Opus 5.5", unsupported)
+            self.assertEqual(session_model(one), "Opus 5.5")
+        self.assertEqual(session_model(two), "Sonnet 5.5 L")
+        self.assertEqual(session_model(dict(two, source="opencode")), "")
+        self.assertEqual(session_usage(one).remaining, 61)
+        self.assertEqual(session_usage(two).remaining, 51)
+        path = native.db_path()
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT * FROM claude_models ORDER BY sid").fetchall(),
+                             [("one", "Claude Opus 5.5", None), ("two", "Claude Sonnet 5.5", "low")])
+        self.assertNotIn(b"/fixture/private", path.read_bytes())
+
+    def test_open_agents_dashboard_picks_up_complete_turns_and_keeps_sessions_separate(self):
+        def turn(**payload):
+            return json.dumps(dict(type="turn_context", payload=payload))
+
+        other = self.rollout("other", 42000, 5, 100)
+        with other.open("a") as stream:
+            print(turn(model="gpt-6.2-sol", effort="medium"), file=stream)
+        names = ("switch", "other")
+        rows = [dict(key=name, name=name, status="idle", tmux=dict(session=name)) for name in names]
+        stamp = (datetime.now(timezone.utc) - timedelta(minutes=12, seconds=30)).isoformat()
+        records = {name: dict(source="codex", harness_session_id=name, last_activity=stamp) for name in names}
+        pages = dict(agents=rows, runs=[], alerts=[], failures=[])
+        for pane in (als_pane, packaged_pane):
+            with self.subTest(module=pane.__name__):
+                path = other.with_name("rollout-date-switch.jsonl")
+                path.write_text(turn(model="gpt-6.1-sol", effort="max") + "\n" +
+                                json.dumps(dict(type="response_item", payload=dict(text="a" * 70000))) + "\n")
+                complete = turn(model="gpt-6.2-astra", effort="high")
+                additions = ("", complete, "\n", turn(model="gpt-6.2-astra") + "\n", None)
+                expected = ("GPT-6.1 Sol max", "GPT-6.1 Sol max", "GPT-6.1 Sol max", "GPT-6.2 Astra H", "GPT-6.2 Astra")
+                steps = iter(zip(additions, expected))
+                screen = Mock()
+                screen.getmaxyx.return_value = (20, 100)
+
+                def next_key():
+                    append, model = next(steps)
+                    frame = painted(screen, 100)
+                    screen.addstr.reset_mock()
+                    self.assertTrue(frame[0].startswith("AGENTS"))
+                    self.assertIn(f"12m {model} idle", " ".join(frame[1].split()))
+                    self.assertRegex(frame[2], r"12m\s+GPT-6\.2 Sol M\s+idle\s+42k 95%$")
+                    if append is None:
+                        return ord("q")
+                    if append:
+                        with path.open("a") as stream:
+                            stream.write(append)
+                    return -1
+
+                screen.getch.side_effect = next_key
+                with (
+                    patch.object(curses, "curs_set"), patch.object(curses, "mousemask"),
+                    patch.object(pane, "terminal_palette", return_value={}),
+                    patch.object(pane, "dashboard_snapshot", return_value=(pages, records, "")),
+                    patch.object(pane, "tmux_sessions", return_value=({}, set())),
+                ):
+                    pane.run(screen, pane.Settings(autometta=False))
+                self.assertEqual(screen.getch.call_count, len(additions))
 
     def test_unattached_detail_follows_only_the_latest_conversation_turn(self):
         for source in ("cc", "codex"):
@@ -311,7 +798,7 @@ class DashboardTests(unittest.TestCase):
                          {1: {"↑": 1, "↓": 1}, 5: {"↑": 2}, 6: {"↓": 2}})
         self.assertEqual(als_pane.hidden_counts(groups, [0, 1, 2, "Autometta", *range(3, 9)]), {})
 
-    def test_cut_off_list_greys_its_last_row_and_counts_the_rest(self):
+    def test_cut_off_list_counts_the_rest_in_a_divided_field_on_an_undimmed_row(self):
         agents = [dict(key=f"a{n}", name=f"chat-{n}", status="idle") for n in range(12)]
         pages = dict(agents=agents, runs=[], alerts=[], failures=[])
         screen = Mock()
@@ -320,11 +807,14 @@ class DashboardTests(unittest.TestCase):
         last_y = max(hits)
         writes = {call.args[:2]: call.args[2] for call in screen.addstr.call_args_list}
         hidden = len(agents) - 1 - hits[last_y]
-        tag = f" ↓ {hidden} more"
+        tag = f"│ ↓ {hidden} more"
         self.assertGreater(hidden, 0)
         self.assertEqual(writes[last_y, 59 - len(tag)], tag)
+        marker = next(call.args for call in screen.addstr.call_args_list if call.args[:2] == (last_y, 59 - len(tag)))
+        self.assertTrue(marker[3] & curses.A_BOLD)
+        self.assertFalse(marker[3] & curses.A_DIM)
         name = next(call.args for call in screen.addstr.call_args_list if call.args[:2] == (last_y, 13))
-        self.assertTrue(name[3] & curses.A_DIM)
+        self.assertFalse(name[3] & curses.A_DIM)
         first = next(call.args for call in screen.addstr.call_args_list if call.args[:2] == (min(hits), 13))
         self.assertFalse(first[3] & curses.A_DIM)
 
@@ -361,53 +851,46 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(als_pane.finished_note(record, 12), "11 of 11")
         self.assertEqual(als_pane.finished_note(record, 4), "")
 
-    def test_recent_finished_keeps_the_last_six_hours_unless_all(self):
-        now = datetime(2026, 12, 4, 15, tzinfo=timezone.utc)
-        rows = [dict(key=n) for n in "abc"]
-        records = dict(a=dict(finished=now - timedelta(hours=5)), b=dict(finished=now - timedelta(hours=7)),
-                       c=dict(finished=None))
-        self.assertEqual(als_pane.recent_finished(rows, records, False, now), [rows[0]])
-        self.assertEqual(als_pane.recent_finished(rows, records, True, now), rows)
+    def test_runs_with_only_history_are_reachable_from_empty_agents(self):
+        for pane in (als_pane, packaged_pane):
+            with self.subTest(module=pane.__name__), patch.object(pane, "controller_home", return_value=Path("/nonexistent-fixture")):
+                frames, _, _ = replay_runs(pane, [ord("r"), ord("r"), ord("q")], history_only=True)
+                main, runs, back = frames
+                self.assertFalse(any("Finished" in line for line in main.values()))
+                self.assertIn("r:runs", main[0])
+                self.assertTrue(runs[0].startswith("RUNS 0 · 2 finished"))
+                self.assertTrue(any("archive" in line and "halted" in line for line in runs.values()))
+                self.assertEqual(back, main)
 
-    def test_finished_runs_read_alike_on_the_main_list_and_the_runs_page(self):
+    def test_runs_page_shows_finished_run_fields_and_actions(self):
         live = dict(key="live", name="promo-flow · 91", status="worker", section="runs")
         moment = datetime.now(timezone.utc) - timedelta(hours=1)
         old = dict(key="old", name="batch · run-1", status="run_done", section="finished", repo="/r/batch")
-        failure = dict(key="fail", repo="/svc", kind="failed", stage="9", summary="boom", section="failures")
         records = dict(old=dict(repo="/r/batch", run_id="run-1", state="done", done=3, total=3,
                                 started=moment - timedelta(minutes=75), finished=moment, figures=(1000, 50)))
-        pages = dict(agents=[], runs=[live], finished=[old], alerts=[], failures=[failure])
+        pages = dict(agents=[], runs=[live], finished=[old], alerts=[], failures=[])
         for pane in (als_pane, packaged_pane):
-            seen = {}
-            for page, heading, rows in (("agents", "─ Finished · 6h ─", [live, old, failure]),
-                                        ("runs", "─ Finished ─", [live, old])):
-                for selected in (0, 1):
-                    with self.subTest(module=pane.__name__, page=page, selected=selected):
-                        screen = Mock()
-                        screen.getmaxyx.return_value = (20, 100)
-                        hits, _, _ = pane.draw(screen, rows, selected, records, "", "", {}, pages, page)
-                        frame = painted(screen, 100)
-                        old_y = next(y for y, i in hits.items() if i == 1)
-                        head_y = next(y for y, line in frame.items() if line.startswith(heading))
-                        self.assertLess(next(y for y, i in hits.items() if i == 0), head_y)
-                        self.assertLess(head_y, old_y)
-                        fields = frame[old_y].split()
-                        clock = pane.run_clock(moment)
-                        note = ["3", "of", "3", *clock.split(), "1h15m"]
-                        hint = ["↵", "cards"] if selected else []
-                        self.assertEqual(fields, [*(["›"] if selected else []), "✓", "batch", "done", *note, *hint,
-                                                  "50%", "1k"])
-                        seen[page, selected] = fields
-                        if page == "agents":
-                            self.assertLess(old_y, next(y for y, line in frame.items() if "Failures" in line))
-                        else:
-                            self.assertTrue(frame[0].startswith("RUNS 1 · 1 finished"))
-                        if selected:
-                            self.assertIn("run-1 · batch", frame.values())
-                            self.assertIn("↵ cards", frame[19])
-                            self.assertNotIn("dash", frame[19])
-            self.assertEqual(seen["agents", 0], seen["runs", 0])
-            self.assertEqual(seen["agents", 1], seen["runs", 1])
+            for selected in (0, 1):
+                with self.subTest(module=pane.__name__, selected=selected):
+                    screen = Mock()
+                    screen.getmaxyx.return_value = (20, 100)
+                    hits, _, _ = pane.draw(screen, [live, old], selected, records, "", "", {}, pages, "runs")
+                    frame = painted(screen, 100)
+                    old_y = next(y for y, i in hits.items() if i == 1)
+                    head_y = next(y for y, line in frame.items() if line.startswith("─ Finished ─"))
+                    self.assertLess(next(y for y, i in hits.items() if i == 0), head_y)
+                    self.assertLess(head_y, old_y)
+                    fields = frame[old_y].split()
+                    clock = pane.run_clock(moment)
+                    note = ["3", "of", "3", *clock.split(), "1h15m"]
+                    hint = ["↵", "cards"] if selected else []
+                    self.assertEqual(fields, [*(["›"] if selected else []), "✓", "[2]", "batch", "done", *note, *hint,
+                                              "50%", "1k"])
+                    self.assertTrue(frame[0].startswith("RUNS 1 · 1 finished"))
+                    if selected:
+                        self.assertIn("run-1 · batch", frame.values())
+                        self.assertIn("↵ cards", frame[19])
+                        self.assertNotIn("dash", frame[19])
 
     def test_a_narrow_finished_row_drops_length_then_finish_time_then_cards_done(self):
         live = dict(key="live", name="promo-flow · 91", status="worker", section="runs")
@@ -430,8 +913,8 @@ class DashboardTests(unittest.TestCase):
                     screen.getmaxyx.return_value = (20, width)
                     hits, _, _ = pane.draw(screen, [live, old], 0, records, "", "", {}, pages, page)
                     line = painted(screen, width)[next(y for y, i in hits.items() if i == 1)]
-                    self.assertTrue(line.startswith("  ✗"), line)
-                    rest = " ".join(line.split()[2:])
+                    self.assertTrue(line.startswith("  ✗ [2] batch"), line)
+                    rest = " ".join(line.split()[3:])
                     self.assertTrue(rest.startswith("failed"), line)
                     step = (rest[len("failed"):].removesuffix(figures).strip(), rest.endswith(figures))
                     if not reached or reached[-1] != step:
@@ -639,28 +1122,124 @@ class DashboardTests(unittest.TestCase):
                               if call.args[0] != row_y and call.args[0] != 13]
                     self.assertFalse([text for text in others if text.startswith("↵")], others)
 
-    def test_a_run_row_ends_with_its_models_and_the_active_one_in_blue(self):
+    def test_chat_resize_preserves_wide_cell_names_and_restores_observations(self):
+        names = ("研究-status-line-cards-cxa", "short-other", "no-model", "lapsed")
+        rows = [dict(key=i, name=name, status="waiting_input", tmux={"session": name}, listening=i != 3)
+                for i, name in enumerate(names)]
+        labels = ("GPT-6.2 Sol", "Experimental Beta Engine", "", "")
+        stamp = (datetime.now(timezone.utc) - timedelta(minutes=3, seconds=10)).isoformat()
+        records = {i: dict(source="codex", last_activity=stamp, model=model) for i, model in enumerate(labels)}
+        pages = dict(agents=rows, runs=[], finished=[], alerts=[], failures=[])
+        for pane in PANES:
+            screen = Mock()
+            wide = None
+            with patch.object(packaged_pane, "session_model", side_effect=lambda record: record["model"]), \
+                 patch.object(pane, "session_usage", return_value=Usage(46700000, 61, 3000)):
+                for width in (140, 64, 140):
+                    screen.getmaxyx.return_value = (20, width)
+                    screen.addstr.reset_mock()
+                    hits, _, _ = pane.draw(screen, rows, 0, records, "", "", {}, pages, "agents")
+                    writes = [call.args for call in screen.addstr.call_args_list]
+                    by_row = {index: {text: x for y, x, text, *_ in writes if y == line}
+                              for line, index in hits.items()}
+                    self.assertEqual(len({row["reply"] for row in by_row.values()}), 1)
+                    picked = by_row[0]
+                    self.assertIn("›", picked)
+                    self.assertLessEqual(picked[names[0]] + sum(map(pane.cell_width, names[0])), picked["3m"])
+                    self.assertIn("not listening", by_row[3])
+                    if width == 64:
+                        self.assertIn("Sol", picked)
+                        self.assertIn("61%", picked)
+                        self.assertNotIn("46.7M 61%", picked)
+                        self.assertTrue(all("Experimental" not in text for text in by_row[1]))
+                        values = [call.args[2] for call in screen.addstr.call_args_list]
+                        self.assertIn("GPT-6.2 Sol", values)
+                        self.assertIn("46,700,000 tok · 61% left", values)
+                        self.assertIn("3,000 uncached tok", values)
+                    else:
+                        self.assertIn(labels[0], picked)
+                        self.assertIn(labels[1], by_row[1])
+                        self.assertIn("46.7M 61%", by_row[2])
+                        self.assertEqual(wide or by_row, by_row)
+                        wide = by_row
+
+    def test_unobserved_chat_recovers_context_when_the_shared_status_column_moves(self):
+        names = ("研究-status-line-cards-cxa", "cat-orch-cl")
+        rows = [dict(key=i, name=name, status="waiting_input") for i, name in enumerate(names)]
+        stamp = (datetime.now(timezone.utc) - timedelta(minutes=3)).isoformat()
+        records = {i: dict(source="codex", last_activity=stamp, model=model)
+                   for i, model in enumerate(("GPT-6.2 Sol", ""))}
+        for pane in PANES:
+            with self.subTest(module=pane.__name__), \
+                 patch.object(packaged_pane, "session_model", side_effect=lambda record: record["model"]), \
+                 patch.object(pane, "session_usage", return_value=pane.Usage(46700000, 61)):
+                screen = Mock()
+                screen.getmaxyx.return_value = (17, 64)
+                pages = dict(agents=rows, runs=[], failures=[], alerts=[])
+                hits, _, _ = pane.draw(screen, rows, 0, records, "", "", {}, pages, "agents")
+                lines = painted(screen, 64)
+                line = next(lines[y] for y, i in hits.items() if i == 1)
+                self.assertIn("cat-orch-cl", line)
+                self.assertIn("61%", line)
+                self.assertNotIn("Sol", line)
+
+    def test_run_row_compacts_both_models_before_falling_back_to_the_active_seat(self):
         run = dict(key="run", name="flow · 02", status="verifier", section="runs")
         pages = dict(agents=[], runs=[run], alerts=[], failures=[])
         records = {"run": dict(models=[("worker", "GPT-6.2 Astra", 120, False),
-                                       ("verifier", "Opus 5.5", 40, True)])}
+                                       ("verifier", "Opus 5.5", 40, True)],
+                               figures=(8400000, 72))}
         blue = object()
-        for pane in (als_pane, packaged_pane):
-            for width, shown in ((80, "GPT-6.2 Astra  Opus 5.5 40%"), (64, "Opus 5.5 40%"), (52, "")):
+        wide = ("GPT-6.2 Astra", "Opus 5.5 40%")
+        for pane in PANES:
+            screen = Mock()
+            first = None
+            for width, shown in ((80, wide), (64, wide), (52, ("Astra", "Opus 40%")),
+                                 (42, ("Astra", "Opus")), (38, ("Opus 40%",)), (80, wide)):
                 with self.subTest(module=pane, width=width):
-                    screen = Mock()
                     screen.getmaxyx.return_value = (12, width)
-                    palette = {pane.curses.COLOR_BLUE: blue}
-                    pane.draw(screen, [run], 0, records, "", "", palette, pages, "agents")
-                    line = next(call.args[0] for call in screen.addstr.call_args_list
-                                if "flow · 02" in str(call.args[2]))
-                    writes = sorted((call.args[1], call.args[2], call.args[3] if len(call.args) > 3 else 0)
-                                    for call in screen.addstr.call_args_list if call.args[0] == line)
-                    text = "  ".join(t for _, t, _ in writes if t in ("GPT-6.2 Astra", "Opus 5.5 40%"))
-                    self.assertEqual(text.strip(), shown)
-                    if shown:
-                        self.assertIn(("Opus 5.5 40%", blue), [(t, style) for _, t, style in writes])
-                        self.assertTrue(writes[-1][0] + len(writes[-1][1]) <= width - 1)
+                    screen.addstr.reset_mock()
+                    hits, _, _ = pane.draw(screen, [run], 0, records, "", "", {curses.COLOR_BLUE: blue},
+                                           pages, "agents")
+                    y = next(iter(hits))
+                    writes = [call.args for call in screen.addstr.call_args_list if call.args[0] == y]
+                    self.assertEqual(tuple(text for _, _, text, _ in writes if text in
+                                           (*wide, "Astra", "Opus", "Opus 40%")), shown)
+                    self.assertIn((shown[-1], blue), [(text, style) for _, _, text, style in writes])
+                    self.assertTrue(all(x + sum(map(pane.cell_width, text)) <= width - 1
+                                        for _, x, text, _ in writes))
+                    frame = painted(screen, width)
+                    self.assertTrue(frame[y].startswith("›"))
+                    detail = " ".join(line for row, line in frame.items() if y < row < 11)
+                    for value in ("GPT-6.2 Astra", "Opus 5.5", "40% of estimate", "8,400,000 tok", "72%"):
+                        self.assertIn(value, detail)
+                    if width == 80:
+                        self.assertEqual(first or frame, frame)
+                        first = frame
+
+    def test_card_rows_and_stage_models_tag_each_model_with_its_card_effort(self):
+        for runs in (als_runs, packaged_runs):
+            with self.subTest(module=runs), tempfile.TemporaryDirectory() as tmp:
+                repo = Path(tmp)
+                (repo / "state").mkdir()
+                (repo / "state/state.yaml").write_text(json.dumps({"stages": [
+                    dict(id=stage, run_id="run-x", status="pending", worker="GPT-6.2 Sol <w@local>",
+                         verifier="Claude Opus 5.5 <v@local>") for stage in ("01-a", "02-b", "03-c")]}))
+                (repo / "stage-cards").mkdir()
+                (repo / "stage-cards/01-a.md").write_text(
+                    "- **Worker effort:** xhigh\n- **Verifier effort:** low\n\n## Objective\n\nA.\n")
+                (repo / "stage-cards/02-b.md").write_text(
+                    "- **Worker effort:** medium\n- **Verifier effort:** <<low|medium|high>>\n")
+                rows, _ = runs.run_card_rows(repo, "run-x")
+                labels = {row["id"]: (row["worker"], row["verifier"]) for row in rows}
+                self.assertEqual(labels["01-a"], ("GPT-6.2 Sol xH", "Opus 5.5 L"))
+                # An unfilled template value or a card without the fields leaves the bare name.
+                self.assertEqual(labels["02-b"], ("GPT-6.2 Sol M", "Opus 5.5"))
+                self.assertEqual(labels["03-c"], ("GPT-6.2 Sol", "Opus 5.5"))
+                self.assertEqual([seat[1] for seat in runs.stage_models(repo, "run-x", "01-a", "worker")],
+                                 ["GPT-6.2 Sol xH", "Opus 5.5 L"])
+                self.assertEqual([runs.seat_label("Claude Sonnet 5.5 <s@local>", tag) for tag in ("H", "max", None)],
+                                 ["Sonnet 5.5 H", "Sonnet 5.5 max", "Sonnet 5.5"])
 
     def test_run_card_rows_finds_card_file_without_a_state_path(self):
         for runs in (als_runs, packaged_runs):
@@ -773,7 +1352,7 @@ class DashboardTests(unittest.TestCase):
                     frames = frames[len(opening):]
                     for i, frame in enumerate(frames):
                         self.assertEqual(frame[0].startswith(page), i not in (3, 9), frame[0])
-                    self.assertIn(" project ", chosen(frames[0]))
+                    self.assertIn(" project · 2 cards ", chosen(frames[0]))
                     self.assertIn("↵ cards", chosen(frames[0]))
                     self.assertIn("↵ cards", frames[0][23])
                     self.assertFalse(any("01-a" in line for line in frames[0].values()))
@@ -795,23 +1374,52 @@ class DashboardTests(unittest.TestCase):
                     self.assertIn("01-a", chosen(frames[4]))
                     viewer.assert_called_once_with(Path("/project/cards/01-a.md"))
                     # Left folds the cards onto their run.
-                    self.assertIn(" project ", chosen(frames[6]))
+                    self.assertIn(" project · 2 cards ", chosen(frames[6]))
                     self.assertFalse(any("01-a" in line for line in frames[6].values()))
                     # A click on the run unfolds it; a click on a card only selects it.
-                    self.assertIn(" project ", chosen(frames[7]))
+                    self.assertIn(" project · 2 cards ", chosen(frames[7]))
                     self.assertTrue(any("01-a" in line for line in frames[7].values()))
                     self.assertIn("02-b", chosen(frames[8]))
                     self.assertNotIn("Full card body.", frames[8].values())
                     self.assertIn("Full card body.", frames[9].values())
                     self.assertIn("02-b", chosen(frames[10]))
                     # h folds from a card; Enter on the run unfolds and Enter again folds.
-                    self.assertIn(" project ", chosen(frames[11]))
+                    self.assertIn(" project · 2 cards ", chosen(frames[11]))
                     self.assertFalse(any("01-a" in line for line in frames[11].values()))
                     self.assertTrue(any("01-a" in line for line in frames[12].values()))
                     self.assertFalse(any("01-a" in line for line in frames[13].values()))
                     launcher.assert_not_called()
 
-    def test_main_list_keeps_a_day_of_finished_runs_and_the_runs_page_all_of_them(self):
+    def test_run_label_fits_after_the_repo_and_leaves_the_status_visible(self):
+        row = dict(key="live", name="orchard · run-live", repo="/orchard", status="waiting", section="runs")
+        pages = dict(agents=[], runs=[row], finished=[], alerts=[], failures=[])
+        one = ("38-pane-width-and-model-labels",)
+        many = ("01-first", "02-second", "03-third")
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                self.assertEqual(pane.run_name_suffix(one, 40), " · 38 pane width and model labels")
+                self.assertEqual(pane.run_name_suffix(one, 14), " · 38 pane wi…")
+                self.assertEqual(pane.run_name_suffix(one, 4), "")
+                self.assertEqual(pane.run_name_suffix(many, 10), " · 3 cards")
+                self.assertEqual(pane.run_name_suffix(many, 9), "")
+                self.assertEqual(pane.run_name_suffix((), 40), "")
+
+                record = dict(repo="/orchard", run_id="run-live", card_ids=many)
+                frame = list_frame(pane, [row], 0, pages, (16, 100), "agents", {"live": record})
+                y = next(y for y, i in frame["hits"].items() if i == 0)
+                self.assertIn("orchard · 3 cards", frame["lines"][y])
+                self.assertIn((y, frame["lines"][y].index(" · 3 cards"), " · 3 cards", curses.A_DIM),
+                              frame["calls"])
+                self.assertTrue(any(text == "orchard" for line, _, text, _ in frame["calls"] if line == y))
+
+                frame = list_frame(pane, [row], 0, pages, (16, 34), "runs", {"live": dict(record, card_ids=one)})
+                y = next(y for y, i in frame["hits"].items() if i == 0)
+                self.assertIn("waiting", frame["lines"][y])
+                detail = " ".join(frame["lines"][y] for y in frame["lines"] if frame["rule"] < y < 15)
+                self.assertIn("run-live", detail)
+                self.assertIn("38panewidthandmodellabels", "".join(detail.split()))
+
+    def test_finished_runs_only_appear_on_the_runs_page(self):
         for pane in (als_pane, packaged_pane):
             with self.subTest(module=pane.__name__):
                 right = pane.curses.KEY_RIGHT
@@ -824,13 +1432,11 @@ class DashboardTests(unittest.TestCase):
                     return [line for y, line in frame.items() if y > head and (" done " in line or " halted " in line)]
 
                 self.assertTrue(any(line.startswith("─ Autometta ─") for line in main.values()))
-                self.assertTrue(any(line.startswith("─ Finished · 6h ─") for line in main.values()))
-                self.assertEqual(len(finished(main)), 1)
-                self.assertIn(" project ", finished(main)[0])
+                self.assertFalse(any(line.startswith("─ Finished") for line in main.values()))
                 self.assertTrue(runs[0].startswith("RUNS 1 · 2 finished"))
                 self.assertTrue(any(line.startswith("─ Finished ─") for line in runs.values()))
-                self.assertEqual([line.split()[1] for line in finished(runs)], ["project", "archive"])
-                self.assertEqual(finished(runs)[0].split(), finished(main)[0].split())
+                self.assertEqual([" ".join(line.split()[2:6]) for line in finished(runs)],
+                                 ["project · 2 cards", "archive · 2 cards"])
                 self.assertEqual(chosen(runs).split(), chosen(main).split())
                 # f is no longer a toggle, and Right and l open nothing on a run row, live or finished.
                 self.assertEqual(frames[1], main)
@@ -838,7 +1444,7 @@ class DashboardTests(unittest.TestCase):
                     self.assertEqual(frame, runs)
                 for frame in frames[7:9]:
                     self.assertEqual(frame, frames[6])
-                self.assertIn(" project ", chosen(frames[6]))
+                self.assertIn(" project · 2 cards ", chosen(frames[6]))
                 self.assertIn("run-new · project", frames[6].values())
                 for frame in frames[:9]:
                     self.assertFalse(any(word in frame[23] for word in ("dash", "f all", "f 24h", "l cards")), frame[23])
@@ -876,7 +1482,7 @@ class DashboardTests(unittest.TestCase):
                 frame = painted(screen, 60)
                 self.assertIn(len(rows) - 1, hits.values())
                 self.assertIn(0, hits.values())
-                self.assertTrue(chosen(frame).startswith("› ✓"))
+                self.assertTrue(chosen(frame).startswith("› ✓ [13]"))
                 self.assertTrue(any(line.endswith("more") and "↑" in line for line in frame.values()))
                 empty = Mock()
                 empty.getmaxyx.return_value = (12, 60)
@@ -1290,24 +1896,48 @@ class DashboardTests(unittest.TestCase):
         now = datetime(2026, 10, 27, 12, tzinfo=timezone.utc)
         cutoff = now - timedelta(hours=72)
         at_cutoff = cutoff.astimezone(timezone(timedelta(hours=1))).isoformat()
-        cases = [
-            ("verifier_failed", at_cutoff), ("failed", now.isoformat()),
-            ("failed", (cutoff - timedelta(microseconds=1)).isoformat()),
-            ("failed", (now + timedelta(seconds=1)).isoformat()),
-            ("failed", "unknown"), ("failed", "2026-10-27T11:00:00"),
-            ("halted", now.isoformat()), ("stalled", now.isoformat()), ("operator_input", now.isoformat()),
+        alerts = [
+            dict(kind="halted", created=at_cutoff, repo="/boundary"),
+            dict(kind="halted", created=now.isoformat(), repo="/recent", stage=""),
+            dict(kind="halted", created=(cutoff - timedelta(microseconds=1)).isoformat(), repo="/old"),
+            dict(kind="halted", created=(now + timedelta(seconds=1)).isoformat(), repo="/future"),
+            dict(kind="halted", created="unknown", repo="/unknown"),
+            dict(kind="halted", created="2026-10-27T11:00:00", repo="/naive"),
+            dict(kind="halted", created=now.isoformat(), repo="/stage", stage="42"),
+            dict(kind="failed", created=now.isoformat(), repo="/failed", stage="43"),
+            dict(kind="stalled", created=now.isoformat(), repo="/stalled"),
         ]
-        alerts = [dict(kind=k, created=t, repo="/repo", stage=str(i)) for i, (k, t) in enumerate(cases)]
-        self.assertEqual(als_pane.recent_failures(alerts, now), alerts[:2])
-        self.assertEqual(als_pane.recent_failures(alerts, now + timedelta(microseconds=1)), alerts[1:2])
-        with patch.object(als_pane, "session_snapshot", return_value=([], {}, "")), \
-             patch.object(als_pane, "active_runs", return_value=[]), \
-             patch.object(als_pane, "current_alerts", return_value=alerts), \
-             patch.object(als_pane, "datetime", wraps=datetime) as clock:
-            clock.now.return_value = now
-            pages, _, _ = als_pane.dashboard_snapshot(set())
-        self.assertEqual([row["stage"] for row in pages["failures"]], ["0", "1"])
-        self.assertEqual([row["stage"] for row in pages["alerts"]], [str(i) for i in range(len(cases))])
+        for pane in (als_pane, packaged_pane):
+            with self.subTest(module=pane.__name__):
+                self.assertEqual(pane.recent_failures(alerts, now), alerts[:2])
+                self.assertEqual(pane.recent_failures(alerts, now + timedelta(microseconds=1)), alerts[1:2])
+                with patch.object(pane, "session_snapshot", return_value=([], {}, "")), \
+                     patch.object(pane, "active_runs", return_value=[]), \
+                     patch.object(pane, "finished_runs", return_value=[]), \
+                     patch.object(pane, "orchestrators", return_value={}), \
+                     patch.object(pane, "current_alerts", return_value=alerts), \
+                     patch.object(pane, "datetime", wraps=datetime) as clock:
+                    clock.now.return_value = now
+                    pages, _, _ = pane.dashboard_snapshot(set())
+                self.assertEqual([row["repo"] for row in pages["failures"]], ["/boundary", "/recent"])
+                self.assertEqual([row["repo"] for row in pages["alerts"]], [alert["repo"] for alert in alerts])
+
+    def test_main_failures_exclude_card_failures_with_or_without_a_run_id(self):
+        now = datetime(2026, 10, 27, 12, tzinfo=timezone.utc)
+        for pane in (als_pane, packaged_pane):
+            for kind in ("failed", "verifier_failed"):
+                alert = dict(kind=kind, created=now.isoformat(), repo="/repo", stage="42")
+                for failure in (alert, dict(alert, run_id="run-1")):
+                    with self.subTest(module=pane.__name__, kind=kind, run_id=failure.get("run_id")):
+                        self.assertEqual(pane.recent_failures([failure], now), [])
+
+    def test_main_failures_keep_only_the_repo_halt_inside_the_window(self):
+        now = datetime(2026, 10, 27, 12, tzinfo=timezone.utc)
+        recent = dict(kind="halted", created=(now - timedelta(days=2)).isoformat(), repo="/recent")
+        old = dict(kind="halted", created=(now - timedelta(days=4)).isoformat(), repo="/old")
+        for pane in (als_pane, packaged_pane):
+            with self.subTest(module=pane.__name__):
+                self.assertEqual(pane.recent_failures([old, recent], now), [recent])
 
     def test_alert_detail_scrolls_and_closes_on_back_or_selection_change(self):
         failure = dict(key="failed", repo="/west/first", stage="42-report", kind="failed",
@@ -1388,6 +2018,29 @@ class DashboardTests(unittest.TestCase):
             self.assertIn("No live tmux pane", als_pane.focus_session({"cctop_session_id": "detached"}))
             launch.assert_not_called()
 
+    def test_open_prompt_sits_on_the_selected_row_or_falls_back_to_the_footer(self):
+        row = dict(key="loose", name="loose", status="working")
+        pages = dict(agents=[row], runs=[], alerts=[], failures=[])
+        for width, beside in ((100, True), (26, False)):
+            screen = Mock()
+            screen.getmaxyx.return_value = (24, width)
+            als_pane.draw(screen, [row], 0, {"loose": {}}, "", "", {}, pages, "agents",
+                          row_prompt="Open in tmux? y/n")
+            drawn = {call.args[0]: call.args[2] for call in screen.addstr.call_args_list}
+            self.assertEqual(any(y < 23 and "y/n" in text for y, text in drawn.items()), beside)
+            self.assertEqual("y/n" in drawn[23], not beside)
+
+    def test_row_capture_cuts_the_row_for_the_prompt_and_replays_it_when_too_tight(self):
+        for room, placed in ((60, True), (12, False)):
+            screen = Mock()
+            capture = als_pane.RowCapture(3)
+            self.assertTrue(capture.holds(3, 0, "› name of a chat that is long", 1))
+            self.assertFalse(capture.holds(4, 0, "other", 0))
+            self.assertEqual(capture.paint(screen, "Kill x? y/n", room), placed)
+            texts = [call.args[2] for call in screen.addstr.call_args_list]
+            self.assertEqual("Kill x? y/n" in texts, placed)
+            self.assertEqual(texts[-1], "Kill x? y/n" if placed else "› name of a chat that is long")
+
     def test_tmux_confirmation_survives_refresh_and_rechecks_the_original_chat(self):
         pane = als_pane
         for disappears in (False, True):
@@ -1398,11 +2051,14 @@ class DashboardTests(unittest.TestCase):
             screen.getmaxyx.return_value = (24, 34)
             keys = iter([ord("u"), 10, -1, ord("n"), 10, ord("q"), 10, ord("y"), ord("q")])
             footers = []
+            asked = []
             now = 0
 
             def read_key():
                 nonlocal now
                 footers.append(screen.addstr.call_args.args[2])
+                asked.append(any(call.args[2] == "Open in tmux? y/n" for call in screen.addstr.call_args_list))
+                screen.addstr.reset_mock()
                 key = next(keys)
                 if key == -1:
                     now += 3
@@ -1419,14 +2075,16 @@ class DashboardTests(unittest.TestCase):
                  patch.object(pane, "open_chat_in_tmux", return_value="Opened") as launch:
                 pane.run(screen, pane.Settings(autometta=False))
                 for index in (2, 3, 5, 7):
-                    self.assertIn("tmux? y/n", footers[index])
+                    self.assertTrue(asked[index])
+                    self.assertNotIn("y/n", footers[index])
                 for index in (4, 6, 8):
+                    self.assertFalse(asked[index])
                     self.assertNotIn("y/n", footers[index])
                 if disappears:
                     launch.assert_not_called()
                     self.assertIn("no longer available", footers[-1])
                 else:
-                    launch.assert_called_once_with(("codex", "requested"), record)
+                    launch.assert_called_once_with(("codex", "requested"), record, pane.Settings(autometta=False))
                     self.assertIn("Opened", footers[-1])
 
     def test_only_supported_provider_ids_offer_enter(self):
@@ -1459,18 +2117,21 @@ class DashboardTests(unittest.TestCase):
         ]
         for source, pid, error, expected in cases:
             record = {"pid": pid, "project_path": "/example project"} if pid else {}
-            for caller, action in (("%1", "switch-client"), ("", "attach-session")):
-                with self.subTest(command=expected, caller=caller), patch.dict(os.environ, TMUX_PANE=caller), \
+            popup = popup_argv(["tmux", "-S", "/tmp/own"], "env -u TMUX -u TMUX_PANE tmux -S /tmp/own attach-session -t '$7'")
+            for caller, jump, action in (("%9", "popup", popup), ("%9", "switch", ["tmux", "switch-client", "-t", "$7"]),
+                                         ("", "popup", ["tmux", "attach-session", "-t", "$7"])):
+                tmux = RecordingTmux(created="$7")
+                with self.subTest(command=expected, caller=caller, jump=jump), \
+                     patch.dict(os.environ, TMUX_PANE=caller, TMUX="/tmp/own,1,0" if caller else ""), \
                      patch.object(os, "kill", side_effect=error) as probe, \
                      patch.object(als_pane.curses, "def_prog_mode"), patch.object(als_pane.curses, "endwin"), \
-                     patch.object(als_pane.curses, "reset_prog_mode"), patch.object(subprocess, "run") as run:
-                    run.return_value = subprocess.CompletedProcess([], 0, "$7\n", "")
-                    self.assertEqual(als_pane.open_chat_in_tmux((source, "chat"), record), "")
-                    commands = [call.args[0] for call in run.call_args_list]
+                     patch.object(als_pane.curses, "reset_prog_mode"), patch.object(subprocess, "run", tmux):
+                    settings = als_pane.Settings(tmux_jump=jump)
+                    self.assertEqual(als_pane.open_chat_in_tmux((source, "chat"), record, settings), "")
                     cwd = record.get("project_path", str(Path.home()))
-                    self.assertEqual(commands, [
+                    self.assertEqual(tmux.changes(), [
                         ["tmux", "new-session", "-dP", "-F", "#{session_id}", "-c", cwd, *expected],
-                        ["tmux", action, "-t", "$7"],
+                        action,
                     ])
                     if pid:
                         probe.assert_called_once_with(pid, 0)
@@ -1509,6 +2170,7 @@ class DashboardTests(unittest.TestCase):
              patch.object(als_pane, "current_alerts", return_value=[]):
             pages, _, _ = als_pane.dashboard_snapshot(known)
             self.assertEqual([r["key"] for r in pages["agents"]], ["operator"])
+            self.assertEqual([r["key"] for r in pages["all_agents"]], ["worker", "operator"])
             self.assertEqual([r["key"] for r in pages["runs"]], ["dispatch"])
             for state in ("waiting_permission", "waiting_input", "needs_attention", "compacting", "idle", "working"):
                 agents[0]["status"] = state
@@ -1800,7 +2462,7 @@ class DashboardTests(unittest.TestCase):
 
             active = drive("?boq")
             joined = " ".join(active).lower()
-            self.assertIn("o notices", joined)
+            self.assertIn("o open notices", joined)
             self.assertIn("worker_started", joined)
             self.assertIn("01-a", joined)
 
@@ -2076,6 +2738,88 @@ class DashboardTests(unittest.TestCase):
                     pane.manage_sessions(screen, {}, preselect="ghost")
                 self.assertEqual(self.selected_session_name(screen), "alpha")
 
+    def manage_session_frame(self, pane, item, snapshot=((), {}, ""), width=100):
+        screen = Mock()
+        screen.getmaxyx.return_value = (12, width)
+        screen.getch.return_value = ord("q")
+        with patch.object(pane, "tmux_sessions", return_value=({"$1": item}, set())), \
+             patch.object(pane, "session_snapshot", return_value=snapshot), \
+             patch.object(pane, "paint_window"), \
+             patch.object(packaged_pane, "session_model", side_effect=lambda record: record.get("model", "")), \
+             patch.object(packaged_pane, "session_usage", side_effect=lambda record: record.get("usage", Usage())):
+            pane.manage_sessions(screen, {})
+        return painted(screen, width)
+
+    def test_manage_sessions_reads_plain_session_activity_and_last_attachment(self):
+        now = datetime.now(timezone.utc)
+        for pane in (als_pane, packaged_pane):
+            with self.subTest(renderer=pane.__name__):
+                fields = dict(session_id="$1", session_name="shell", session_attached="0", window_index="0",
+                              window_name="main", window_active="1", pane_id="%1", pane_index="0", pane_active="1",
+                              pane_current_command="zsh", pane_left="0", pane_top="0", pane_width="60",
+                              pane_height="20", window_zoomed_flag="0",
+                              session_activity=str(int((now - timedelta(hours=2, seconds=10)).timestamp())),
+                              session_last_attached=str(int((now - timedelta(days=1, seconds=10)).timestamp())))
+                with patch.object(pane, "output", side_effect=lambda *args: "\t".join(
+                        fields[field[2:-1]] for field in args[-1].split("\t"))):
+                    sessions, _ = pane.tmux_sessions()
+                frame = self.manage_session_frame(pane, sessions["$1"])
+                self.assertRegex(frame[1], r"zsh\s+shell\s+2h0m\s+detached$")
+                self.assertIn("last attached 1d0h ago", frame[2])
+
+    def test_manage_sessions_renders_claude_and_codex_observations(self):
+        stamp = (datetime.now(timezone.utc) - timedelta(minutes=3, seconds=10)).isoformat()
+        for source, provider, command, model in (
+            ("cc", "Claude", "2.1.34", "Opus 5.5 H"),
+            ("codex", "Codex", "node", "GPT-6.2 Sol M"),
+        ):
+            for pane in (als_pane, packaged_pane):
+                with self.subTest(provider=provider, renderer=pane.__name__):
+                    item = dict(name="work", command=command, attached="1", pane="%1", windows={},
+                                activity="1", last_attached="0")
+                    rows = [dict(key="chat", status="waiting_input", tmux=dict(session="work", pane="%1"))]
+                    records = {"chat": dict(source=source, model=model, usage=Usage(1200, 60), last_activity=stamp)}
+                    snapshot = (rows, records, "")
+                    frame = self.manage_session_frame(pane, item, snapshot)
+                    self.assertIn(provider, frame[1])
+                    self.assertNotIn(command, frame[1])
+                    self.assertIn(f"3m {model}", frame[1])
+                    self.assertRegex(frame[1], r"reply\s+1k 60% attached$")
+                    self.assertNotIn("last attached", frame[2])
+
+    def test_manage_sessions_uses_most_recent_chat_when_active_pane_is_a_shell(self):
+        now = datetime.now(timezone.utc)
+        item = dict(name="work", command="zsh", attached="0", pane="%1", windows={})
+        rows = [dict(key="recent", status="idle", tmux=dict(session="work", pane="%2")),
+                dict(key="urgent", status="working", tmux=dict(session="work", pane="%3"))]
+        records = {
+            "recent": dict(source="cc", model="Opus 5.5 L", usage=Usage(800, 78),
+                           last_activity=(now - timedelta(minutes=8, seconds=10)).isoformat()),
+            "urgent": dict(source="codex", model="GPT-6.2 Sol H",
+                           last_activity=(now - timedelta(hours=1)).isoformat()),
+        }
+        frame = self.manage_session_frame(packaged_pane, item, (rows, records, ""))
+        self.assertRegex(frame[1], r"Claude\s+work\s+8m\s+Opus 5\.5 L\s+working\s+800 78% detached$")
+
+    def test_manage_sessions_leaves_missing_tmux_times_blank(self):
+        item = dict(name="shell", command="zsh", attached="0", pane="%1", windows={})
+        frame = self.manage_session_frame(packaged_pane, item)
+        self.assertRegex(frame[1], r"zsh\s+shell\s+detached$")
+        self.assertNotIn("last attached", frame[2])
+
+    def test_manage_sessions_reserves_attachment_on_narrow_panes(self):
+        item = dict(name="work", attached="0", pane="%1", windows={})
+        rows = [dict(key="chat", status="waiting_input", tmux=dict(session="work", pane="%1"))]
+        records = {"chat": dict(source="codex", model="GPT-6.2 Sol M", usage=Usage(46_700_000, 61))}
+        snapshot = (rows, records, "")
+        for width in (40, 26):
+            with self.subTest(width=width):
+                frame = self.manage_session_frame(packaged_pane, item, snapshot, width)
+                self.assertRegex(frame[1], r"work\s+.*reply\s+detached$")
+        frame = self.manage_session_frame(packaged_pane, item, snapshot, 24)
+        self.assertTrue(frame[1].endswith("work"))
+        self.assertEqual(frame[2], "reply    detached")
+
     def _write_cost_log(self, repo, receipts):
         (repo / "state").mkdir(parents=True, exist_ok=True)
         (repo / "state/cost-log.jsonl").write_text("".join(json.dumps(r) + "\n" for r in receipts))
@@ -2222,8 +2966,54 @@ class DashboardTests(unittest.TestCase):
                 self.assertIn("4.2M", rows[0])
                 self.assertIn("verify", rows[1])
                 narrow = pane.card_layout(cards, live, 60)
-                self.assertNotIn("verifier", [column for column, _, _ in narrow])
-                self.assertTrue(all(len(pane.card_row_text(c, " ", 60, None, narrow)) <= 60 for c in cards))
+                self.assertEqual([column for column, _, _ in narrow], ["stage", "status", "try", "worker", "verifier"])
+                row = pane.card_row_text(cards[1], " ", 60, "verifier", narrow)
+                self.assertIn("Astra", row)
+                self.assertIn("Opus", row)
+                self.assertNotIn("GPT-", row)
+                self.assertNotIn("57%", row)
+                self.assertTrue(all(len(pane.card_row_text(c, " ", 60, live.get(c["id"]), narrow)) <= 60
+                                    for c in cards))
+
+    def test_tight_card_table_keeps_accounting_when_it_fits_and_labels_the_active_seat(self):
+        cards = [dict(id="stage-worker", state="in progress", total=None, percent=None, attempts=1,
+                      ceiling=10, worker="GPT-6.2 Astra M", verifier="Opus 5.5 xH"),
+                 dict(id="stage-verifier", state="in progress", total=None, percent=None, attempts=2,
+                      ceiling=10, worker="GPT-6.2 Sol M", verifier="Sonnet 5.5 M")]
+        live = {"stage-worker": "fixer", "stage-verifier": "referee"}
+        for pane in PANES:
+            with self.subTest(module=pane):
+                layout = pane.card_layout(cards, live, 64)
+                self.assertEqual(pane.card_header_text(layout).split(), ["stage", "status", "try", "worker", "verifier"])
+                self.assertIn("Opus 5.5 xH", pane.card_row_text(cards[0], "›", 64, "fixer", layout))
+                populated = [dict(card, total=8400000, percent=72) for card in cards]
+                layout = pane.card_layout(populated, live, 64)
+                self.assertEqual(pane.card_header_text(layout).split(),
+                                 ["stage", "status", "try", "worker", "verifier", "tokens", "est"])
+                line = pane.card_row_text(populated[0], "›", 64, "fixer", layout)
+                for text in ("Astra M", "Opus xH", "8.4M", "72%"):
+                    self.assertIn(text, line)
+
+                wide_layout = pane.card_layout(populated, live, 140)
+                starts = {column: x for column, x, _ in wide_layout}
+                edge_room = starts["worker"] + len("V: Sonnet M")
+                edge = pane.edge_card_columns(wide_layout, edge_room, populated[1], "referee")
+                edge_line = pane.card_row_text(populated[1], "›", edge_room, "referee", edge)
+                self.assertTrue(edge_line.endswith("V: Sonnet M"), edge_line)
+                self.assertIn("2/10", edge_line)
+                self.assertLessEqual(len(edge_line), edge_room)
+
+                layout = pane.card_layout(cards, live, 45)
+                self.assertEqual(pane.card_header_text(layout).split(), ["stage", "status", "try", "seat"])
+                for card, tag in zip(cards, ("W: Astra M", "V: Sonnet M")):
+                    screen = Mock()
+                    blue = 1 << 20
+                    role = live[card["id"]]
+                    pane.paint_card_row(screen, 0, 0, card, "›", 45, role, layout, {curses.COLOR_BLUE: blue}, 0)
+                    self.assertIn((0, layout[-1][1], tag, blue), [call.args for call in screen.addstr.call_args_list])
+                detail = " ".join(pane.card_detail_lines(populated[1], 45))
+                for value in ("2/10", "8400000 tok", "72%", "GPT-6.2 Sol M", "Sonnet 5.5 M"):
+                    self.assertIn(value, detail)
 
     def test_card_models_are_blue_at_work_and_green_once_done(self):
         blue, green = 1 << 20, 1 << 21
@@ -2282,6 +3072,29 @@ class DashboardTests(unittest.TestCase):
                     self.assertEqual((rows[0]["worker"], rows[0]["verifier"], rows[0]["ceiling"]),
                                      ("GPT-6.2 Sol", "Opus 5.5", 10))
 
+    def test_a_running_worker_counts_as_an_attempt_before_its_receipt_lands(self):
+        def stage(**fields):
+            return dict(dict(id="01-a", run_id="run-x", status="in_progress",
+                             started_at="2026-12-07T16:49:08Z", worker_pid=20407), **fields)
+
+        first_receipt = dict(stage_id="01-a", role="worker", ts="2026-12-07T16:55:54Z",
+                             total_tokens=10, input_tokens=5, output_tokens=5, identity="W")
+        cases = [
+            ("first attempt running", stage(), [], 1),
+            ("worker receipted, pid not yet cleared", stage(), [first_receipt], 1),
+            ("verifier running", stage(worker_pid=None), [first_receipt], 1),
+            ("second attempt running", stage(started_at="2026-12-07T17:20:00Z"), [first_receipt], 2),
+            ("pending", stage(status="pending", worker_pid=None), [], 0),
+        ]
+        for runs in (als_runs, packaged_runs):
+            for name, queued, receipts, attempts in cases:
+                with self.subTest(module=runs.__name__, case=name), tempfile.TemporaryDirectory() as tmp:
+                    repo = Path(tmp)
+                    self._write_cost_log(repo, receipts)
+                    (repo / "state/state.yaml").write_text(json.dumps({"stages": [queued]}))
+                    rows, _ = runs.run_card_rows(repo, "run-x")
+                    self.assertEqual(rows[0]["attempts"], attempts)
+
     def test_orchestrators_read_the_wake_registry_and_say_who_is_listening(self):
         now = 1000.0
         state = dict(version=1, enabled=True, owners={
@@ -2327,6 +3140,17 @@ class DashboardTests(unittest.TestCase):
                 working = dict(titled, tmux=dict(titled["tmux"], title="⠧ Confirm run readiness | batch"))
                 self.assertEqual(pane.registered_chat("s-new", [renamed, working], named), "titled")
                 self.assertIsNone(pane.registered_chat("gone", agents, records))
+
+    def test_a_lapsed_fleet_orchestrator_without_a_chat_is_not_listed(self):
+        chat = dict(key="pane", name="orch-cxa", status="idle", section="agents", tmux={"session": "orch-cxa"})
+        for pane in (als_pane, packaged_pane):
+            for listening, has_chat, shown in ((False, False, False), (True, False, True),
+                                               (False, True, True), (True, True, True)):
+                with self.subTest(pane=pane.__name__, listening=listening, has_chat=has_chat):
+                    owner = dict(family="codex", session="01a24aa4-0000", listening=listening)
+                    row = pane.orchestrator_row("fleet", owner, chat if has_chat else None, {})
+                    tree = pane.run_tree([], {}, {}, {"fleet": row})
+                    self.assertEqual(tree, [row] if shown else [])
 
     def test_orchestrators_sit_in_the_autometta_section_and_enter_jumps_to_their_chat(self):
         chat = dict(key="pane", name="orch-cxa", status="idle", section="agents",
@@ -2510,7 +3334,7 @@ class DashboardTests(unittest.TestCase):
             with self.subTest(module=pane.__name__):
                 rows = pane.help_rows(pane.PAGE_HELP["agents"], 80, False)
                 text = [" ".join(segment[1] for segment in row) for row in rows]
-                self.assertIn("SELECT", text)
+                self.assertIn("EVERYDAY KEYS", text)
                 self.assertFalse(any(row[:1] and row[0][1] in ("r", "a", "o") for row in rows))
                 columns = {row[1][0] for row in rows if len(row) == 2}
                 self.assertEqual(len(columns), 1)
@@ -2597,6 +3421,59 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(pane.card_path((tmp, "run", "label"), dict(path="88.md")), card)
                 self.assertIsNone(pane.card_path(None, dict(path="88.md")))
 
+    def test_runs_repo_tree_groups_by_path_and_keeps_nested_rows(self):
+        fleet = dict(key="fleet", section="agents", orch="fleet")
+        owner = dict(key="owner", section="agents", run=("/alpha/service", "same"))
+        card = dict(key="card", section="cards", target=("/alpha/service", "same"))
+        live = dict(key="live", name="service live", section="runs")
+        another_dispatch = dict(live, key="another")
+        newer = dict(key="newer", name="service newer", section="finished")
+        older = dict(key="older", name="service older", section="finished")
+        records = {
+            "live": dict(repo="/alpha/service", run_id="same", card_ids=("01-a", "02-b")),
+            "another": dict(repo="/alpha/service", run_id="same", card_ids=("01-a", "02-b")),
+            "newer": dict(repo="/beta/service", run_id="same", card_ids=("03-one-card",)),
+            "older": dict(repo="/alpha/service", run_id="past", card_ids=("04-past-card",)),
+        }
+        tree = packaged_pane.RunRepoTree()
+        flat = [fleet, live, owner, card, another_dispatch, newer, older]
+        rows = tree.project(flat, records)
+        alpha = tree.heading("/alpha/service")
+        beta = tree.heading("/beta/service")
+        self.assertEqual([row["key"] for row in rows], ["fleet", alpha, "live", "owner", "card", "older", beta, "newer"])
+        self.assertEqual([(rows[i]["name"], rows[i]["run_count"]) for i in (1, 6)],
+                         [("service · alpha", 2), ("service · beta", 1)])
+        self.assertEqual([rows[i]["name"] for i in (2, 5, 7)], ["2 cards", "04 past card", "03 one card"])
+        tree.closed.add(alpha)
+        self.assertEqual([row["key"] for row in tree.project(flat, records)], ["fleet", alpha, beta, "newer"])
+        self.assertEqual(tree.first[alpha], "live")
+        self.assertEqual(tree.parents["card"], alpha)
+
+    def test_runs_repo_tree_keys_and_run_selection_after_refresh(self):
+        keys = "rt2", (10, curses.KEY_RIGHT, curses.KEY_RIGHT), "?", (
+            curses.KEY_RIGHT, curses.KEY_LEFT, curses.KEY_LEFT), "t", "t", "g10j10G"
+        keys = [key for group in keys for key in (map(ord, group) if isinstance(group, str) else group)]
+        for pane in (als_pane, packaged_pane):
+            with self.subTest(module=pane.__name__):
+                with tempfile.TemporaryDirectory() as state, patch.dict(os.environ, {"XDG_STATE_HOME": state}):
+                    frames, _, _ = replay_runs(pane, keys, refresh_live_as="new-dispatch")
+                selected = [chosen(frame) for frame in frames]
+                self.assertIn("project", selected[1])
+                self.assertIn("2 cards", selected[2])
+                self.assertIn("[2] project · 2 runs", selected[3])
+                self.assertIn("▸", selected[4])
+                self.assertIn("▾", selected[5])
+                self.assertIn("worker", selected[6])
+                self.assertEqual(selected[6], selected[7])
+                self.assertTrue(any("01-a" in line for line in frames[8].values()))
+                self.assertFalse(any("01-a" in line for line in frames[9].values()))
+                self.assertIn("[2] project · 2 runs", selected[10])
+                self.assertIn("project", selected[11])
+                self.assertIn("worker", selected[12])
+                self.assertIn("[1] archive · 1 run", selected[13])
+                self.assertIn("done", selected[16])
+                self.assertIn("done", selected[19])
+
     def test_runs_help_describes_the_tree_and_no_cards_page_or_dashboard(self):
         for pane in (als_pane, packaged_pane):
             with self.subTest(module=pane.__name__):
@@ -2607,10 +3484,11 @@ class DashboardTests(unittest.TestCase):
                 self.assertIn("Enter", keys)
                 self.assertIn("← h", keys)
                 self.assertNotIn("f", keys)
-                self.assertNotIn("→ l", keys)
+                self.assertIn("→ l", keys)
+                self.assertIn("t", keys)
                 for gone in ("dashboard", "Cards page", "line 2"):
                     self.assertNotIn(gone, text)
-                for kept in ("open its cards beneath it", "every finished run", "last 6 hours",
+                for kept in ("toggle a run's cards", "every finished run",
                              "nvim or vim", "fold the cards onto their run"):
                     self.assertIn(kept, text)
 
@@ -2702,3 +3580,553 @@ class DashboardTests(unittest.TestCase):
                 self.assertNotIn("detail", bodies[15])
                 run_proc.assert_not_called()
                 popen.assert_not_called()
+
+
+class PopupJumpTests(unittest.TestCase):
+    """Inside tmux 3.2 or later a jump opens a popup over the dashboard; otherwise it switches the client as before."""
+
+    AGENTS, OWN = ["tmux", "-S", "/tmp/agents"], ["tmux", "-S", "/tmp/own"]
+    ROW = dict(key="alpha", name="alpha", tmux=dict(socket="/tmp/agents", pane="%7", session="work"))
+    SWITCH = [*AGENTS, "switch-client", "-c", "/dev/ttys009", "-t", "%7"]
+
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, TMUX_PANE="%9", TMUX="/tmp/own,1,0"))
+
+    def popup(self, tmux, target):
+        return popup_argv(tmux, f"env -u TMUX -u TMUX_PANE {' '.join(tmux)} attach-session -t {target}")
+
+    def focus(self, pane, tmux, settings=None, row=None):
+        with patch.object(subprocess, "run", tmux):
+            return pane.focus_session(row or self.ROW, *([settings] if settings else []))
+
+    def manage(self, pane, tmux, settings=None):
+        sessions = {"$1": dict(name="cat", attached="1", windows={}, pane="%9"),
+                    "$2": dict(name="work", attached="1", windows={}, pane="%7")}
+        screen = Mock()
+        screen.getmaxyx.return_value = (12, 60)
+        keys = iter([10, ord("b")])
+        footers = []
+
+        def read_key():
+            footers.append(next(c.args[2] for c in reversed(screen.addstr.call_args_list) if c.args[0] == 11))
+            return next(keys)
+
+        screen.getch.side_effect = read_key
+        with patch.object(pane, "tmux_sessions", return_value=(sessions, {"$1"})), \
+             patch.object(pane, "session_snapshot", return_value=([], {}, "")), \
+             patch.object(pane, "paint_window", return_value={}), patch.object(subprocess, "run", tmux):
+            pane.manage_sessions(screen, {}, preselect="work", **(dict(settings=settings) if settings else {}))
+        return footers[-1]
+
+    def test_the_nested_client_is_built_once_for_the_split_and_the_popup(self):
+        self.assertEqual(packaged_pane.nested_attach(self.AGENTS, "%7"),
+                         ["env", "-u", "TMUX", "-u", "TMUX_PANE", "tmux", "-S", "/tmp/agents", "attach-session", "-t", "%7"])
+        screen = Mock()
+        screen.getmaxyx.return_value = (18, 34)
+        for pane in PANES:
+            tmux = RecordingTmux(sessions={"%9": "$1 @1", "%7": "$2 @2"})
+            with self.subTest(module=pane.__name__), patch.object(subprocess, "run", tmux), \
+                 patch.object(packaged_pane, "nested_attach", return_value=["nested", "client"]) as built, \
+                 patch.object(als_pane, "nested_attach", built):
+                self.assertEqual(pane.split_session(self.ROW, screen), "Opened session in split")
+                self.assertEqual(tmux.changes(), [[*self.AGENTS, "split-window", "-v", "-t", "%9", "nested", "client"]])
+                built.assert_called_once_with(self.AGENTS, "%7")
+                tmux.calls.clear()
+                self.assertEqual(pane.focus_session(self.ROW), "")
+                self.assertEqual(tmux.changes()[-1][-1], "nested client")
+
+    def test_the_version_is_read_as_major_and_minor_integers(self):
+        for told, code, popups in (("tmux 3.8", 0, True), ("tmux 3.2", 0, True), ("tmux 3.2a", 0, True),
+                                   ("tmux 3.10", 0, True), ("tmux next-3.4", 0, True), ("tmux 4.0", 0, True),
+                                   ("tmux 10.0", 0, True), ("tmux 3.1", 0, False), ("tmux 3.1c", 0, False),
+                                   ("tmux 2.9", 0, False), ("tmux 1.8", 0, False), ("tmux master", 0, False),
+                                   ("", 0, False), ("tmux 3.8", 1, False)):
+            tmux = RecordingTmux(version=told, version_code=code)
+            with self.subTest(told=told, code=code), patch.object(subprocess, "run", tmux):
+                self.assertIs(packaged_pane.tmux_has_popups(), popups)
+                self.assertEqual(tmux.calls, [["tmux", "-V"]])
+        with patch.object(subprocess, "run", side_effect=FileNotFoundError("tmux")):
+            self.assertIs(packaged_pane.tmux_has_popups(), False)
+
+    def test_enter_on_an_agent_selects_its_pane_then_opens_the_popup_on_its_socket(self):
+        for pane in PANES:
+            tmux = RecordingTmux()
+            with self.subTest(module=pane.__name__):
+                self.assertEqual(self.focus(pane, tmux), "")
+                self.assertEqual(tmux.calls, [
+                    [*self.AGENTS, "list-clients", "-t", "%9", "-F", "#{pane_id} #{client_activity} #{client_tty}"],
+                    ["tmux", "-V"],
+                    [*self.AGENTS, "display-message", "-p", "-t", "%9", "#{session_id}"],
+                    [*self.AGENTS, "display-message", "-p", "-t", "%7", "#{session_id}"],
+                    [*self.AGENTS, "select-window", "-t", "%7"],
+                    [*self.AGENTS, "select-pane", "-t", "%7"],
+                    [*self.AGENTS, *POPUP_SIZE],
+                    self.popup(self.AGENTS, "%7"),
+                ])
+
+    def test_a_popup_that_fails_says_so_and_never_switches(self):
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                tmux = RecordingTmux(failing=("display-popup",))
+                self.assertEqual(self.focus(pane, tmux), "Could not open tmux popup")
+                self.assertEqual(tmux.of("switch-client"), [])
+                tmux = RecordingTmux(failing=("display-popup",))
+                self.assertIn("Could not open tmux popup", self.manage(pane, tmux))
+                self.assertEqual(tmux.of("switch-client"), [])
+        tmux = RecordingTmux(failing=("display-popup",), created="$7")
+        with patch.object(subprocess, "run", tmux):
+            self.assertEqual(packaged_pane.open_chat_in_tmux(("codex", "chat"), {}), "Could not open tmux popup")
+        self.assertEqual(tmux.of("switch-client"), [])
+
+    def test_an_agent_jump_switches_as_before_when_a_popup_cannot_be_used(self):
+        cases = dict(
+            setting=(dict(), packaged_pane.Settings(tmux_jump="switch"), []),
+            old_tmux=(dict(version="tmux 3.1c"), None, []),
+            own_session=(dict(sessions={"%9": "$1", "%7": "$1"}), None, []),
+            caller_unknown=(dict(sessions={"%7": "$2"}), None, []),
+            target_unknown=(dict(sessions={"%9": "$1"}), None, []),
+            no_window=(dict(failing=("select-window",)), None, [[*self.AGENTS, "select-window", "-t", "%7"]]),
+            no_pane=(dict(failing=("select-pane",)), None, [[*self.AGENTS, "select-window", "-t", "%7"],
+                                                           [*self.AGENTS, "select-pane", "-t", "%7"]]),
+        )
+        for pane in PANES:
+            for name, (server, settings, attempted) in cases.items():
+                tmux = RecordingTmux(**server)
+                with self.subTest(module=pane.__name__, case=name):
+                    self.assertEqual(self.focus(pane, tmux, settings), "")
+                    self.assertEqual(tmux.changes(), [*attempted, self.SWITCH])
+                    self.assertEqual(len(tmux.of("-V")), 0 if name == "setting" else 1)
+            tmux = RecordingTmux(failing=("switch-client",), version="tmux 3.1")
+            with self.subTest(module=pane.__name__, case="switch fails"):
+                self.assertEqual(self.focus(pane, tmux), "Could not switch tmux panes")
+
+    def test_an_agent_jump_without_a_client_on_this_pane_keeps_its_message(self):
+        for pane in PANES:
+            for clients in ("", "%8 900 /dev/ttys021\n"):
+                tmux = RecordingTmux(clients=clients)
+                with self.subTest(module=pane.__name__, clients=clients):
+                    self.assertEqual(self.focus(pane, tmux), "Attach to this pane to jump")
+                    self.assertEqual(tmux.changes(), [])
+                    self.assertEqual(tmux.of("-V"), [])
+
+    def test_manage_opens_the_session_in_a_popup_on_the_dashboards_own_server(self):
+        for pane in PANES:
+            for variable, asked in (("/tmp/own,1,0", []), ("", [("tmux", "display-message", "-p", "#{socket_path}")])):
+                tmux = RecordingTmux(socket="/tmp/own")
+                with self.subTest(module=pane.__name__, TMUX=variable), patch.dict(os.environ, TMUX=variable):
+                    self.assertEqual(self.manage(pane, tmux), "? Help  Esc back  x close ↵ jump q")
+                    self.assertEqual(tmux.calls, [
+                        ["tmux", "-V"],
+                        *map(list, asked),
+                        [*self.OWN, "list-clients", "-t", "%9", "-F", "#{pane_id} #{client_activity} #{client_tty}"],
+                        [*self.OWN, "display-message", "-p", "-t", "%9", "#{session_id}"],
+                        [*self.OWN, "display-message", "-p", "-t", "$2", "#{session_id}"],
+                        [*self.OWN, *POPUP_SIZE],
+                        self.popup(self.OWN, "'$2'"),
+                    ])
+
+    def test_manage_switches_as_before_when_a_popup_cannot_be_used(self):
+        cases = dict(
+            setting=(dict(), packaged_pane.Settings(tmux_jump="switch")),
+            old_tmux=(dict(version="tmux 2.9"), None),
+            own_session=(dict(sessions={"%9": "$2", "$2": "$2"}), None),
+            lookup_fails=(dict(sessions={"%9": "$1"}), None),
+            no_client=(dict(clients="%8 900 /dev/ttys021\n"), None),
+            no_socket=(dict(socket=""), None),
+        )
+        for pane in PANES:
+            for name, (server, settings) in cases.items():
+                tmux = RecordingTmux(**server)
+                with self.subTest(module=pane.__name__, case=name), \
+                     patch.dict(os.environ, TMUX="" if name == "no_socket" else "/tmp/own,1,0"):
+                    self.manage(pane, tmux, settings)
+                    self.assertEqual(tmux.changes(), [["tmux", "switch-client", "-t", "$2"]])
+                    self.assertEqual(len(tmux.of("-V")), 0 if name == "setting" else 1)
+
+    def test_a_reopened_chat_opens_in_a_popup_without_a_session_check_or_selection(self):
+        tmux = RecordingTmux(created="$7")
+        with patch.object(subprocess, "run", tmux):
+            self.assertEqual(packaged_pane.open_chat_in_tmux(("codex", "chat"), {"project_path": "/example"}), "")
+        self.assertEqual(tmux.calls, [
+            ["tmux", "new-session", "-dP", "-F", "#{session_id}", "-c", "/example", "codex", "fork", "chat"],
+            ["tmux", "-V"],
+            [*self.OWN, "list-clients", "-t", "%9", "-F", "#{pane_id} #{client_activity} #{client_tty}"],
+            [*self.OWN, *POPUP_SIZE],
+            self.popup(self.OWN, "'$7'"),
+        ])
+
+    def test_the_popup_covers_the_dashboard_pane_inset_from_its_top_left_in_terminal_colours(self):
+        nested = "env -u TMUX -u TMUX_PANE tmux -S /tmp/agents attach-session -t %7"
+        cover = ["-w", "90%", "-h", "90%"]
+        cases = (("60 20", "tmux 3.8", POPUP_SHAPE, POPUP_COLOURS),
+                 ("60 20", "tmux 3.3", POPUP_SHAPE, POPUP_COLOURS),
+                 ("60 20", "tmux 3.2a", POPUP_SHAPE, []),
+                 ("5 4", "tmux 3.8", ["-t", "%9", "-w", "3", "-h", "3", *POPUP_SHAPE[6:]], POPUP_COLOURS),
+                 ("4 4", "tmux 3.8", cover, POPUP_COLOURS),
+                 ("5 3", "tmux 3.8", cover, POPUP_COLOURS),
+                 ("", "tmux 3.8", cover, POPUP_COLOURS),
+                 ("60", "tmux 3.8", cover, POPUP_COLOURS),
+                 ("wide tall", "tmux 3.2", cover, []))
+        for pane in PANES:
+            for size, version, shape, colours in cases:
+                tmux = RecordingTmux(pane=size, version=version)
+                with self.subTest(module=pane.__name__, size=size, version=version):
+                    self.assertEqual(self.focus(pane, tmux), "")
+                    self.assertEqual(tmux.of("display-popup"), [popup_argv(self.AGENTS, nested, shape, colours)])
+                    self.assertEqual(len(tmux.of("-V")), 1)
+
+    def test_a_reopened_chat_switches_as_before_when_a_popup_cannot_be_used(self):
+        cases = dict(old_tmux=dict(version="tmux 3.1"), no_client=dict(clients=""))
+        for name, server in cases.items():
+            tmux = RecordingTmux(created="$7", **server)
+            with self.subTest(case=name), patch.object(subprocess, "run", tmux):
+                self.assertEqual(packaged_pane.open_chat_in_tmux(("codex", "chat"), {}), "")
+                self.assertEqual(tmux.changes()[1:], [["tmux", "switch-client", "-t", "$7"]])
+
+    def test_outside_tmux_a_jump_attaches_and_never_reads_the_version(self):
+        for pane in PANES:
+            tmux = RecordingTmux()
+            with self.subTest(module=pane.__name__), patch.dict(os.environ, TMUX_PANE="", TMUX=""), \
+                 patch.object(pane.curses, "def_prog_mode"), patch.object(pane.curses, "endwin"), \
+                 patch.object(pane.curses, "reset_prog_mode"), patch.object(pane.curses, "doupdate"):
+                self.assertEqual(self.focus(pane, tmux), "")
+                self.manage(pane, tmux)
+                self.assertEqual(tmux.calls, [[*self.AGENTS, "attach-session", "-t", "%7"],
+                                              ["tmux", "attach-session", "-t", "$2"]])
+
+    def test_the_dashboard_hands_its_settings_to_each_jump(self):
+        row = dict(self.ROW, status="working")
+        loose = dict(key="loose", name="loose", status="idle")
+        pages = dict(agents=[row, loose], runs=[], alerts=[], failures=[])
+        records = {"alpha": dict(source="codex"), "loose": dict(source="codex", harness_session_id="chat")}
+        settings = packaged_pane.Settings(autometta=False, tmux_jump="switch")
+        for pane in PANES:
+            screen = Mock()
+            screen.getmaxyx.return_value = (24, 80)
+            screen.getch.side_effect = [10, ord("m"), ord("u"), curses.KEY_DOWN, 10, ord("y"), ord("q")]
+            with self.subTest(module=pane.__name__), patch.object(pane.curses, "curs_set"), \
+                 patch.object(pane.curses, "mousemask"), patch.object(pane.curses, "has_colors", return_value=False), \
+                 patch.object(pane, "dashboard_snapshot", return_value=(pages, records, "")), \
+                 patch.object(pane, "tmux_sessions", return_value=({}, set())), \
+                 patch.object(pane, "paint_window", return_value={}), \
+                 patch.object(pane, "focus_session", return_value="") as focus, \
+                 patch.object(pane, "manage_sessions", return_value=None) as manage, \
+                 patch.object(pane, "open_chat_in_tmux", return_value="") as reopen:
+                pane.run(screen, settings)
+                focus.assert_called_once_with(row, settings)
+                self.assertIs(manage.call_args.kwargs["settings"], settings)
+                reopen.assert_called_once_with(("codex", "chat"), records["loose"], settings)
+
+    def test_help_says_how_a_jump_opens_and_how_to_switch_instead(self):
+        for pane in PANES:
+            for page in ("agents", "sessions"):
+                with self.subTest(module=pane.__name__, page=page):
+                    text = " ".join(segment[1] for row in pane.help_rows(pane.PAGE_HELP[page], 80, True) for segment in row)
+                    for phrase in ("tmux 3.2 or later", "popup", 'jump = "switch"', "[tmux]"):
+                        self.assertIn(phrase, text)
+
+
+PANES = (als_pane, packaged_pane)
+LONG_REPLY = "\n".join(f"Reply line {n}." for n in range(90))
+
+
+class ListSpaceTests(unittest.TestCase):
+    """The list is sized first; the detail and the preview share what is left under it."""
+
+    def frames(self, pane, rows, size, **options):
+        pages = dict(agents=rows, runs=[], alerts=[], failures=[])
+        return [list_frame(pane, rows, i, pages, size, reply=LONG_REPLY, **options)
+                for i in range(len(rows))]
+
+    def mixed(self, chats=3):
+        rows = chat_rows(chats, ()) + [dict(key="run", name="build", status="verifier"),
+                                       dict(key="fail", repo="/west/service", stage="42", kind="failed", body="x")]
+        return rows, dict(agents=rows[:chats], runs=[rows[chats]], alerts=[], failures=[rows[-1]])
+
+    def test_hidden_preview_gives_the_list_all_but_three_lines_for_every_selected_row(self):
+        rows = chat_rows()
+        for pane in PANES:
+            for size, want in (((40, 100), 13), ((16, 100), 11), ((16, 34), 11)):
+                with self.subTest(module=pane.__name__, size=size):
+                    frames = self.frames(pane, rows, size)
+                    self.assertEqual({frame["rule"] - 1 for frame in frames}, {want})
+                    self.assertEqual({frame["preview"] for frame in frames}, {None})
+                    self.assertEqual({len(frame["hits"]) for frame in frames}, {want})
+                    long = frames[-1]
+                    self.assertTrue(all(long["lines"].get(y) for y in range(long["rule"] + 1, size[0] - 1)))
+
+    def test_shown_preview_runs_from_under_a_short_detail_to_the_footer(self):
+        rows = chat_rows()
+        for pane in PANES:
+            for size, want in (((40, 100), 13), ((24, 100), 12), ((57, 100), 13)):
+                with self.subTest(module=pane.__name__, size=size):
+                    for frame in self.frames(pane, rows, size, preview_open=True)[:12]:
+                        self.assertEqual(frame["rule"] - 1, want)
+                        top, tall = frame["preview"]
+                        self.assertEqual(top + tall, size[0] - 1)
+                        self.assertIn(top - frame["rule"] - 1, (1, 2, 3))
+                        self.assertTrue(all(frame["lines"].get(y) for y in range(frame["rule"] + 1, top)))
+                        self.assertTrue(frame["offered"])
+
+    def test_shown_preview_cuts_a_long_detail_to_three_lines(self):
+        rows = chat_rows(2, ())
+        rows[0]["name"] = "a-very-long-chat-name-" * 6
+        pages = dict(agents=rows, runs=[], alerts=[], failures=[])
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                hidden = list_frame(pane, rows, 0, pages, (40, 34))
+                self.assertGreater(sum(bool(hidden["lines"].get(y)) for y in range(hidden["rule"] + 1, 39)), 3)
+                shown = list_frame(pane, rows, 0, pages, (40, 34), preview_open=True)
+                top, tall = shown["preview"]
+                self.assertEqual(shown["rule"], hidden["rule"])
+                self.assertEqual(top, shown["rule"] + 4)
+                self.assertEqual(top + tall, 39)
+                self.assertTrue(all(shown["lines"].get(y) for y in range(shown["rule"] + 1, top)))
+                self.assertFalse(any(shown["lines"].get(y) for y in range(top, 39)))
+
+    def test_row_without_a_preview_keeps_the_list_height_and_gives_remaining_lines_to_detail(self):
+        rows = chat_rows(12, ("long", "tiny"))
+        for pane in PANES:
+            for size, preview_lines in (((40, 100), 14), ((24, 100), 12)):
+                with self.subTest(module=pane.__name__, size=size):
+                    frames = self.frames(pane, rows, size, preview_open=True)
+                    self.assertEqual({frame["rule"] - 1 for frame in frames[:12]}, {preview_lines})
+                    self.assertEqual([frame["rule"] - 1 for frame in frames[12:]], [preview_lines] * 2)
+                    long = frames[12]
+                    self.assertIsNone(long["preview"])
+                    self.assertFalse(long["offered"])
+                    self.assertTrue(all(long["lines"].get(y) for y in range(long["rule"] + 1, size[0] - 1)))
+                    pages = dict(agents=rows, runs=[], alerts=[], failures=[])
+                    tiny = list_frame(pane, rows, 13, pages, size, reply="", preview_open=True)
+                    self.assertIsNone(tiny["preview"])
+                    self.assertEqual(tiny["rule"] - 1, preview_lines)
+                    self.assertFalse(tiny["lines"].get(size[0] - 2))
+
+    def test_shown_preview_never_takes_the_list_below_one_line_for_each_section(self):
+        rows, pages = self.mixed()
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                for selected in range(len(rows)):
+                    frame = list_frame(pane, rows, selected, pages, (12, 100), preview_open=True)
+                    if selected < 3:
+                        self.assertEqual(frame["rule"] - 1, 5)
+                        self.assertEqual(len(frame["hits"]), 3)
+                        self.assertEqual(set(frame["hits"].values()), {selected, 3, 4})
+                        top, tall = frame["preview"]
+                        self.assertGreaterEqual(tall, 1)
+                        self.assertEqual(top + tall, 11)
+                        self.assertLessEqual(top - frame["rule"] - 1, 3)
+                        self.assertTrue(all(frame["lines"].get(y) for y in range(frame["rule"] + 1, top)))
+                    else:
+                        self.assertEqual(frame["rule"] - 1, 5)
+                        self.assertEqual(len(frame["hits"]), 3)
+                        self.assertIsNone(frame["preview"])
+
+    def test_preview_gives_way_when_under_five_lines_are_left_below_the_list(self):
+        rows, pages = self.mixed()
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                for selected in range(len(rows)):
+                    frame = list_frame(pane, rows, selected, pages, (11, 100), preview_open=True)
+                    self.assertEqual(frame["rule"] - 1, 6)
+                    self.assertIsNone(frame["preview"])
+                    self.assertFalse(frame["offered"])
+
+    def test_no_detail_is_drawn_on_a_short_screen_an_empty_list_or_a_crowded_one(self):
+        rows, pages = self.mixed(1)
+        pair = chat_rows(2, ())
+        pair_pages = dict(agents=pair, runs=[], alerts=[], failures=[])
+        quiet = dict(agents=[], runs=[], alerts=[], failures=[])
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                short = list_frame(pane, pair, 0, pair_pages, (7, 60), preview_open=True)
+                self.assertIsNone(short["rule"])
+                self.assertEqual(short["preview"], (3, 3))
+                self.assertEqual(sorted(short["hits"]), [1, 2])
+                self.assertIsNone(list_frame(pane, [], 0, quiet, (20, 60))["rule"])
+                crowded = list_frame(pane, rows, 0, pages, (8, 60))
+                self.assertIsNone(crowded["rule"])
+                self.assertEqual(len(crowded["hits"]), 3)
+
+    def test_scroll_markers_are_bold_and_divided_at_34_columns_and_keep_name_styling(self):
+        rows = chat_rows(14, ())
+        rows[10]["listening"] = False
+        pages = dict(agents=rows, runs=[], alerts=[], failures=[])
+        mixed, mixed_pages = self.mixed(5)
+
+        def styles(frame, y, x):
+            marker = next(args for args in frame["calls"] if args[0] == y and args[2].endswith(" more"))
+            name = next(args for args in frame["calls"] if args[:2] == (y, x))
+            return marker[3] & (curses.A_BOLD | curses.A_DIM), name[3] & curses.A_DIM
+
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                for selected, edge, tag, dimmed in ((0, 10, "↓ 3 more", curses.A_DIM), (13, 3, "↑ 3 more", 0)):
+                    frame = list_frame(pane, rows, selected, pages, (16, 34))
+                    y = next(y for y, index in frame["hits"].items() if index == edge)
+                    self.assertTrue(frame["lines"][y].endswith("│ " + tag), frame["lines"][y])
+                    self.assertEqual([line.endswith(" more") for line in frame["lines"].values()].count(True), 1)
+                    self.assertEqual(styles(frame, y, 7), (curses.A_BOLD, dimmed))
+                frame = list_frame(pane, mixed, 2, mixed_pages, (10, 34))
+                y = next(y for y, index in frame["hits"].items() if index == 2)
+                self.assertTrue(frame["lines"][y].endswith("│ ↑ 2 ↓ 2 more"), frame["lines"][y])
+                self.assertEqual(styles(frame, y, 7), (curses.A_BOLD, 0))
+
+    def test_finished_edge_reserves_a_marker_field_and_omits_a_whole_figure_when_needed(self):
+        rows = [dict(key=f"done{i}", name=f"done{i}", status="run_done", section="finished")
+                for i in range(14)]
+        records = {row["key"]: dict(repo=f"/{row['name']}", run_id=row["key"],
+                                    done=1, total=1, figures=(42000, 50)) for row in rows}
+        pages = dict(agents=[], runs=[], finished=rows, alerts=[], failures=[])
+        for pane in PANES:
+            for width, figures in ((100, r"50%\s+42k"), (63, r"42k")):
+                with self.subTest(module=pane.__name__, width=width):
+                    frame = list_frame(pane, rows, 0, pages, (16, width), "runs", records)
+                    edge = max(frame["hits"])
+                    line = frame["lines"][edge]
+                    self.assertRegex(line, rf"\bdone9 +done\s+(?:1 of 1\s+)?{figures} +│ ↓ 4 more$")
+                    divider = line.index("│")
+                    for y, x, text, style in frame["calls"]:
+                        if y == edge and x < divider:
+                            self.assertLess(x + sum(map(pane.cell_width, text)), divider)
+                    self.assertTrue(any(y == edge and x == divider and style & curses.A_BOLD
+                                        for y, x, _, style in frame["calls"]))
+
+    def test_live_subscription_summary_reserves_its_row_on_agents_and_runs(self):
+        chats = chat_rows(22, ())
+        runs = [dict(key=f"r{i}", name=f"run{i}", status="worker", section="runs") for i in range(22)]
+        pages = dict(agents=chats, runs=runs, alerts=[], failures=[])
+        from src.cat_herdr.subscription_usage import Provider, SubscriptionUsage, Window
+
+        now = 2_000_000_000
+        usage = SubscriptionUsage()
+        usage.claude = Provider("", (Window(300, 37, now + 8040, now),))
+        usage.codex = Provider("", (Window(10080, 90, None, now),))
+        line = "Claude session 37% · 2h 14m left    Codex week 90%"
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                screen = Mock()
+                screen.getmaxyx.return_value = (24, 100)
+                mouse = Mock()
+                keys = iter([curses.KEY_MOUSE, curses.KEY_MOUSE, ord("q")])
+                frames = []
+                palette = {curses.COLOR_BLUE: 1 << 8, curses.COLOR_RED: 2 << 8}
+                with patch.object(curses, "curs_set"), patch.object(curses, "mousemask"), \
+                     patch.object(curses, "getmouse", mouse), patch.object(time, "time", return_value=now), \
+                     patch.object(pane, "terminal_palette", return_value=palette), \
+                     patch.object(pane, "dashboard_snapshot", return_value=(pages, chat_records(chats), "")), \
+                     patch.object(pane, "tmux_sessions", return_value=({}, set())), \
+                     patch.object(pane, "SubscriptionUsage", return_value=usage), \
+                     patch.object(usage, "poll"), patch.object(usage, "read_statusline"), \
+                     patch.object(pane, "paint_window", return_value={}) as preview:
+
+                    def read_key():
+                        lines = painted(screen, 100)
+                        rule = next(y for y, text in lines.items() if text == "─" * 100)
+                        self.assertEqual(lines[0], line)
+                        self.assertIn("? Help", lines[23])
+                        styles = [(text, style) for y, _, text, style in
+                                  (call.args for call in screen.addstr.call_args_list) if y == 0 and style]
+                        self.assertEqual(styles, [("37%", 1 << 8), ("90%", 2 << 8)])
+                        geometry = preview.call_args.args[2:4] if preview.called else None
+                        if geometry:
+                            top, tall = geometry
+                            self.assertEqual(top + tall, 23)
+                            self.assertTrue(all(lines.get(y) for y in range(rule + 1, top)))
+                            self.assertFalse(any(lines.get(y) for y in range(top, 23)))
+                        if "r:runs" in lines[1]:
+                            mouse.return_value = (0, lines[1].index("r:runs"), len(frames), 0, curses.BUTTON1_CLICKED)
+                        frames.append((lines[1].split()[0], rule, geometry))
+                        screen.addstr.reset_mock()
+                        preview.reset_mock()
+                        return next(keys)
+
+                    screen.getch.side_effect = read_key
+                    pane.run(screen, pane.Settings(preview="open", subscription_usage=True))
+                self.assertEqual(frames, [("AGENTS", 13, (16, 7)), ("AGENTS", 13, (16, 7)), ("RUNS", 20, None)])
+
+    def test_subscription_off_keeps_the_numbered_list_frame_and_attributes(self):
+        rows = chat_rows(1, ())
+        pages = dict(agents=rows, runs=[], alerts=[], failures=[])
+        bold, dim = curses.A_BOLD, curses.A_DIM
+        original = [
+            (0, 0, "AGENTS 1", bold), (0, 10, "[1]", bold), (0, 15, "r:runs 0", dim), (0, 25, "a:alerts", dim),
+            (1, 0, "›", bold), (1, 2, "○", bold), (1, 26, "idle", 0), (1, 4, "CL", dim),
+            (1, 7, "c00", bold),
+            (2, 0, "─" * 34, dim), (3, 0, "Claude", bold), (4, 0, "No recent activity", dim),
+            (7, 0, "→ preview  ? Help  ↵jump n m q", dim),
+        ]
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                frame = list_frame(pane, rows, 0, pages, (8, 34), subscription_usage=None)
+                self.assertEqual(frame["calls"], original)
+                self.assertEqual(frame["hits"], {1: 0})
+                self.assertIsNone(frame["preview"])
+
+    def test_right_opens_the_preview_and_left_returns_the_list_to_its_hidden_height(self):
+        rows = [dict(key=f"c{n}", name=f"c{n}", status="idle", tmux={"session": f"c{n}"}) for n in range(20)]
+        pages = dict(agents=rows, runs=[], alerts=[], failures=[])
+        sessions = {str(n): dict(name=f"c{n}", attached="0", windows={f"%{n}": (f"%{n}", 0, 0, 80, 24)})
+                    for n in range(20)}
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                screen = Mock()
+                screen.getmaxyx.return_value = (24, 100)
+                keys = iter([pane.curses.KEY_RIGHT, pane.curses.KEY_DOWN, pane.curses.KEY_LEFT, ord("q")])
+                frames = []
+                with patch.object(pane.curses, "curs_set"), patch.object(pane.curses, "mousemask"), \
+                     patch.object(pane.curses, "has_colors", return_value=False), \
+                     patch.object(pane, "dashboard_snapshot", return_value=(pages, {}, "")), \
+                     patch.object(pane, "tmux_sessions", return_value=(sessions, set())), \
+                     patch.object(pane, "paint_window", return_value={}) as paint:
+
+                    def read_key():
+                        lines = painted(screen, 100)
+                        rule = next(y for y, line in lines.items() if 0 < y < 23 and line == "─" * 100)
+                        frames.append((rule - 1, paint.call_args.args[2:4] if paint.called else None))
+                        screen.addstr.reset_mock()
+                        paint.reset_mock()
+                        return next(keys)
+
+                    screen.getch.side_effect = read_key
+                    pane.run(screen)
+                self.assertEqual([lines for lines, _ in frames], [19, 12, 12, 19])
+                self.assertEqual([bool(preview) for _, preview in frames], [False, True, True, False])
+                self.assertTrue(all(top + tall == 23 for top, tall in (preview for _, preview in frames[1:3])))
+
+    def test_runs_page_and_main_list_size_the_same_rows_alike(self):
+        live = dict(key="live", name="demo · 02", status="worker", section="runs")
+        past = [dict(key=f"p{i}", name=f"demo · run-{i}", status="run_done", section="finished") for i in range(12)]
+        records = {row["key"]: dict(repo="/demo", run_id=row["key"], state="done", done=1, total=1,
+                                    started=None, finished=None, figures=(None, None)) for row in past}
+        pages = dict(agents=[], runs=[live], finished=past, alerts=[], failures=[])
+        rows = [live, *past]
+        for pane in PANES:
+            for page in ("runs", "agents"):
+                with self.subTest(module=pane.__name__, page=page):
+                    for selected in range(len(rows)):
+                        frame = list_frame(pane, rows, selected, pages, (16, 60), page, records)
+                        self.assertEqual(frame["rule"] - 1, 11)
+                        self.assertTrue(any(line.endswith(" more") for line in frame["lines"].values()))
+                    # Nothing listed here can be previewed, so the preview setting takes no lines.
+                    frame = list_frame(pane, rows, 0, pages, (16, 60), page, records, preview_open=True)
+                    self.assertEqual(frame["rule"] - 1, 11)
+                    self.assertIsNone(frame["preview"])
+
+    def test_agents_and_runs_help_explain_the_scroll_markers(self):
+        for pane in PANES:
+            for page in ("agents", "runs"):
+                with self.subTest(module=pane.__name__, page=page):
+                    text = " ".join(segment[1] for row in pane.help_rows(pane.PAGE_HELP[page], 80, True)
+                                    for segment in row)
+                    for phrase in ("↑ N more", "↓ N more", "rows out of view", "↑ N ↓ M more"):
+                        self.assertIn(phrase, text)
+
+    def test_agents_help_explains_observed_model_and_effort(self):
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                text = " ".join(segment[1] for row in pane.help_rows(pane.PAGE_HELP["agents"], 80, True)
+                                for segment in row)
+                for phrase in ("reasoning effort observed", "min (minimal)", "L (low)", "M (medium)", "H (high)",
+                               "xH (xhigh)", "max (maximum)", "model alone", "blank field", "narrow screen"):
+                    self.assertIn(phrase, text)
