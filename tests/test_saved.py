@@ -251,6 +251,18 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(asked, [["tmux", "list-panes", "-a", "-F", "#{pane_id} #{@cat-herdr-launcher}"]])
         self.assertEqual(json.loads(self.path.read_text())["version"], 1)
 
+    def test_a_saved_chat_records_the_thinking_level_it_last_reported(self):
+        quiet, records = self.row("quiet", "cc", A, pane="%1")
+        busy, more = self.row("busy", "cc", B, pane="%2")
+        records.update(more)
+        for row in (quiet, busy):
+            row["tmux"]["cwd"] = str(self.home / "a")
+        self.tmux()
+        levels = {A: "", B: "xhigh"}
+        with patch.object(saved, "chat_effort", side_effect=lambda provider, sid: levels[sid]):
+            _, chats, _ = saved.save_chats([quiet, busy], records)
+        self.assertEqual({chat["session_id"]: chat.get("effort") for chat in chats}, {A: None, B: "xhigh"})
+
     def test_an_automatic_save_uses_the_launcher_marks_read_at_refresh_and_asks_tmux_for_nothing(self):
         row, records = self.row("kilo", "cc", A, pane="%1")
         tmux = self.tmux(launchers={"%1": "clf"})
@@ -438,6 +450,23 @@ class LauncherTests(unittest.TestCase):
         self.restore()
         self.assertEqual(tmux.launched[0][0],
                          ["tool", "cx-clf", str(self.home / "b"), "codex", B, "cx", "--label", "two words"])
+
+    def test_effort_is_the_saved_level_else_the_launch_flag_else_empty(self):
+        self.configure('[restore.launchers]\nclf = "tool {base} --effort={effort}"\n')
+        self.seed([dict(self.chat("claude", A, "a-clf", "a", "one"), effort="high",
+                        launch=["--model", "opus", "--effort", "medium"]),
+                   dict(self.chat("codex", B, "b-clf", "b", "two"), effort="loud",
+                        launch=["-c", 'model_reasoning_effort="xhigh"']),
+                   self.chat("claude", C, "c-clf", "c", "three")])
+        panes = iter(("%70", "%71", "%72"))
+
+        def launch(argv, tmux):
+            return creates(argv[1] + "-clf", next(panes))(argv, tmux)
+
+        tmux = self.tmux(launch)
+        self.restore()
+        self.assertEqual(sorted(argv for argv, _ in tmux.launched),
+                         [["tool", "a", "--effort=high"], ["tool", "b", "--effort=xhigh"], ["tool", "c", "--effort="]])
 
     def test_failures_do_not_open_and_the_chat_is_not_opened_by_cat_herdr(self):
         self.configure(self.TABLE)

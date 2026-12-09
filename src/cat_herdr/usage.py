@@ -179,6 +179,17 @@ def session_usage(record):
     return usage
 
 
+def chat_effort(provider, sid):
+    """The thinking level a chat last reported, such as "high", or "" when none is known."""
+    if provider == "claude":
+        _, effort = claude_model(sid)
+    elif provider == "codex":
+        _, (_, effort) = session_log("codex", sid)
+    else:
+        return ""
+    return effort or ""
+
+
 def session_model(record):
     identity = published_identity(record)
     if not identity or identity[0] not in ("cc", "codex"):

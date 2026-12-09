@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import config, native
+from .als_runs import EFFORT_TAGS
+from .usage import chat_effort
 from .als_tmux import output
 
 MARK = "@cat-herdr-chat"
@@ -32,7 +34,7 @@ LAUNCH_FLAGS = {
     ),
 }
 CODEX_EFFORT_KEY = "model_reasoning_effort="
-LAUNCHER_FIELDS = ("base", "name", "session_id", "folder", "provider")
+LAUNCHER_FIELDS = ("base", "name", "session_id", "folder", "provider", "effort")
 LAUNCHER_PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 LAUNCHER_TIMEOUT = 20
 
@@ -69,8 +71,8 @@ def chat_launch(chat):
     return launch if isinstance(launch, list) and all(isinstance(word, str) for word in launch) else []
 
 
-def launch_summary(chat):
-    """The model and effort a chat was started with, as words to show after its provider."""
+def launch_model_effort(chat):
+    """(model, effort) from the flags a chat was started with; each is "" when not given."""
     launch, model, effort = chat_launch(chat), "", ""
     for index, word in enumerate(launch):
         flag, joined, value = word.partition("=")
@@ -83,7 +85,20 @@ def launch_summary(chat):
             effort = value
         elif flag == "-c" and value.startswith(CODEX_EFFORT_KEY):
             effort = value[len(CODEX_EFFORT_KEY):].strip("\"'")
-    return " ".join(part for part in (model, effort) if part)
+    return model, effort
+
+
+def launch_summary(chat):
+    """The model and effort a chat was started with, as words to show after its provider."""
+    return " ".join(part for part in launch_model_effort(chat) if part)
+
+
+def restore_effort(chat):
+    """The thinking level to reopen a chat at: the level it last reported, else the one it was started with."""
+    effort = chat.get("effort")
+    if isinstance(effort, str) and effort in EFFORT_TAGS:
+        return effort
+    return launch_model_effort(chat)[1]
 
 
 def open_command(chat):
@@ -369,6 +384,9 @@ def save_chats(rows, records, *, automatic_plan=None):
         entry = dict(chat, session_id=session_id, folder=folder)
         if isinstance(pane.get("args"), (list, tuple)) and pane["args"]:
             entry["launch"] = launch_flags(provider, pane["args"])
+        effort = chat_effort(provider, session_id)
+        if effort:
+            entry["effort"] = effort
         if automatic_plan is None or tmux_server(pane):
             if pane_launchers is None:
                 pane_launchers = launcher_marks()
@@ -663,7 +681,7 @@ def launcher_open(chat, key, command):
     except ValueError as error:
         return "", str(error)
     values = dict(base=launcher_base(name, key), name=name, session_id=chat["session_id"],
-                  folder=chat["folder"], provider=chat["provider"])
+                  folder=chat["folder"], provider=chat["provider"], effort=restore_effort(chat))
     argv = [LAUNCHER_PLACEHOLDER.sub(lambda found: values[found.group(1)], word) for word in words]
     try:
         done = subprocess.run(argv, cwd=chat["folder"], capture_output=True, text=True, timeout=LAUNCHER_TIMEOUT)

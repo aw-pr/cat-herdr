@@ -87,6 +87,7 @@ are replaced in the command:
 - `{session_id}` is the chat's provider session id.
 - `{folder}` is the chat's working folder.
 - `{provider}` is `claude` or `codex`.
+- `{effort}` is the thinking level the chat last showed, such as `high`, or else the `--effort` it was started with. It is empty when neither is known, so write it as `--effort={effort}` if your launcher treats an empty level as its default.
 
 Your launcher decides which flags the chat gets; Cat Herdr passes only what you
 put in the value. The value is split into words the way a shell splits quotes, a leading `~` in
