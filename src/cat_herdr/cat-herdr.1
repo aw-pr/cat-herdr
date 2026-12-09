@@ -370,8 +370,9 @@ goes back to Agents.
 .PP
 A restored chat reopens with the model, effort and flags it was running with.
 Cat Herdr adds no permission flags or other defaults of its own. To use other
-flags, start your chats through your own launcher and list its tmux session
-name suffix under [restore.launchers] in the settings file; this is optional
+flags, start your chats through your own launcher, have it mark the tmux pane with
+@cat-herdr-launcher, and list that key under [restore.launchers] in the settings
+file; this is optional
 (see docs/ai-configuration.md).
 .PP
 Each chat reopens in a tmux session of its old name and in its old folder. When

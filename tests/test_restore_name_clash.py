@@ -43,10 +43,14 @@ class NameClashTests(test_saved.RestoreTests):
         plan = self.plan()
         self.assertEqual(saved.new_session_names(plan, ["web"], {"web", "web-2"}), {"web": "web-4"})
 
-    def test_a_launcher_suffix_stays_last(self):
+    def test_a_launcher_ending_stays_last_only_for_a_chat_saved_with_that_launcher(self):
         launchers = (("clf", "launch {base}"),)
-        self.assertEqual(saved.numbered_name("jev-clf", {"jev-clf", "jev-2-clf"}, launchers), "jev-3-clf")
-        self.assertEqual(saved.numbered_name("jev", {"jev"}, launchers), "jev-2")
+        taken = {"jev-clf", "jev-2-clf", "jev"}
+        marked = dict(tmux_session="jev-clf", launcher="clf")
+        self.assertEqual(saved.numbered_name(marked, taken, launchers), "jev-3-clf")
+        self.assertEqual(saved.numbered_name(dict(marked, launcher="zz"), taken, launchers), "jev-clf-2")
+        self.assertEqual(saved.numbered_name(dict(tmux_session="jev-clf"), taken, launchers), "jev-clf-2")
+        self.assertEqual(saved.numbered_name(dict(tmux_session="jev", launcher="clf"), {"jev"}, launchers), "jev-2")
 
     def test_a_rename_opens_under_the_new_name_and_changes_no_chat(self):
         self.seed_three()

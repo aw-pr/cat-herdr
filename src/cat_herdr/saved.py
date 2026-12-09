@@ -17,6 +17,8 @@ from . import config, native
 from .als_tmux import output
 
 MARK = "@cat-herdr-chat"
+LAUNCHER_MARK = "@cat-herdr-launcher"
+LAUNCHER_MARK_VALUE = re.compile(r"[A-Za-z0-9_]{1,16}")
 PROGRAMS = {"claude": "claude", "codex": "codex"}
 ROLLOUT_NAME = re.compile(r"-([0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})\.jsonl$")
 LAUNCH_FLAGS = {
@@ -240,6 +242,16 @@ def pane_marks():
     return marks
 
 
+def launcher_marks():
+    """{pane id: launcher key} for the panes a launcher marked with a value of the allowed grammar."""
+    marks = {}
+    for line in tmux_lines("list-panes", "-a", "-F", "#{pane_id} #{" + LAUNCHER_MARK + "}"):
+        pane_id, _, value = line.partition(" ")
+        if pane_id and LAUNCHER_MARK_VALUE.fullmatch(value):
+            marks[pane_id] = value
+    return marks
+
+
 def row_chat(row, record, marks=None):
     """(provider, session id, Claude registry entry) for a chat in tmux; the id is "" when none is known."""
     pane = row["tmux"]
@@ -315,6 +327,7 @@ def save_chats(rows, records, *, automatic_plan=None):
     marks = automatic_plan.get("marks") if automatic_plan is not None else None
     live = set()
     found = []
+    pane_launchers = automatic_plan.get("launcher_marks") if automatic_plan is not None else None
     for row in sorted((row for row in rows if row.get("tmux")), key=pane_order):
         pane = row["tmux"]
         record = records.get(row["key"], {})
@@ -356,6 +369,11 @@ def save_chats(rows, records, *, automatic_plan=None):
         entry = dict(chat, session_id=session_id, folder=folder)
         if isinstance(pane.get("args"), (list, tuple)) and pane["args"]:
             entry["launch"] = launch_flags(provider, pane["args"])
+        if automatic_plan is None or tmux_server(pane):
+            if pane_launchers is None:
+                pane_launchers = launcher_marks()
+            if pane.get("pane") in pane_launchers:
+                entry["launcher"] = pane_launchers[pane["pane"]]
         chats.append(entry)
 
     if chats and automatic_plan is not None and waiting_chats(path, server, automatic_plan, live, marks):
@@ -374,6 +392,15 @@ class DashboardAutosave:
         self.plan = {}
         self.last_attempt = None
         self.error_shown = False
+        self.launchers, self.panes_read = {}, set()
+
+    def read_launcher_marks(self):
+        """Read the launcher marks when a save is due or a pane appeared since the last read, so a save at exit needs no tmux."""
+        rows, records = self.snapshot
+        panes = {row["tmux"]["key"] for row in rows if row.get("tmux") and tmux_server(row["tmux"])
+                 and row_chat(row, records.get(row["key"], {}))[1]}
+        if panes and (self.due() or not panes <= self.panes_read):
+            self.launchers, self.panes_read = launcher_marks(), panes
 
     def remember(self, rows, records):
         self.snapshot = rows, records
@@ -384,6 +411,7 @@ class DashboardAutosave:
 
     def refresh(self):
         self.plan = restore_plan(*self.snapshot)
+        self.read_launcher_marks()
         if not self.due():
             return len(openable(self.plan)), ""
         written, error = self.save()
@@ -397,7 +425,7 @@ class DashboardAutosave:
         if self.snapshot is None:
             return False, ""
         try:
-            _, chats, _ = save_chats(*self.snapshot, automatic_plan=self.plan)
+            _, chats, _ = save_chats(*self.snapshot, automatic_plan=dict(self.plan, launcher_marks=self.launchers))
             return bool(chats), ""
         except Exception as error:
             if not self.error_shown:
@@ -590,15 +618,19 @@ def configured_launchers():
 
 
 def chat_launcher(chat, launchers):
-    """(suffix, command) of the longest configured suffix the chat's tmux session ends with, or None."""
-    session = chat["tmux_session"]
-    found = [(suffix, command) for suffix, command in launchers
-             if session.endswith("-" + suffix) and len(session) > len(suffix) + 1]
-    return max(found, key=lambda pair: len(pair[0]), default=None)
+    """(key, command) of the configured launcher the chat was saved with, or None."""
+    key = chat.get("launcher")
+    return next(((name, command) for name, command in launchers if name == key), None) if isinstance(key, str) else None
+
+
+def launcher_base(session, key):
+    """The tmux session name without a trailing -key, when something is left before it."""
+    ending = "-" + key
+    return session[:-len(ending)] if session.endswith(ending) and len(session) > len(ending) else session
 
 
 def launcher_vias(plan, launchers=None, sessions=None):
-    """{id(chat): suffix} for the chats in the open state that restore would open through a launcher.
+    """{id(chat): launcher key} for the chats in the open state that restore would open through a launcher.
 
     tmux is asked for its session names unless the caller already holds them.
     """
@@ -623,14 +655,14 @@ def last_line(text):
     return lines[-1] if lines else ""
 
 
-def launcher_open(chat, suffix, command):
+def launcher_open(chat, key, command):
     """(pane id, "") when the user's launcher opened the chat's session, else ("", the reason)."""
     name = chat["tmux_session"]
     try:
         words = launcher_words(command)
     except ValueError as error:
         return "", str(error)
-    values = dict(base=name[:-(len(suffix) + 1)], name=name, session_id=chat["session_id"],
+    values = dict(base=launcher_base(name, key), name=name, session_id=chat["session_id"],
                   folder=chat["folder"], provider=chat["provider"])
     argv = [LAUNCHER_PLACEHOLDER.sub(lambda found: values[found.group(1)], word) for word in words]
     try:
@@ -686,11 +718,18 @@ def clashing_sessions(plan, sessions=None):
     return list(dict.fromkeys(chat["tmux_session"] for chat in chats if chat["tmux_session"] in sessions))
 
 
-def numbered_name(name, taken, launchers=None):
-    """The first of name-2, name-3 ... not in taken; a launcher's suffix stays last (base-2-suffix)."""
+def keeps_ending(chat, launchers):
+    """True when the chat's launcher is configured and its tmux session name ends with -<launcher>."""
+    found = chat_launcher(chat, launchers)
+    return bool(found) and launcher_base(chat["tmux_session"], found[0]) != chat["tmux_session"]
+
+
+def numbered_name(chat, taken, launchers=None):
+    """The first of name-2, name-3 ... not in taken; a launcher's ending stays last (base-2-key)."""
     launchers = configured_launchers() if launchers is None else launchers
-    found = chat_launcher(dict(tmux_session=name), launchers)
-    base, tail = (name[:-(len(found[0]) + 1)], "-" + found[0]) if found else (name, "")
+    name = chat["tmux_session"]
+    base = launcher_base(name, chat["launcher"]) if keeps_ending(chat, launchers) else name
+    tail = name[len(base):]
     number = 2
     while f"{base}-{number}{tail}" in taken:
         number += 1
@@ -699,11 +738,14 @@ def numbered_name(name, taken, launchers=None):
 
 def new_session_names(plan, clashes, sessions):
     """{clashing session: the name restore would use instead}; every name is distinct and unused in tmux or the plan."""
-    taken = set(sessions) | {chat["tmux_session"] for chat in openable(plan)}
+    chats = openable(plan)
+    taken = set(sessions) | {chat["tmux_session"] for chat in chats}
     launchers = configured_launchers()
     names = {}
     for name in clashes:
-        names[name] = numbered_name(name, taken, launchers)
+        named = [chat for chat in chats if chat["tmux_session"] == name]
+        chat = next((chat for chat in named if keeps_ending(chat, launchers)), dict(tmux_session=name))
+        names[name] = numbered_name(chat, taken, launchers)
         taken.add(names[name])
     return names
 

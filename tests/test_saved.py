@@ -27,8 +27,9 @@ MARK = "@cat-herdr-chat"
 class Tmux:
     """A scripted tmux: sessions by name, panes by id, and every call recorded."""
 
-    def __init__(self, sessions=(), marks=(), closes=(), refuse=()):
+    def __init__(self, sessions=(), marks=(), closes=(), refuse=(), launchers=()):
         self.sessions, self.marks, self.closes, self.refuse = set(sessions), dict(marks), set(closes), set(refuse)
+        self.launchers = dict(launchers)
         self.calls, self.created, self.sleeps = [], [], []
 
     def run(self, argv, **kwargs):
@@ -39,6 +40,8 @@ class Tmux:
             out = "".join(f"{name}\n" for name in self.sessions)
         elif words[0] == "list-panes" and words[-1] == "#{pane_id}":
             out = "".join(f"{pane}\n" for pane in self.created if pane not in self.closes)
+        elif words[0] == "list-panes" and "@cat-herdr-launcher" in words[-1]:
+            out = "".join(f"{pane} {mark}\n" for pane, mark in self.launchers.items())
         elif words[0] == "list-panes":
             out = "".join(f"{pane} {mark}\n" for pane, mark in self.marks.items())
         elif words[0] == "display-message":
@@ -232,6 +235,33 @@ class RestoreTests(unittest.TestCase):
         self.seed([self.chat("codex", A, "w", "a", "one")])
         self.assertEqual(saved.save_chats([row], records)[1], [])
 
+    def test_a_saved_chat_records_the_launcher_mark_of_its_pane(self):
+        panes = [("%1", "clf"), ("%2", "Z_9"), ("%3", ""), ("%4", "bad key!"), ("%5", "a" * 17), ("%6", "a" * 16)]
+        found = [self.row(f"n{index}", "cc", f"{index}0000000-1111-4111-8111-aaaaaaaaaaaa", pane=pane)
+                 for index, (pane, _) in enumerate(panes, 1)]
+        rows, records = [row for row, _ in found], {}
+        for _, more in found:
+            records.update(more)
+        for row in rows:
+            row["tmux"]["cwd"] = str(self.home / "a")
+        tmux = self.tmux(launchers=dict(panes))
+        _, chats, _ = saved.save_chats(rows, records)
+        self.assertEqual([chat.get("launcher") for chat in chats], ["clf", "Z_9", None, None, None, "a" * 16])
+        asked = [call for call in tmux.calls if call[:3] == ["tmux", "list-panes", "-a"] and "@cat-herdr-launcher" in call[-1]]
+        self.assertEqual(asked, [["tmux", "list-panes", "-a", "-F", "#{pane_id} #{@cat-herdr-launcher}"]])
+        self.assertEqual(json.loads(self.path.read_text())["version"], 1)
+
+    def test_an_automatic_save_uses_the_launcher_marks_read_at_refresh_and_asks_tmux_for_nothing(self):
+        row, records = self.row("kilo", "cc", A, pane="%1")
+        tmux = self.tmux(launchers={"%1": "clf"})
+        autosave = saved.DashboardAutosave()
+        autosave.remember([row], records)
+        autosave.refresh()
+        asked = len(tmux.calls)
+        self.assertEqual(autosave.save(), (True, ""))
+        self.assertEqual(json.loads(self.path.read_text())["chats"][0]["launcher"], "clf")
+        self.assertEqual(len(tmux.calls), asked)
+
     def test_home_path(self):
         self.assertEqual(saved.home_path(str(self.home / "a")), "~/a")
         self.assertEqual(saved.home_path(str(self.home) + "x/a"), str(self.home) + "x/a")
@@ -326,8 +356,11 @@ def creates(session, *panes):
 
 class LauncherTests(unittest.TestCase):
     TABLE = '[restore.launchers]\nclf = "~/bin/tclf {base} --resume {session_id} --no-attach"\n'
-    chat = RestoreTests.chat
     seed = RestoreTests.seed
+
+    def chat(self, provider, ident, session, folder, name, launcher="clf"):
+        chat = RestoreTests.chat(self, provider, ident, session, folder, name)
+        return dict(chat, launcher=launcher) if launcher else chat
 
     def setUp(self):
         RestoreTests.setUp(self)
@@ -352,7 +385,7 @@ class LauncherTests(unittest.TestCase):
         plan = saved.restore_plan([], {})
         return saved.restore_chats(plan), plan
 
-    def test_a_matching_suffix_runs_the_command_without_a_shell_and_marks_the_first_pane(self):
+    def test_a_marked_chat_runs_the_command_without_a_shell_and_marks_the_first_pane(self):
         self.configure(self.TABLE)
         self.seed([self.chat("claude", A, "jev-clf", "a", "one")])
         tmux = self.tmux(creates("jev-clf", "%70", "%71"))
@@ -365,14 +398,22 @@ class LauncherTests(unittest.TestCase):
         self.assertNotIn("new-session", tmux.changes())
         self.assertEqual([opened for _, _, opened in results], [True])
 
-    def test_names_that_do_not_match_open_the_built_in_way(self):
+    def test_chats_without_a_configured_mark_open_the_built_in_way_whatever_their_name(self):
         self.configure(self.TABLE)
-        self.seed([self.chat("claude", A, "web", "a", "one"), self.chat("claude", B, "-clf", "b", "two"),
-                   self.chat("claude", C, "jevclf", "c", "three")])
+        self.seed([self.chat("claude", A, "jev-clf", "a", "one", launcher=None),
+                   self.chat("claude", B, "jev-clf", "b", "two", launcher="zz"),
+                   self.chat("claude", C, "other-clf", "c", "three", launcher=7)])
         tmux = self.tmux(creates("x"))
         self.restore()
         self.assertEqual(tmux.launched, [])
-        self.assertEqual(tmux.changes().count("new-session"), 3)
+        self.assertEqual(tmux.changes().count("new-session") + tmux.changes().count("new-window"), 3)
+
+    def test_a_marked_chat_needs_no_ending_on_its_name(self):
+        self.configure(self.TABLE)
+        self.seed([self.chat("claude", A, "web", "a", "one"), self.chat("claude", B, "-clf", "b", "two")])
+        tmux = self.tmux(creates("web", "%70"))
+        self.restore()
+        self.assertEqual([argv[1] for argv, _ in tmux.launched], ["web", "-clf"])
 
     def test_the_first_chat_of_a_session_uses_the_launcher_and_the_rest_a_window(self):
         self.configure(self.TABLE)
@@ -439,14 +480,15 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(plan["reasons"][id(results[0][0])], "bad launcher command")
         self.assertEqual((tmux.launched, tmux.changes()), ([], []))
 
-    def test_vias_name_only_chats_that_would_use_a_launcher(self):
+    def test_vias_name_only_marked_chats_that_would_use_a_launcher(self):
         self.configure(self.TABLE)
         self.seed([self.chat("claude", A, "jev-clf", "a", "one"), self.chat("claude", B, "jev-clf", "b", "two"),
-                   self.chat("claude", C, "web", "c", "three")])
+                   self.chat("claude", C, "web", "c", "three", launcher=None),
+                   self.chat("claude", D, "jev-clf", "c", "four", launcher=None)])
         tmux = self.tmux(creates("x"))
         plan = saved.restore_plan([], {})
         vias = saved.launcher_vias(plan)
-        self.assertEqual([vias.get(id(chat)) for chat, _ in plan["entries"]], ["clf", None, None])
+        self.assertEqual([vias.get(id(chat)) for chat, _ in plan["entries"]], ["clf", None, None, None])
         self.assertEqual((tmux.launched, tmux.changes()), ([], []))
         self.assertIn("via clf", saved.entry_line(plan["entries"][0][0], "open", "clf"))
 
@@ -457,7 +499,14 @@ class LauncherTests(unittest.TestCase):
         self.restore()
         self.assertEqual((tmux.launched, tmux.changes()), ([], ["new-session", "set-option"]))
 
-    def test_longest_suffix_wins(self):
+    def test_the_launcher_is_the_configured_key_the_chat_was_saved_with(self):
         launchers = (("cl", "short"), ("clf", "long"))
-        self.assertEqual(saved.chat_launcher({"tmux_session": "jev-clf"}, launchers), ("clf", "long"))
-        self.assertEqual(saved.chat_launcher({"tmux_session": "jev-cl"}, launchers), ("cl", "short"))
+        self.assertEqual(saved.chat_launcher({"tmux_session": "jev-clf", "launcher": "cl"}, launchers), ("cl", "short"))
+        self.assertEqual(saved.chat_launcher({"tmux_session": "jev-cl", "launcher": "clf"}, launchers), ("clf", "long"))
+        for chat in ({"tmux_session": "jev-clf"}, {"tmux_session": "jev-clf", "launcher": "zz"},
+                     {"tmux_session": "jev-clf", "launcher": ["clf"]}):
+            self.assertIsNone(saved.chat_launcher(chat, launchers))
+
+    def test_base_drops_only_a_trailing_key_with_something_before_it(self):
+        self.assertEqual([saved.launcher_base(name, "clf") for name in ("jev-clf", "web", "-clf", "clf", "jev-clf-x")],
+                         ["jev", "web", "-clf", "clf", "jev-clf-x"])

@@ -60,8 +60,9 @@ class SavesCase(unittest.TestCase):
         midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
         self.moments = dict(newest=now, earlier=midnight + (now - midnight) / 2, yesterday=now - timedelta(days=1))
 
-    def chat(self, ident, session, folder, name, provider="claude"):
-        return dict(provider=provider, session_id=ident, tmux_session=session, folder=str(self.home / folder), name=name)
+    def chat(self, ident, session, folder, name, provider="claude", launcher=None):
+        chat = dict(provider=provider, session_id=ident, tmux_session=session, folder=str(self.home / folder), name=name)
+        return dict(chat, launcher=launcher) if launcher else chat
 
     def clock(self, moment):
         return self.moments[moment].strftime("%H:%M")
@@ -132,11 +133,13 @@ class SavedTreeTests(SavesCase):
                          ["running", "running", "no folder", "no codex", "running", "running", "running"])
 
     def test_launcher_label_uses_the_session_names_it_is_given(self):
-        self.entry("newest", "manual", [self.chat(A, "web-clf", "a", "one"), self.chat(B, "docs-clf", "b", "two")])
+        self.entry("newest", "manual", [self.chat(A, "web", "a", "one", launcher="clf"),
+                                           self.chat(B, "docs-clf", "b", "two", launcher="clf"),
+                                           self.chat(C, "ops-clf", "c", "three")])
         with patch.object(saved, "configured_launchers", return_value=(("clf", "launch {base}"),)):
             days = saved.saves_tree([], {}, {"docs-clf"})
         self.assertEqual([row["text"].split()[:3] for row in self.rows(days)],
-                         [["open", "via", "clf"], ["open", "claude", "two"]])
+                         [["open", "via", "clf"], ["open", "claude", "two"], ["open", "claude", "three"]])
         self.assertEqual(self.ran(), ["list-panes"])
 
     def test_restorable_counts_open_chats_once(self):

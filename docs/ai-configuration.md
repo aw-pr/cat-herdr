@@ -60,20 +60,29 @@ jump = "switch"
 
 This is optional. Without a table, `cat-herdr restore` and the Saved chats page reopen a chat with the command it was running with: the same provider, session id, model, effort and flags. Cat Herdr adds no permission flags or other defaults of its own, so nothing here is needed unless you want to start chats another way.
 
-If you start chats through a script of your own, for example to give them a standard set of flags, add a `[restore.launchers]` table. Each key is the ending of a tmux session name (1 to 16 letters, digits or `_`); each value is the command that reopens such a chat.
+If you start chats through a script of your own, for example to give them a standard set of flags, do two things. Have the script mark the tmux pane it starts with the user option `@cat-herdr-launcher`, set to a short key (1 to 16 letters, digits or `_`), and add a `[restore.launchers]` table whose key is that same word and whose value is the command that reopens such a chat.
+
+```sh
+tmux set-option -p -t "$pane" @cat-herdr-launcher work
+```
 
 ```toml
 [restore.launchers]
 work = "~/bin/start-chat {base} --resume {session_id} --no-attach"
 ```
 
-A saved chat whose tmux session name ends with `-work`, with at least one
-character before it, reopens through that command: the match is by session name
-suffix, so `api-work` matches and `work` alone does not. A chat with no match,
-and every chat when there is no table, keeps Cat Herdr's own reopen. These words
+You can set the option on the pane, the window or the session; tmux gives a pane
+the value from the nearest level that sets it. When Cat Herdr saves chats, either
+by `cat-herdr save` or by its automatic save, it records the mark on each saved
+chat. A mark that is not 1 to 16 letters, digits or `_` is ignored, and so is a
+chat with no mark. The session name plays no part in the choice.
+
+A saved chat marked `work` reopens through that command. A chat with no mark, a
+mark that is not a key of the table, or a save made before marks existed keeps
+Cat Herdr's own reopen, and so does every chat when there is no table. These words
 are replaced in the command:
 
-- `{base}` is the session name without `-work`.
+- `{base}` is the session name without a trailing `-work`, when something is left before it; otherwise the whole session name.
 - `{name}` is the full session name.
 - `{session_id}` is the chat's provider session id.
 - `{folder}` is the chat's working folder.

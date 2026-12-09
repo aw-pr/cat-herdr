@@ -189,7 +189,7 @@ SAVED_CHATS_HELP = (
         ("", "Saves are kept for 7 days and listed by day, newest first. A save gives its time, whether "
              "you or the dashboard made it, its chats, and the chats added and removed since the save before."),
         ("", "A save holds its tmux sessions, and a session its chats: state, provider, the model and "
-             "effort when they were recorded, name and folder. via and a suffix marks a chat that "
+             "effort when they were recorded, name and folder. via and a launcher key marks a chat that "
              "reopens through your launcher."),
         ("", "r on a session or a save restores every chat under it that is in the open state. "
              "Nothing to open says why when they are all running."),
