@@ -36,8 +36,9 @@ class RecordingTmux:
     """Stands in for subprocess.run: answers what a jump reads from tmux and records every argv, so no server is reached."""
 
     def __init__(self, version="tmux 3.8", version_code=0, clients="%9 200 /dev/ttys009\n%8 900 /dev/ttys021\n",
-                 sessions=None, socket="/tmp/own", created="", failing=()):
+                 sessions=None, socket="/tmp/own", created="", failing=(), pane="60 20"):
         self.version, self.version_code, self.clients, self.socket = version, version_code, clients, socket
+        self.pane = pane
         self.sessions = {"%9": "$1", "%7": "$2", "$2": "$2"} if sessions is None else sessions
         self.created, self.failing, self.calls = created, failing, []
 
@@ -56,6 +57,8 @@ class RecordingTmux:
             code = 1
         elif command == "list-clients":
             told = self.clients
+        elif command == "display-message" and "pane_width" in argv[-1]:
+            told = self.pane + "\n"
         elif command == "display-message":
             told = (self.socket if "socket_path" in argv[-1] else self.sessions.get(argv[-2], "")) + "\n"
         elif command == "new-session":
@@ -68,6 +71,15 @@ class RecordingTmux:
     def changes(self):
         """Every command that is not a read."""
         return [argv for argv in self.calls if self.command(argv) not in ("-V", "list-clients", "display-message")]
+
+
+POPUP_SIZE = ["display-message", "-p", "-t", "%9", "#{pane_width} #{pane_height}"]
+POPUP_SHAPE = ["-t", "%9", "-w", "58", "-h", "19", "-x", "#{e|+|:#{popup_pane_left},2}", "-y", "#{popup_pane_bottom}"]
+
+
+def popup_argv(tmux, nested, shape=POPUP_SHAPE):
+    """The display-popup a jump sends for a 60 by 20 dashboard pane %9."""
+    return [*tmux, "display-popup", "-c", "/dev/ttys009", "-E", *shape, nested]
 
 
 def painted(screen, width):
@@ -2104,8 +2116,7 @@ class DashboardTests(unittest.TestCase):
         ]
         for source, pid, error, expected in cases:
             record = {"pid": pid, "project_path": "/example project"} if pid else {}
-            popup = ["tmux", "-S", "/tmp/own", "display-popup", "-c", "/dev/ttys009", "-E", "-w", "90%", "-h", "90%",
-                     "env -u TMUX -u TMUX_PANE tmux -S /tmp/own attach-session -t '$7'"]
+            popup = popup_argv(["tmux", "-S", "/tmp/own"], "env -u TMUX -u TMUX_PANE tmux -S /tmp/own attach-session -t '$7'")
             for caller, jump, action in (("%9", "popup", popup), ("%9", "switch", ["tmux", "switch-client", "-t", "$7"]),
                                          ("", "popup", ["tmux", "attach-session", "-t", "$7"])):
                 tmux = RecordingTmux(created="$7")
@@ -3581,8 +3592,7 @@ class PopupJumpTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, TMUX_PANE="%9", TMUX="/tmp/own,1,0"))
 
     def popup(self, tmux, target):
-        nested = f"env -u TMUX -u TMUX_PANE {' '.join(tmux)} attach-session -t {target}"
-        return [*tmux, "display-popup", "-c", "/dev/ttys009", "-E", "-w", "90%", "-h", "90%", nested]
+        return popup_argv(tmux, f"env -u TMUX -u TMUX_PANE {' '.join(tmux)} attach-session -t {target}")
 
     def focus(self, pane, tmux, settings=None, row=None):
         with patch.object(subprocess, "run", tmux):
@@ -3649,6 +3659,7 @@ class PopupJumpTests(unittest.TestCase):
                     [*self.AGENTS, "display-message", "-p", "-t", "%7", "#{session_id}"],
                     [*self.AGENTS, "select-window", "-t", "%7"],
                     [*self.AGENTS, "select-pane", "-t", "%7"],
+                    [*self.AGENTS, *POPUP_SIZE],
                     self.popup(self.AGENTS, "%7"),
                 ])
 
@@ -3709,6 +3720,7 @@ class PopupJumpTests(unittest.TestCase):
                         [*self.OWN, "list-clients", "-t", "%9", "-F", "#{pane_id} #{client_activity} #{client_tty}"],
                         [*self.OWN, "display-message", "-p", "-t", "%9", "#{session_id}"],
                         [*self.OWN, "display-message", "-p", "-t", "$2", "#{session_id}"],
+                        [*self.OWN, *POPUP_SIZE],
                         self.popup(self.OWN, "'$2'"),
                     ])
 
@@ -3738,8 +3750,22 @@ class PopupJumpTests(unittest.TestCase):
             ["tmux", "new-session", "-dP", "-F", "#{session_id}", "-c", "/example", "codex", "fork", "chat"],
             ["tmux", "-V"],
             [*self.OWN, "list-clients", "-t", "%9", "-F", "#{pane_id} #{client_activity} #{client_tty}"],
+            [*self.OWN, *POPUP_SIZE],
             self.popup(self.OWN, "'$7'"),
         ])
+
+    def test_the_popup_covers_the_dashboard_pane_inset_from_its_top_left(self):
+        nested = "env -u TMUX -u TMUX_PANE tmux -S /tmp/agents attach-session -t %7"
+        cover = ["-w", "90%", "-h", "90%"]
+        cases = (("60 20", POPUP_SHAPE),
+                 ("5 4", ["-t", "%9", "-w", "3", "-h", "3", *POPUP_SHAPE[6:]]),
+                 ("4 4", cover), ("5 3", cover), ("", cover), ("60", cover), ("wide tall", cover))
+        for pane in PANES:
+            for size, shape in cases:
+                tmux = RecordingTmux(pane=size)
+                with self.subTest(module=pane.__name__, size=size):
+                    self.assertEqual(self.focus(pane, tmux), "")
+                    self.assertEqual(tmux.of("display-popup"), [popup_argv(self.AGENTS, nested, shape)])
 
     def test_a_reopened_chat_switches_as_before_when_a_popup_cannot_be_used(self):
         cases = dict(old_tmux=dict(version="tmux 3.1"), no_client=dict(clients=""))

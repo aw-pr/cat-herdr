@@ -490,6 +490,28 @@ def tmux_has_popups():
     return bool(found) and (int(found[1]), int(found[2])) >= (3, 2)
 
 
+POPUP_INSET = (2, 1)
+
+
+def popup_shape(tmux, caller):
+    """display-popup flags that lay the popup over the caller's pane, inset a little from its top left.
+
+    The popup keeps the pane's bottom right corner, so it reads as a layer over the dashboard.
+    When the pane's size cannot be read it covers 90% of the client instead.
+    """
+    size = output(*tmux, "display-message", "-p", "-t", caller, "#{pane_width} #{pane_height}").split()
+    if len(size) == 2 and all(word.isdigit() for word in size):
+        width, height = (int(word) - inset for word, inset in zip(size, POPUP_INSET))
+    else:
+        width = height = 0
+    if width >= 3 and height >= 3:
+        shape = ["-t", caller, "-w", str(width), "-h", str(height),
+                 "-x", f"#{{e|+|:#{{popup_pane_left}},{POPUP_INSET[0]}}}", "-y", "#{popup_pane_bottom}"]
+    else:
+        shape = ["-w", "90%", "-h", "90%"]
+    return shape
+
+
 def caller_client(tmux, caller):
     """tty of the most recently active client whose active pane is the caller's, or None."""
     clients = output(*tmux, "list-clients", "-t", caller,
@@ -533,7 +555,7 @@ def popup_jump(settings, target, *, tmux=None, tty=None, select=False, fresh=Fal
             if subprocess.run([*tmux, step, "-t", target], capture_output=True).returncode:
                 return None
     # Not run_in_terminal: tmux draws the popup over the dashboard, whose screen stays as it is.
-    popup = subprocess.run([*tmux, "display-popup", "-c", tty, "-E", "-w", "90%", "-h", "90%",
+    popup = subprocess.run([*tmux, "display-popup", "-c", tty, "-E", *popup_shape(tmux, caller),
                             shlex.join(nested_attach(tmux, target))], capture_output=True)
     return "" if popup.returncode == 0 else "Could not open tmux popup"
 
