@@ -480,24 +480,31 @@ def nested_attach(tmux, target):
     return ["env", "-u", "TMUX", "-u", "TMUX_PANE", *tmux, "attach-session", "-t", target]
 
 
-def tmux_has_popups():
-    """Whether this tmux is 3.2 or later, the first with display-popup; an unreadable version is older."""
+def tmux_version():
+    """(major, minor) of the tmux on PATH; (0, 0) when `tmux -V` cannot be read."""
     try:
         told = subprocess.run(["tmux", "-V"], capture_output=True, text=True)
     except OSError:
-        return False
+        return (0, 0)
     found = re.search(r"(\d+)\.(\d+)", told.stdout) if told.returncode == 0 else None
-    return bool(found) and (int(found[1]), int(found[2])) >= (3, 2)
+    return (int(found[1]), int(found[2])) if found else (0, 0)
+
+
+def tmux_has_popups(version=None):
+    """Whether this tmux is 3.2 or later, the first with display-popup; an unreadable version is older."""
+    return (version or tmux_version()) >= (3, 2)
 
 
 POPUP_INSET = (2, 1)
 
 
-def popup_shape(tmux, caller):
+def popup_shape(tmux, caller, version):
     """display-popup flags that lay the popup over the caller's pane, inset a little from its top left.
 
     The popup keeps the pane's bottom right corner, so it reads as a layer over the dashboard.
-    When the pane's size cannot be read it covers 90% of the client instead.
+    When the pane's size cannot be read it covers 90% of the client instead. From tmux 3.3,
+    which added popup styles, it draws in the terminal's own colours: tmux 3.8's theme gives
+    popups a grey style that would wash over the agent.
     """
     size = output(*tmux, "display-message", "-p", "-t", caller, "#{pane_width} #{pane_height}").split()
     if len(size) == 2 and all(word.isdigit() for word in size):
@@ -509,6 +516,8 @@ def popup_shape(tmux, caller):
                  "-x", f"#{{e|+|:#{{popup_pane_left}},{POPUP_INSET[0]}}}", "-y", "#{popup_pane_bottom}"]
     else:
         shape = ["-w", "90%", "-h", "90%"]
+    if version >= (3, 3):
+        shape += ["-s", "fg=terminal,bg=terminal", "-S", "fg=terminal,bg=terminal"]
     return shape
 
 
@@ -539,7 +548,10 @@ def popup_jump(settings, target, *, tmux=None, tty=None, select=False, fresh=Fal
     cannot be the caller's.
     """
     caller = os.environ.get("TMUX_PANE")
-    if not caller or settings.tmux_jump == "switch" or not tmux_has_popups():
+    if not caller or settings.tmux_jump == "switch":
+        return None
+    version = tmux_version()
+    if not tmux_has_popups(version):
         return None
     tmux = tmux or own_tmux()
     tty = tty or (caller_client(tmux, caller) if tmux else None)
@@ -555,7 +567,7 @@ def popup_jump(settings, target, *, tmux=None, tty=None, select=False, fresh=Fal
             if subprocess.run([*tmux, step, "-t", target], capture_output=True).returncode:
                 return None
     # Not run_in_terminal: tmux draws the popup over the dashboard, whose screen stays as it is.
-    popup = subprocess.run([*tmux, "display-popup", "-c", tty, "-E", *popup_shape(tmux, caller),
+    popup = subprocess.run([*tmux, "display-popup", "-c", tty, "-E", *popup_shape(tmux, caller, version),
                             shlex.join(nested_attach(tmux, target))], capture_output=True)
     return "" if popup.returncode == 0 else "Could not open tmux popup"
 
