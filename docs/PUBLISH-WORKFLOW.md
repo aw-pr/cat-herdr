@@ -95,8 +95,8 @@ conflict handling. This only ever touches the local `publish` branch; it is
 
 ## Publication evidence
 
-All five checks are pending for the first release. Record results against
-the release candidate. If it changes, repeat the affected checks.
+Record results against the release candidate. If it changes, repeat the
+affected checks. Results for 0.2.0 follow the table.
 
 | Check | Evidence required to pass | Action held until it passes |
 | --- | --- | --- |
@@ -105,6 +105,16 @@ the release candidate. If it changes, repeat the affected checks.
 | Hosted CI | Record the run URL and passing macOS and Linux jobs for the audited commit on the private mirror. Inspect the build, installed smoke and inherited test steps. | Keep the mirror private until both hosted jobs pass. |
 | Public index install | On a clean machine run `uv tool install cat-herdr` against the public index. Record the uploaded file digests, the installed version and a passing `cat-herdr --version`. | Keep final release sign-off open until the public install passes. |
 | Public Homebrew install | On a clean machine run `brew install aw-pr/cat-herdr/cat-herdr` against the public tap. Record the formula revision, released archive checksum, successful install and installed version. | Keep final release sign-off open through bootstrap and public exposure until the public install passes. |
+
+Results for 0.2.0 (release commit `3e14cce`):
+
+| Check | Result |
+| --- | --- |
+| Apple Silicon Ghostty | Pending. |
+| Live provider hooks | Pending. |
+| Hosted CI | Passed on macOS and Linux for the release pull request. |
+| Public index install | Passed on macOS: `uv tool install cat-herdr==0.2.0` in a clean home installed 0.2.0 and `cat-herdr config --check` exited 0. The PyPI file digests equal the release's: wheel `516ad8b6591d38190dd83eac99f4bc13d6505421b939efb33ef574b1064ebfdc`, source archive `06cce2a8312df2d30bbc92aedcfd52ad388b651f548c352c21a7180efaba498a`. Linux not yet run. |
+| Public Homebrew install | Passed: the tap's hosted install test installed 0.2.0 from the v0.2.0 archive and the archive checksum matched. |
 
 ## Rehearsing a release locally
 
