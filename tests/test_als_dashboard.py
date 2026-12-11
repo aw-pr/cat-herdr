@@ -794,7 +794,7 @@ class DashboardTests(unittest.TestCase):
                     y = next(y for y, line in frame.items() if "Host chat" in line)
                     self.assertIn("↳ Child chat", frame[y + 1])
                     self.assertIn("↳ Next chat", frame[y + 2])
-                    self.assertEqual(frame[y].index("Host chat"), frame[y + 1].index("↳ "))
+                    self.assertEqual(frame[y].index("Host chat") + 2, frame[y + 1].index("↳ "))
                 for frame in (flat, tree):
                     self.assertIn("u:no tmux 1", frame[23])
                     self.assertFalse(any("Lone chat" in line for line in frame.values()))
@@ -803,6 +803,52 @@ class DashboardTests(unittest.TestCase):
                     self.assertIn("Host chat", frame[heading + 1])
                     self.assertFalse(any("child-repo" in line for line in frame.values()))
                 self.assertTrue(any("Lone chat" in line for line in all_shown.values()))
+
+    def test_flat_list_indents_a_grandchild_two_steps_before_its_prefix(self):
+        root = dict(key="root", name="Root chat", status="idle", tmux={"session": "root"})
+        child = dict(key="child", name="Child chat", status="idle", parent_key="root")
+        grandchild = dict(key="grandchild", name="Grandchild chat", status="working", parent_key="child")
+        pages = dict(agents=[grandchild, child, root], runs=[], alerts=[], failures=[])
+        records = {row["key"]: {} for row in (root, child, grandchild)}
+        for pane in (als_pane, packaged_pane):
+            with self.subTest(module=pane.__name__), tempfile.TemporaryDirectory() as home:
+                screen = Mock()
+                screen.getmaxyx.return_value = (24, 100)
+                frames = []
+
+                def read_key():
+                    frames.append(painted(screen, 100))
+                    return ord("q")
+
+                screen.getch.side_effect = read_key
+                with patch.dict(os.environ, {"XDG_STATE_HOME": home, "XDG_CONFIG_HOME": home}), \
+                     patch.object(pane.curses, "curs_set"), patch.object(pane.curses, "mousemask"), \
+                     patch.object(pane.curses, "has_colors", return_value=False), \
+                     patch.object(pane, "dashboard_snapshot", return_value=(pages, records, "")), \
+                     patch.object(pane, "tmux_sessions", return_value=({}, set())):
+                    pane.run(screen, pane.Settings(autometta=False))
+
+                frame = frames[0]
+                y = next(y for y, line in frame.items() if "Root chat" in line)
+                name_x = frame[y].index("Root chat")
+                self.assertEqual(frame[y + 1][name_x:].split("Child chat")[0], "  ↳ ")
+                self.assertEqual(frame[y + 2][name_x:].split("Grandchild chat")[0], "    ↳ ")
+
+    def test_every_chat_on_a_parent_cycle_is_listed_top_level_once(self):
+        pair = [dict(key="a", name="A", status="idle", parent_key="b", tmux={"session": "a"}),
+                dict(key="b", name="B", status="working", parent_key="a", tmux={"session": "b"})]
+        ring = [dict(key="c", name="C", status="idle", parent_key="e"),
+                dict(key="d", name="D", status="idle", parent_key="c"),
+                dict(key="e", name="E", status="idle", parent_key="d")]
+        selfish = dict(key="f", name="F", status="idle", parent_key="f")
+        leaf = dict(key="g", name="G", status="idle", parent_key="a")
+        listed = packaged_pane.agent_list([*pair, *ring, selfish, leaf], True)
+        keys = [row["key"] for row in listed]
+        self.assertEqual(sorted(keys), list("abcdefg"))
+        self.assertEqual({row["key"]: row["depth"] for row in listed},
+                         dict(a=0, b=0, c=0, d=0, e=0, f=0, g=1))
+        self.assertEqual(keys[keys.index("a") + 1], "g")
+        self.assertEqual(als_pane.agent_list([*pair, *ring, selfish, leaf], True), listed)
 
     def test_child_of_managed_parent_follows_top_level_visibility(self):
         child = dict(key="child", name="Child chat", status="working", parent_key="managed")

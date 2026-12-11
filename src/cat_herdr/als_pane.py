@@ -28,7 +28,7 @@ from .als_alerts import LABELS, controller_home, current_alerts, current_notices
 from .als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pane_matches
 from .als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
                        run_figures, stage_models, SEAT_OF_ROLE)
-from .native import link_codex_parents, merge_rows, pane_hints, published_identity, snapshots
+from .native import link_parents, merge_rows, pane_hints, published_identity, snapshots
 from .usage import Usage, log_path, records as transcript_records, session_model, session_usage
 from .config import ConfigError, Settings, config_path, dashboard_settings, load_settings, toggle_integration
 from .list_view import load_list_views, toggle_list_view
@@ -73,13 +73,30 @@ def activity_rank(status):
     return 3
 
 
+def parent_cycles(parent_of):
+    """Keys whose parent_key chain leads back to themselves."""
+    looped = set()
+    for start in parent_of:
+        seen, key = set(), start
+        while key in parent_of and key not in seen:
+            seen.add(key)
+            key = parent_of[key]
+        if key == start:
+            looped.add(start)
+    return looped
+
+
 def agent_families(rows, show_without_tmux):
-    """Group visible chats with their descendants, in activity order within each level."""
+    """Group visible chats with their descendants, depth first, in activity order within each level."""
     ranked = sorted(rows, key=lambda row: activity_rank(row["status"]))
+    keys = {row["key"] for row in ranked}
+    parent_of = {row["key"]: row["parent_key"] for row in ranked if row.get("parent_key") in keys}
+    for key in parent_cycles(parent_of):
+        del parent_of[key]
     children = defaultdict(list)
     for row in ranked:
-        if row.get("parent_key") is not None:
-            children[row["parent_key"]].append(row)
+        if row["key"] in parent_of:
+            children[parent_of[row["key"]]].append(row)
 
     visible = {row["key"] for row in ranked if show_without_tmux or row.get("tmux")}
     pending = list(visible)
@@ -89,19 +106,17 @@ def agent_families(rows, show_without_tmux):
                 visible.add(child["key"])
                 pending.append(child["key"])
 
-    roots = [row for row in ranked if row.get("parent_key") not in visible]
-    # Visit any remaining cycle once, even if its reported links have no root.
-    for root in [*roots, *ranked]:
-        if root["key"] not in visible:
+    for root in ranked:
+        if root["key"] not in visible or parent_of.get(root["key"]) in visible:
             continue
         family = []
-        stack = [root]
+        stack = [(root, 0)]
         while stack:
-            row = stack.pop()
+            row, depth = stack.pop()
             if row["key"] in visible:
                 visible.remove(row["key"])
-                family.append(dict(row, depth=0 if row is root else 1))
-                stack.extend(reversed(children.get(row["key"], ())))
+                family.append(dict(row, depth=depth))
+                stack.extend((child, depth + 1) for child in reversed(children.get(row["key"], ())))
         yield family
 
 
@@ -110,9 +125,13 @@ def agent_list(rows, show_without_tmux):
     return [row for family in families for row in family]
 
 
+NEST_STEP = "  "
+
+
 def list_name(row, field="name"):
     name = row.get(field, row["name"])
-    return f"↳ {name}" if row.get("depth") else name
+    depth = row.get("depth") or 0
+    return f"{NEST_STEP * depth}↳ {name}" if depth else name
 
 
 PROVIDERS = {"cc": "Claude", "codex": "Codex", "opencode": "OpenCode", "pi": "Pi"}
@@ -284,9 +303,11 @@ AGENTS_HELP = (
     NODE_HELP,
     ("Agents rows", (
         ("", "Top-level chats with a tmux pane come first. Each group lists working, then reply, then idle."),
-        ("", "When a hook identifies the Codex chat that started a child, ↳ marks the child below its parent "
-             "in both views. A listed parent shows its children even when chats without tmux are hidden. "
-             "If the parent leaves Agents, the child follows the usual visibility rules."),
+        ("", "When a hook identifies the chat that started a child, ↳ marks the child below its parent "
+             "in both views, indented one step further for each level. A chat started by another chat's process "
+             "nests under that chat, ahead of any Codex thread it inherited. A listed parent shows its children "
+             "even when chats without tmux are hidden. If the parent leaves Agents, the child becomes "
+             "top-level with its own children still below it."),
         ("", "In flat view the Agents heading selects the first chat. Tree view numbers repo headings "
              "instead. Live runs are numbered after those headings."),
         ("", "Failures on Agents lists repo-wide halts from the past 3 days. "
@@ -508,7 +529,7 @@ def session_snapshot(cctop=True):
         rows.append(dict(key=key, name=pane["name"], tmux=pane))
         records[key] = dict(source=pane["source"], last_tool_detail=f"tmux · {pane['address']}")
     merge_rows(rows, records, native, ended_ids, activity_time)
-    link_codex_parents(rows, records)
+    link_parents(rows, records)
     native_pids = {item["sid"]: item["pid"] for item in native if item["provider"] == "claude" and item["pid"]}
     for row in rows:
         record = records[row["key"]]

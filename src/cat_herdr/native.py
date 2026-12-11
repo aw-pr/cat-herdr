@@ -10,12 +10,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .als_runs import EFFORT_TAGS
+from .als_tmux import parent_pids
 from .config import ConfigError, config_path, load_settings
 
 PROVIDERS = ("claude", "codex", "opencode", "pi")
 ASSETS = Path(__file__).with_name("adapters")
 LABELS = {"reply": "waiting_input", "approve": "waiting_permission"}
 ID = re.compile(r"[A-Za-z0-9_.:-]{1,256}")
+# Provider hooks time out after 3 seconds, so the process read must give up well before that.
+PROCESS_READ_SECONDS = 1
+ANCESTRY_HOPS = 64
 LIFECYCLE = {"SessionStart": "start", "UserPromptSubmit": "working", "Stop": "idle",
              "SessionEnd": "ended", "Interrupt": "idle"}
 
@@ -198,6 +202,37 @@ def hook_location(provider):
     return socket, pane, pid
 
 
+def process_ancestors(pid):
+    """Ancestor PIDs of pid, nearest first. Empty when the process table cannot be read in time."""
+    try:
+        parents = parent_pids(timeout=PROCESS_READ_SECONDS)
+    except Exception:
+        # Parentage is optional; a hook must still record its event.
+        return ()
+    found, current = [], pid
+    for _ in range(ANCESTRY_HOPS):
+        current = parents.get(current, 0)
+        if current <= 1 or current == pid or current in found:
+            break
+        found.append(current)
+    return tuple(found)
+
+
+def record_process_parent(db, key, ancestors):
+    """Link to the one live session at the nearest ancestor PID that any live session holds."""
+    for ancestor in ancestors:
+        holders = db.execute("""SELECT provider, sid FROM sessions WHERE pid=?
+                                AND label NOT IN ('ended', 'detached')
+                                AND NOT (provider=? AND sid=?)""", (ancestor, *key)).fetchall()
+        if len(holders) > 1:
+            return
+        if holders:
+            db.execute("""CREATE TABLE IF NOT EXISTS process_parents (
+                provider TEXT, sid TEXT, parent_provider TEXT, parent_sid TEXT, PRIMARY KEY (provider, sid))""")
+            db.execute("INSERT OR REPLACE INTO process_parents VALUES (?, ?, ?, ?)", (*key, *holders[0]))
+            return
+
+
 def ingest(provider, event):
     change = transition(provider, event)
     if not change:
@@ -205,19 +240,24 @@ def ingest(provider, event):
     sid, action, category, rid = change
     thread = identifier(os.environ.get("CODEX_THREAD_ID"))
     parent = thread if thread != sid else ""
-    if not action and not parent:
+    socket, pane, pid = hook_location(provider)
+    # Read the process table before taking the write lock, so a slow read never holds up other hooks.
+    ancestors = process_ancestors(pid) if pid else ()
+    if not action and not parent and not ancestors:
         return "unknown"
     with closing(writable_db()) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS sessions (
+            provider TEXT, sid TEXT, label TEXT, activity TEXT, socket TEXT, pane TEXT, pid INTEGER, observer TEXT,
+            PRIMARY KEY (provider, sid))""")
         if parent:
             db.execute("""CREATE TABLE IF NOT EXISTS codex_parents (
                 provider TEXT, sid TEXT, thread TEXT, PRIMARY KEY (provider, sid))""")
             db.execute("INSERT OR REPLACE INTO codex_parents VALUES (?, ?, ?)", (provider, sid, parent))
+        if ancestors:
+            record_process_parent(db, (provider, sid), ancestors)
         if not action:
             return "unknown"
-        db.execute("""CREATE TABLE IF NOT EXISTS sessions (
-            provider TEXT, sid TEXT, label TEXT, activity TEXT, socket TEXT, pane TEXT, pid INTEGER, observer TEXT,
-            PRIMARY KEY (provider, sid))""")
         db.execute("""CREATE TABLE IF NOT EXISTS requests (
             provider TEXT, sid TEXT, category TEXT, rid TEXT, pending INTEGER,
             PRIMARY KEY (provider, sid, category, rid))""")
@@ -244,7 +284,6 @@ def ingest(provider, event):
             db.execute("UPDATE requests SET pending=0 WHERE provider=? AND sid=? AND pending=1", key)
             db.execute("DELETE FROM requests WHERE provider=? AND sid=? AND rid=''", key)
             label = {"start": "idle", "resume": "idle", "busy": "working"}.get(action, action)
-        socket, pane, pid = hook_location(provider)
         now = datetime.now(timezone.utc).isoformat()
         db.execute("INSERT OR REPLACE INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                    (*key, label, now, socket, pane, pid, observer))
@@ -279,26 +318,43 @@ def published_identity(record):
     return None
 
 
-def link_codex_parents(rows, records):
-    """Resolve hook identities against the surviving rows, after native and published rows merge."""
+def parent_links(db, query):
+    try:
+        return {("cc" if provider == "claude" else provider, sid): parent
+                for provider, sid, *parent in db.execute(query)}
+    except sqlite3.Error:
+        # A database with no parent observations of this kind has no relationship table.
+        return {}
+
+
+def link_parents(rows, records):
+    """Resolve hook identities against the surviving rows, after native and published rows merge.
+
+    A recorded process parent takes precedence: while its row is gone the child stays top-level
+    rather than falling back to its Codex thread."""
     path = db_path()
     if not rows or not path.is_file():
         return
     try:
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-            parents = {("cc" if provider == "claude" else provider, sid): thread
-                       for provider, sid, thread in db.execute("SELECT provider, sid, thread FROM codex_parents")}
+            threads = parent_links(db, "SELECT provider, sid, thread FROM codex_parents")
+            processes = parent_links(db, "SELECT provider, sid, parent_provider, parent_sid FROM process_parents")
     except sqlite3.Error:
-        # A database with no parent observations has no relationship table.
         return
-    codex = {}
+    by_identity = {}
     for row in rows:
         identity = published_identity(records[row["key"]])
-        if identity and identity[0] == "codex":
-            codex.setdefault(identity[1], []).append(row["key"])
+        if identity:
+            by_identity.setdefault(identity, []).append(row["key"])
     for row in rows:
-        thread = parents.get(published_identity(records[row["key"]]))
-        matches = codex.get(thread, ())
+        identity = published_identity(records[row["key"]])
+        if identity in processes:
+            provider, sid = processes[identity]
+            matches = by_identity.get(("cc" if provider == "claude" else provider, sid), ())
+        elif identity in threads:
+            matches = by_identity.get(("codex", threads[identity][0]), ())
+        else:
+            continue
         if len(matches) == 1 and matches[0] != row["key"]:
             row["parent_key"] = matches[0]
 

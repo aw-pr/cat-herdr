@@ -29,7 +29,7 @@ from src.cat_herdr.als_pane import (OPEN_PROMPT, RowCapture, Shutdown, ending_on
                                     paint_card_header, paint_card_row, paint_orchestrator_row, paint_subscription_header,
                                     paint_session_rows, read_tmux_sessions, reopen_identity, run_model_details, saved_chats_page,
                                     seat_states, select_node, session_caption, session_chats, show_settings, show_subscription_usage)
-from src.cat_herdr.native import link_codex_parents, merge_rows, pane_hints, published_identity, snapshots
+from src.cat_herdr.native import link_parents, merge_rows, pane_hints, published_identity, snapshots
 from src.cat_herdr.usage import Usage, session_usage
 from src.cat_herdr.config import Settings, dashboard_settings
 from src.cat_herdr.list_view import load_list_views, toggle_list_view
@@ -266,7 +266,7 @@ def session_snapshot(cctop=True):
         rows.append(dict(key=key, name=pane["name"], tmux=pane))
         records[key] = dict(source=pane["source"], last_tool_detail=f"tmux · {pane['address']}")
     merge_rows(rows, records, native, ended_ids, activity_time)
-    link_codex_parents(rows, records)
+    link_parents(rows, records)
     native_pids = {item["sid"]: item["pid"] for item in native if item["provider"] == "claude" and item["pid"]}
     for row in rows:
         record = records[row["key"]]

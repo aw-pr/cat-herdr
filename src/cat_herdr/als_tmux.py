@@ -29,10 +29,10 @@ def state_of(text, agent):
     return "?"
 
 
-def output(*args):
+def output(*args, timeout=2):
     try:
         return subprocess.run(args, capture_output=True, text=True, errors="replace",
-                              timeout=2).stdout
+                              timeout=timeout).stdout
     except (OSError, subprocess.TimeoutExpired):
         return ""
 
@@ -43,6 +43,20 @@ PS_COLUMNS = "pid=,pgid=,tpgid=,tty=,comm=" + "_" * 256 + ",ppid=,args="
 # pid pgid tpgid tty comm, then the parent pid and the command line when ps gave them.
 PS_ROW = re.compile(r"(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.*?)(?:\s+(\d+)(?:\s+(.*))?)?$")
 PACKAGE_PATHS = (("/@anthropic-ai/claude-code/", "cc"), ("/@openai/codex/", "codex"))
+
+
+def process_rows(table):
+    """(pid, pgid, tpgid, tty, comm, ppid, args) for each process line of a PS_COLUMNS listing."""
+    for line in table.splitlines():
+        row = PS_ROW.match(line.strip())
+        if row and row[1].isdecimal():
+            yield row.groups()
+
+
+def parent_pids(timeout=2):
+    """Each process's parent PID from one ps listing; empty when ps fails or overruns timeout."""
+    return {int(pid): int(parent) for pid, _, _, _, _, parent, _
+            in process_rows(output("ps", "-axo", PS_COLUMNS, timeout=timeout)) if parent}
 
 
 def command_line_source(words):
@@ -88,11 +102,7 @@ def agent_panes(records=()):
     foreground_pids = {}
     command_lines = {}
     children = {}
-    for line in output("ps", "-axo", PS_COLUMNS).splitlines():
-        row = PS_ROW.match(line.strip())
-        if not row or not row[1].isdecimal():
-            continue
-        pid, group, foreground, tty, exe, parent, command = row.groups()
+    for pid, group, foreground, tty, exe, parent, command in process_rows(output("ps", "-axo", PS_COLUMNS)):
         words = (command or "").split()
         command_lines[int(pid)] = words
         if parent:
