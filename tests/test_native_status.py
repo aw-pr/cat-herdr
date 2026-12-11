@@ -7,11 +7,12 @@ environment's Python to exercise the wheel outside the source checkout.
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -239,6 +240,56 @@ class ProducerReplay(unittest.TestCase):
                 self.assertEqual(records["one"]["last_activity"], future)
                 details["one"]["ended_at"] = "2026-11-29T12:00:00Z"
                 self.assertEqual([r["name"] for r in reader.session_snapshot()[0]], ["two"])
+
+    def test_legacy_database_links_child_on_hooks_without_status_changes(self):
+        path = self.home / "state/cat-herdr/native.sqlite3"
+        path.parent.mkdir(parents=True, mode=0o700)
+        path.touch(mode=0o600)
+        stamp = "2026-01-01T10:00:00+00:00"
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("""CREATE TABLE sessions (
+                provider TEXT, sid TEXT, label TEXT, activity TEXT, socket TEXT, pane TEXT,
+                pid INTEGER, observer TEXT, PRIMARY KEY (provider, sid))""")
+            db.execute("""INSERT INTO sessions VALUES ('claude', 'child', 'working', ?, '', '', 0, '')""",
+                       (stamp,))
+        self.check_rows({"child": "working"})
+        for sid in ("first", "second"):
+            self.run_command([ENTRY, "hook-event", "codex"], dict(session_id=sid, hook_event_name="SessionStart"))
+
+        def check_parent(expected):
+            for reader in DASHBOARDS:
+                rows, records, _ = reader.session_snapshot(cctop=False)
+                by_id = {records[row["key"]]["harness_session_id"]: row for row in rows}
+                child = by_id["child"]
+                self.assertEqual(child["parent_key"], by_id[expected]["key"])
+                self.assertEqual(child["status"], "working")
+                self.assertEqual(records[child["key"]]["last_activity"], stamp)
+
+        def hook(kind, **fields):
+            return self.run_command([ENTRY, "hook-event", "claude"],
+                                    dict(session_id="child", hook_event_name=kind, **fields)).strip()
+
+        self.env["CODEX_THREAD_ID"] = "first"
+        self.assertEqual(hook("SessionStart"), "working")
+        check_parent("first")
+        self.env["CODEX_THREAD_ID"] = "second"
+        self.assertEqual(hook("PostToolUse", tool_use_id="unknown-request"), "working")
+        check_parent("second")
+        self.env["CODEX_THREAD_ID"] = "first"
+        self.assertEqual(hook("PreToolUse", tool_name="Read"), "unknown")
+        check_parent("first")
+        self.env["CODEX_THREAD_ID"] = "second"
+        hook("Stop", agent_id="in-process")
+        check_parent("first")
+        for thread in (None, "invalid thread", "child"):
+            if thread is None:
+                del self.env["CODEX_THREAD_ID"]
+            else:
+                self.env["CODEX_THREAD_ID"] = thread
+            hook("SessionStart")
+            check_parent("first")
+        self.assertEqual(hook("Stop"), "idle")
+        self.check_rows({"child": "idle", "first": "idle", "second": "idle"})
 
     def test_unique_pane_and_ambiguous_process(self):
         self.env.update(TMUX="/tmp/fixture,1,0", TMUX_PANE="%2")

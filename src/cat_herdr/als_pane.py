@@ -28,7 +28,7 @@ from .als_alerts import LABELS, controller_home, current_alerts, current_notices
 from .als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pane_matches
 from .als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
                        run_figures, stage_models, SEAT_OF_ROLE)
-from .native import merge_rows, pane_hints, published_identity, snapshots
+from .native import link_codex_parents, merge_rows, pane_hints, published_identity, snapshots
 from .usage import Usage, log_path, records as transcript_records, session_model, session_usage
 from .config import ConfigError, Settings, config_path, dashboard_settings, load_settings, toggle_integration
 from .list_view import load_list_views, toggle_list_view
@@ -71,6 +71,48 @@ def activity_rank(status):
     if status == "idle":
         return 2
     return 3
+
+
+def agent_families(rows, show_without_tmux):
+    """Group visible chats with their descendants, in activity order within each level."""
+    ranked = sorted(rows, key=lambda row: activity_rank(row["status"]))
+    children = defaultdict(list)
+    for row in ranked:
+        if row.get("parent_key") is not None:
+            children[row["parent_key"]].append(row)
+
+    visible = {row["key"] for row in ranked if show_without_tmux or row.get("tmux")}
+    pending = list(visible)
+    while pending:
+        for child in children.get(pending.pop(), ()):
+            if child["key"] not in visible:
+                visible.add(child["key"])
+                pending.append(child["key"])
+
+    roots = [row for row in ranked if row.get("parent_key") not in visible]
+    # Visit any remaining cycle once, even if its reported links have no root.
+    for root in [*roots, *ranked]:
+        if root["key"] not in visible:
+            continue
+        family = []
+        stack = [root]
+        while stack:
+            row = stack.pop()
+            if row["key"] in visible:
+                visible.remove(row["key"])
+                family.append(dict(row, depth=0 if row is root else 1))
+                stack.extend(reversed(children.get(row["key"], ())))
+        yield family
+
+
+def agent_list(rows, show_without_tmux):
+    families = sorted(agent_families(rows, show_without_tmux), key=lambda group: not group[0].get("tmux"))
+    return [row for family in families for row in family]
+
+
+def list_name(row, field="name"):
+    name = row.get(field, row["name"])
+    return f"↳ {name}" if row.get("depth") else name
 
 
 PROVIDERS = {"cc": "Claude", "codex": "Codex", "opencode": "OpenCode", "pi": "Pi"}
@@ -241,7 +283,10 @@ AGENTS_HELP = (
     ("Scrolling", (SCROLL_HELP,)),
     NODE_HELP,
     ("Agents rows", (
-        ("", "Chats with a tmux pane come first. Each group lists working, then reply, then idle."),
+        ("", "Top-level chats with a tmux pane come first. Each group lists working, then reply, then idle."),
+        ("", "When a hook identifies the Codex chat that started a child, ↳ marks the child below its parent "
+             "in both views. A listed parent shows its children even when chats without tmux are hidden. "
+             "If the parent leaves Agents, the child follows the usual visibility rules."),
         ("", "In flat view the Agents heading selects the first chat. Tree view numbers repo headings "
              "instead. Live runs are numbered after those headings."),
         ("", "Failures on Agents lists repo-wide halts from the past 3 days. "
@@ -463,6 +508,7 @@ def session_snapshot(cctop=True):
         rows.append(dict(key=key, name=pane["name"], tmux=pane))
         records[key] = dict(source=pane["source"], last_tool_detail=f"tmux · {pane['address']}")
     merge_rows(rows, records, native, ended_ids, activity_time)
+    link_codex_parents(rows, records)
     native_pids = {item["sid"]: item["pid"] for item in native if item["provider"] == "claude" and item["pid"]}
     for row in rows:
         record = records[row["key"]]
@@ -1707,7 +1753,7 @@ def status_column(rows, name_x, width, age_room=0, *, name_field="name"):
     for row in rows:
         label = STATES.get(row["status"], UNKNOWN)[0]
         longest_label = max(longest_label, sum(map(cell_width, label)))
-        name = row.get(name_field, row["name"])
+        name = list_name(row, name_field)
         longest_name = max(longest_name, sum(map(cell_width, printable(name))))
     return min(max(anchor, name_x + longest_name + 2 + age_room), width - longest_label - 1)
 
@@ -1932,9 +1978,11 @@ class AgentRepoTree:
             self.pending.remove(path)
             self.folders[path] = result
 
-    def project(self, chats, records):
+    def project(self, chats, records, show_without_tmux=True):
+        families = list(agent_families(chats, show_without_tmux))
         paths = {}
-        for chat in chats:
+        for family in families:
+            chat = family[0]
             key = chat["key"]
             directory = records.get(key, {}).get("project_path") or (chat.get("tmux") or {}).get("cwd")
             paths[key] = Path(directory) if isinstance(directory, (str, Path)) and directory else None
@@ -1942,14 +1990,14 @@ class AgentRepoTree:
         groups = defaultdict(list)
         locations = {}
         self.parents = {}
-        for chat in chats:
-            key = chat["key"]
-            path = paths[key]
+        for family in families:
+            path = paths[family[0]["key"]]
             ident, location = self.folders.get(path, (("folder", path), path))
             heading = ("repo_group", ident)
-            self.parents[key] = heading
+            for chat in family:
+                self.parents[chat["key"]] = heading
             locations[heading] = location
-            groups[heading].append(chat)
+            groups[heading].extend(family)
 
         names = self.heading_names(locations)
         self.first = {key: chats[0]["key"] for key, chats in groups.items()}
@@ -2503,7 +2551,7 @@ def agent_row_fields(indices, rows, records, name_start, width, marks, row_end, 
 
         model = printable(session_model(records.get(row["key"], {})))
         short = compact_model(model)
-        name = name_layout(printable(row["name"]), name_room)
+        name = name_layout(printable(list_name(row)), name_room)
         name_end = name_start(i) + sum(map(cell_width, name))
         age_width = len(ages.get(i) or "—") if age_room else 0
         start = name_end + age_width + 1 + bool(age_width)
@@ -2758,7 +2806,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         if selected_page != "failures":
             label = STATES.get(row.get("status"), UNKNOWN)[0]
             _, _, name_room = row_columns(selected, label)
-            show_name = sum(map(cell_width, printable(row["name"]))) > name_room
+            show_name = sum(map(cell_width, printable(list_name(row)))) > name_room
         content = selection_details(row, records.get(row["key"], {}), selected_page,
                                     width, detail_limit, show_name, palette, selected_usage)
     if previewing:
@@ -2872,7 +2920,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         cue_x, provider_x, provider, row_name_x = gutter(i)
         put(y, cue_x, symbol, state_ink | ink)
         a_run = section in ("runs", "finished")
-        shown = Path(record["repo"]).name if a_run and not runs_tree and record.get("repo") else row["name"]
+        shown = Path(record["repo"]).name if a_run and not runs_tree and record.get("repo") else list_name(row)
         label_x, age_width, name_room = row_columns(i, label)
         run_provider = ""
         if number and a_run and width >= 30:
@@ -3740,9 +3788,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 item = by_name.get((row.get("tmux") or {}).get("session"))
                 if item:
                     row["preview"] = item
-            chats = sorted(pages["agents"], key=lambda row: activity_rank(row["status"]))
-            tmux_chats = [row for row in chats if row.get("tmux")]
-            other_chats = [row for row in chats if not row.get("tmux")]
+            chats = pages["agents"]
             by_key = {row["key"]: row for row in chats}
             orch_rows = {scope: orchestrator_row(scope, owner, by_key.get(owner["chat"]), records)
                          for scope, owner in pages.get("orchestrators", {}).items()}
@@ -3754,7 +3800,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
             pages["notices"] = ([dict(notice, key=notice["id"]) for notice in current_notices()]
                                  if page == "notices" and autometta_available else [])
             refresh_at = time.monotonic() + 2
-        pages["agents"] = tmux_chats + other_chats if show_without_tmux else tmux_chats
+        pages["agents"] = agent_list(chats, show_without_tmux)
+        hidden_count = len(chats) - len(pages["agents"])
         if page == "card":
             rows, keys, selected = [], [], 0
         else:
@@ -3773,8 +3820,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 if main:
                     pages["repo_toggle"] = True
                     if repo_tree.active:
-                        filtered = chats if show_without_tmux else tmux_chats
-                        pages["agent_rows"] = repo_tree.project(filtered, records)
+                        pages["agent_rows"] = repo_tree.project(chats, records, show_without_tmux)
                     else:
                         pages.pop("agent_rows", None)
                     rows = pages.get("agent_rows", pages["agents"]) + tree + pages["failures"]
@@ -3831,16 +3877,16 @@ def run_dashboard(screen, settings, autosave, usage=None):
             hits, tabs = {}, {}
         else:
             empty_text = "No Autometta runs" if page == "runs" else empty
-            if page == "agents" and not rows and other_chats:
+            if page == "agents" and not rows and hidden_count:
                 empty_text = "No tmux chats · u shows others"
             elif page == "agents" and not rows and not empty_text:
                 empty_text = no_agents_hint(restorable)
-            hint = "u:hide no tmux" if show_without_tmux else f"u:no tmux {len(other_chats)}"
+            hint = "u:hide no tmux" if show_without_tmux else f"u:no tmux {hidden_count}"
             jump_numbers = list_jump_numbers(pages, page, rows)
             hits, tabs, can_preview = draw(screen, rows, selected, records, autosave_error or message, empty_text,
                                            palette, pages, page, preview, preview_open=preview_mode == "open",
                                            autometta_available=autometta_available, failure_scroll=failure_scroll,
-                                           no_tmux_hint=hint if other_chats or show_without_tmux else "",
+                                           no_tmux_hint=hint if hidden_count or show_without_tmux else "",
                                            restore_hint=f"s:restore {restorable}" if restorable else "",
                                            subscription_usage=usage, jump_numbers=jump_numbers,
                                            row_prompt=OPEN_PROMPT if pending_chat and not autosave_error else "")

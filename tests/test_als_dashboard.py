@@ -760,6 +760,57 @@ class SessionUsageTests(unittest.TestCase):
 
 
 class DashboardTests(unittest.TestCase):
+    def test_flat_and_tree_paint_codex_children_under_parent_from_another_folder(self):
+        parent = dict(key="host", name="Host chat", status="idle", tmux={"session": "host"})
+        child = dict(key="child", name="Child chat", status="working", parent_key="host")
+        sibling = dict(key="sibling", name="Next chat", status="idle", parent_key="host")
+        loner = dict(key="loner", name="Lone chat", status="working")
+        pages = dict(agents=[sibling, child, loner, parent], runs=[], alerts=[], failures=[])
+        for pane in (als_pane, packaged_pane):
+            with self.subTest(module=pane.__name__), tempfile.TemporaryDirectory() as home:
+                records = {row["key"]: {"project_path": str(Path(home) / folder)}
+                           for row, folder in ((parent, "host-repo"), (child, "child-repo"),
+                                               (sibling, "child-repo"), (loner, "other-repo"))}
+                screen = Mock()
+                screen.getmaxyx.return_value = (24, 100)
+                frames = []
+                keys = iter("tuq")
+
+                def read_key():
+                    frames.append(painted(screen, 100))
+                    screen.addstr.reset_mock()
+                    return ord(next(keys))
+
+                screen.getch.side_effect = read_key
+                with patch.dict(os.environ, {"XDG_STATE_HOME": home, "XDG_CONFIG_HOME": home}), \
+                     patch.object(pane.curses, "curs_set"), patch.object(pane.curses, "mousemask"), \
+                     patch.object(pane.curses, "has_colors", return_value=False), \
+                     patch.object(pane, "dashboard_snapshot", return_value=(pages, records, "")), \
+                     patch.object(pane, "tmux_sessions", return_value=({}, set())):
+                    pane.run(screen, pane.Settings(autometta=False))
+
+                flat, tree, all_shown = frames
+                for frame in frames:
+                    y = next(y for y, line in frame.items() if "Host chat" in line)
+                    self.assertIn("↳ Child chat", frame[y + 1])
+                    self.assertIn("↳ Next chat", frame[y + 2])
+                    self.assertEqual(frame[y].index("Host chat"), frame[y + 1].index("↳ "))
+                for frame in (flat, tree):
+                    self.assertIn("u:no tmux 1", frame[23])
+                    self.assertFalse(any("Lone chat" in line for line in frame.values()))
+                for frame in (tree, all_shown):
+                    heading = next(y for y, line in frame.items() if "host-repo (3)" in line)
+                    self.assertIn("Host chat", frame[heading + 1])
+                    self.assertFalse(any("child-repo" in line for line in frame.values()))
+                self.assertTrue(any("Lone chat" in line for line in all_shown.values()))
+
+    def test_child_of_managed_parent_follows_top_level_visibility(self):
+        child = dict(key="child", name="Child chat", status="working", parent_key="managed")
+        self.assertEqual(packaged_pane.agent_list([child], False), [])
+        self.assertEqual(packaged_pane.agent_list([child], True), [dict(child, depth=0)])
+        pane_child = dict(child, tmux={"session": "child"})
+        self.assertEqual(packaged_pane.agent_list([pane_child], False), [dict(pane_child, depth=0)])
+
     def test_an_empty_agents_list_says_how_to_fill_it(self):
         for pane in (als_pane, packaged_pane):
             with self.subTest(pane=pane.__name__):

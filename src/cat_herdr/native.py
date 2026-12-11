@@ -38,6 +38,7 @@ def transition(provider, event):
     """Return only the session, action, request class and opaque request ID."""
     if provider == "opencode":
         kind = event.get("type")
+        action = None
         props = event.get("properties")
         if not isinstance(props, dict):
             return None
@@ -62,9 +63,6 @@ def transition(provider, event):
             rid = identifier(props.get("id" if asking else "requestID"))
             if sid and rid:
                 return sid, "ask" if asking else "resolve", category, rid
-            return None
-        else:
-            return None
     elif provider == "pi":
         sid = identifier(event.get("session_id"))
         action = {"session_start": "start", "agent_start": "working",
@@ -79,9 +77,9 @@ def transition(provider, event):
         action = LIFECYCLE.get(kind)
         if action == "start" and event.get("source") == "resume":
             action = "resume"
-        if provider == "claude" and kind == "Interrupt":
-            return None
         if provider == "claude":
+            if kind == "Interrupt":
+                action = None
             question = event.get("tool_name") == "AskUserQuestion"
             rid = identifier(event.get("tool_use_id"))
             category = "question" if question else "permission"
@@ -89,7 +87,7 @@ def transition(provider, event):
                 return (sid, "ask", category, rid) if sid else None
             if kind in ("PostToolUse", "PostToolUseFailure") and rid:
                 return (sid, "resolve", category, rid) if sid else None
-    return (sid, action, "", "") if sid and action else None
+    return (sid, action, "", "") if sid else None
 
 
 def db_path():
@@ -205,8 +203,18 @@ def ingest(provider, event):
     if not change:
         return "unknown"
     sid, action, category, rid = change
+    thread = identifier(os.environ.get("CODEX_THREAD_ID"))
+    parent = thread if thread != sid else ""
+    if not action and not parent:
+        return "unknown"
     with closing(writable_db()) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        if parent:
+            db.execute("""CREATE TABLE IF NOT EXISTS codex_parents (
+                provider TEXT, sid TEXT, thread TEXT, PRIMARY KEY (provider, sid))""")
+            db.execute("INSERT OR REPLACE INTO codex_parents VALUES (?, ?, ?)", (provider, sid, parent))
+        if not action:
+            return "unknown"
         db.execute("""CREATE TABLE IF NOT EXISTS sessions (
             provider TEXT, sid TEXT, label TEXT, activity TEXT, socket TEXT, pane TEXT, pid INTEGER, observer TEXT,
             PRIMARY KEY (provider, sid))""")
@@ -269,6 +277,30 @@ def published_identity(record):
     if sid and source in ("cc", "codex", "opencode", "pi"):
         return source, sid
     return None
+
+
+def link_codex_parents(rows, records):
+    """Resolve hook identities against the surviving rows, after native and published rows merge."""
+    path = db_path()
+    if not rows or not path.is_file():
+        return
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            parents = {("cc" if provider == "claude" else provider, sid): thread
+                       for provider, sid, thread in db.execute("SELECT provider, sid, thread FROM codex_parents")}
+    except sqlite3.Error:
+        # A database with no parent observations has no relationship table.
+        return
+    codex = {}
+    for row in rows:
+        identity = published_identity(records[row["key"]])
+        if identity and identity[0] == "codex":
+            codex.setdefault(identity[1], []).append(row["key"])
+    for row in rows:
+        thread = parents.get(published_identity(records[row["key"]]))
+        matches = codex.get(thread, ())
+        if len(matches) == 1 and matches[0] != row["key"]:
+            row["parent_key"] = matches[0]
 
 
 def merge_rows(rows, records, native, ended_ids, activity_time):
