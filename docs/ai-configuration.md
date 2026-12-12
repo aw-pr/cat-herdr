@@ -56,6 +56,32 @@ jump = "switch"
   itself, and so is every chat on a tmux older than 3.2, which has no popups.
   Outside tmux the setting changes nothing: Cat Herdr attaches to the chat.
 
+## What a save holds
+
+There is nothing to set here. `cat-herdr save`, the `S` key on the Saved chats page and the automatic save write
+`saved-chats.json` in Cat Herdr's state directory and a dated copy in `saves` beside it, both readable only by you.
+Alongside the chats, a save lists the windows of the tmux server under `windows`, ordered by session and then by
+window:
+
+```json
+{
+  "session": "work",
+  "window": "build",
+  "layout": "<the window layout exactly as tmux gives it>",
+  "panes": [
+    {"folder": "/home/you/project", "command": "zsh"},
+    {"folder": "/home/you/project", "command": "codex", "chat": "codex:<session id>"}
+  ]
+}
+```
+
+`command` is only the name of the program in the pane's foreground, and `chat` appears on a pane that holds a saved
+chat. No scrollback, command line or environment is saved. A manual save writes the windows even when no chat is
+running; the automatic save never writes a save without a chat. A window is left out when a folder or program name
+in it holds a tab or a line break. `windows` is absent when tmux cannot list its windows or when one of them lacks a
+layout, a folder or a program name, and the chats are then saved as before. Restore reopens chats only and does not
+use `windows` yet.
+
 ## Reopening chats through your own launcher
 
 This is optional. Without a table, `cat-herdr restore` and the Saved chats page reopen a chat with the command it was running with: the same provider, session id, model, effort and flags. Cat Herdr adds no permission flags or other defaults of its own, so nothing here is needed unless you want to start chats another way.

@@ -4,6 +4,7 @@ import calendar
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 from . import config, native
 from .als_runs import EFFORT_TAGS
@@ -195,8 +197,15 @@ def history_entries():
         data = load_save(path)
         if data and saved_epoch(data.get("saved_at")) is not None:
             found.append((path, data))
-    found.sort(key=lambda item: (item[1]["saved_at"], item[0].name), reverse=True)
+    found.sort(key=lambda item: (item[1]["saved_at"], history_number(item[0], item[1]["saved_at"]), item[0].name),
+               reverse=True)
     return found
+
+
+def history_number(path, saved_at):
+    """Where a history file stands among the saves of its second: 1 for the plain name, N for the name ending -N."""
+    numbered = re.fullmatch(re.escape(saved_at.replace(":", "-")) + r"(?:-(\d+))?\.json", path.name)
+    return int(numbered.group(1) or 1) if numbered else 0
 
 
 def chat_identities(data):
@@ -204,10 +213,59 @@ def chat_identities(data):
             for chat in data.get("chats", ()) if isinstance(chat, dict)}
 
 
+LAYOUT_CHECKSUM = re.compile(r"[0-9a-f]{4},(.*)", re.S)
+LAYOUT_LEAF = re.compile(r"(\d+x\d+,\d+,\d+),\d+(?=[,}\]]|$)")
+# tmux 3.8 writes a layout as JSON: I is a pane's id, a marks the focused pane and l the one focused before it.
+LAYOUT_PASSING_KEYS = ("I", "a", "l")
+
+
+def without_passing_keys(cell):
+    if isinstance(cell, dict):
+        return {key: without_passing_keys(value) for key, value in cell.items() if key not in LAYOUT_PASSING_KEYS}
+    return [without_passing_keys(item) for item in cell] if isinstance(cell, list) else cell
+
+
+def layout_shape(layout):
+    """A window layout's splits and sizes, without its pane ids, its focused pane and its checksum."""
+    if not isinstance(layout, str):
+        return layout
+    try:
+        cells = json.loads(layout)
+    except ValueError:
+        cells = None
+    if isinstance(cells, (dict, list)):
+        return json.dumps(without_passing_keys(cells), sort_keys=True)
+    checked = LAYOUT_CHECKSUM.fullmatch(layout)
+    return LAYOUT_LEAF.sub(r"\1", checked.group(1) if checked else layout)
+
+
+def windows_shape(data):
+    """What a save's windows hold that outlasts a refresh; None for a save without windows."""
+    windows = data.get("windows")
+    if windows is None:
+        return None
+    try:
+        return [(window["session"], window["window"], layout_shape(window["layout"]),
+                 [(pane["folder"], pane["command"], pane.get("chat")) for pane in window["panes"]])
+                for window in windows]
+    except (KeyError, TypeError):
+        return json.dumps(windows, sort_keys=True, default=str)
+
+
+def same_save(before, after):
+    return chat_identities(before) == chat_identities(after) and windows_shape(before) == windows_shape(after)
+
+
 def history_path(saved_at):
+    """The next name for a save of this second: above every number taken, so it sorts as the newest of them."""
     stem = saved_at.replace(":", "-")
     directory = history_dir()
-    path, number = directory / f"{stem}.json", 1
+    try:
+        taken = [history_number(path, saved_at) for path in directory.iterdir()]
+    except OSError:
+        taken = []
+    number = max(taken, default=0) + 1
+    path = directory / (f"{stem}.json" if number == 1 else f"{stem}-{number}.json")
     while path.exists():
         number += 1
         path = directory / f"{stem}-{number}.json"
@@ -216,7 +274,7 @@ def history_path(saved_at):
 
 def write_history(data, kind):
     entries = history_entries()
-    if kind == "automatic" and entries and chat_identities(entries[0][1]) == chat_identities(data):
+    if kind == "automatic" and entries and same_save(entries[0][1], data):
         return
     write_private_json(history_path(data["saved_at"]), dict(data, kind=kind))
     cutoff = time.time() - HISTORY_SECONDS
@@ -335,10 +393,167 @@ def open_file_chats(wanted):
     return found
 
 
+INVENTORY_IDS = (("session_id", r"\$\d+"), ("window_index", r"\d+"), ("window_id", r"@\d+"), ("pane_id", r"%\d+"),
+                 ("pane_index", r"\d+"), ("window_panes", r"\d+"), ("pid", r"\d+"))
+INVENTORY_TEXT = ("session_name", "window_name", "window_layout", "pane_current_command", "pane_current_path",
+                  "socket_path")
+INVENTORY_TIMEOUT = 5
+
+
+def utf8_client_environment():
+    """The environment of a tmux client whose output keeps tabs and text beyond ASCII.
+
+    tmux prints _ for both to a client it takes for other than UTF-8: one outside tmux whose locale names no UTF-8.
+    """
+    environment = dict(os.environ)
+    if "TMUX" not in environment:
+        locale = next((environment[name] for name in ("LC_ALL", "LC_CTYPE", "LANG") if environment.get(name)), "")
+        if "UTF-8" not in locale.upper() and "UTF8" not in locale.upper():
+            environment["LC_ALL"] = "C.UTF-8"
+    return environment
+
+
+def read_inventory():
+    """Every window of the tmux server from one list-panes -a: dict(server, windows), or None when it fails.
+
+    Each line is fenced by a word made for this call, so text a pane supplies cannot pass for a line of its own.
+    """
+    fence = secrets.token_hex(8)
+    fields = [name for name, _ in INVENTORY_IDS] + list(INVENTORY_TEXT)
+    template = "\t".join([fence, *("#{" + name + "}" for name in fields), fence])
+    try:
+        done = subprocess.run(["tmux", "list-panes", "-a", "-F", template], capture_output=True, encoding="utf-8",
+                              errors="surrogateescape", timeout=INVENTORY_TIMEOUT, env=utf8_client_environment())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0 or not isinstance(done.stdout, str):
+        return None
+    return parse_inventory(done.stdout, fence)
+
+
+def encodable(text):
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def parse_inventory(text, fence):
+    """dict(server, windows) from fenced list-panes lines, or None for an inventory that cannot be saved.
+
+    A window with a line that cannot be read for certain, or whose lines disagree or are not all there, is
+    left out whole. The inventory fails when its lines name more than one server, when no window is left, or
+    when a window that is left has a blank layout, no panes, or a pane without an absolute folder or a command.
+    """
+    ids = len(INVENTORY_IDS)
+    width = ids + len(INVENTORY_TEXT) + 2
+
+    def shaped(words, shapes):
+        return len(words) == len(shapes) and all(re.fullmatch(shape, word) for (_, shape), word in zip(shapes, words))
+
+    found, doubtful, servers = {}, set(), set()
+    for line in text.split("\n"):
+        parts = line.split("\t")
+        if parts[0] != fence or not shaped(parts[1:3], INVENTORY_IDS[:2]):
+            continue
+        key = (parts[1], int(parts[2]))
+        if len(parts) != width or parts[-1] != fence or not shaped(parts[1:1 + ids], INVENTORY_IDS) or not encodable(line):
+            doubtful.add(key)
+            continue
+        window_id, pane_id, pane_index, window_panes, pid = parts[3:1 + ids]
+        session, window, layout, command, folder, socket = parts[1 + ids:-1]
+        servers.add((socket, pid))
+        found.setdefault(key, []).append(dict(
+            shared=(window_id, int(window_panes), session, window, layout), id=pane_id, index=int(pane_index),
+            folder=folder, command=command.rsplit("/", 1)[-1]))
+    if len(servers) != 1:
+        return None
+    socket, pid = servers.pop()
+    if not socket:
+        return None
+    windows = []
+    for key, panes in found.items():
+        shared = panes[0]["shared"]
+        _, count, session, window, layout = shared
+        if key in doubtful or not session or any(pane["shared"] != shared for pane in panes) or count != len(panes) \
+                or len({pane["id"] for pane in panes}) != count or len({pane["index"] for pane in panes}) != count:
+            continue
+        panes.sort(key=lambda pane: pane["index"])
+        windows.append((session, key[1], dict(session=session, window=window, layout=layout, panes=[
+            dict(id=pane["id"], folder=pane["folder"], command=pane["command"]) for pane in panes])))
+    windows = [window for _, _, window in sorted(windows, key=lambda item: item[:2])]
+    return dict(server=f"{socket}:{pid}", windows=windows) if complete_windows(windows) else None
+
+
+def complete_windows(windows):
+    """True for at least one window when each has a layout, a pane, and an absolute folder and a command for every pane."""
+    return bool(windows) and all(
+        window["layout"].strip() and window["panes"]
+        and all(os.path.isabs(pane["folder"]) and pane["command"] for pane in window["panes"])
+        for window in windows)
+
+
+def saved_windows(inventory, rows, pane_chats):
+    """The windows of a save, each chat joined to its pane by pane id; None when the inventory is not this snapshot's.
+
+    Pane ids are local to a server, so an inventory of another server than a row's is left out whole.
+    pane_chats is {(server, pane id): "provider:session id"}, with "" where two chats claim one pane.
+    """
+    if not inventory:
+        return None
+    server = inventory["server"]
+    if {tmux_server(row["tmux"]) for row in rows if row.get("tmux")} - {"", server}:
+        return None
+    windows = []
+    for window in inventory["windows"]:
+        panes = []
+        for pane in window["panes"]:
+            entry = dict(folder=pane["folder"], command=pane["command"])
+            if pane_chats.get((server, pane["id"])):
+                entry["chat"] = pane_chats[(server, pane["id"])]
+            panes.append(entry)
+        windows.append(dict(session=window["session"], window=window["window"], layout=window["layout"], panes=panes))
+    return windows
+
+
+class Save(NamedTuple):
+    path: Path
+    chats: list
+    not_saved: list
+    windows: list
+    inventory: dict | None
+
+
 def save_chats(rows, records, *, automatic_plan=None):
+    return save_tmux(rows, records, automatic_plan=automatic_plan)[:3]
+
+
+def unknown_chat_is_saved(path, unknown, live):
+    """True when the save holds a chat that is not running under its id and that a chat without an id may be."""
+    return any((chat["provider"], chat["tmux_session"]) in unknown and chat_mark(chat) not in live
+               for chat in saved_entries(load_save(path)))
+
+
+def save_tmux(rows, records, *, automatic_plan=None, found_ids=None):
+    """Save the chats in tmux and, when they can be read, the windows of their server.
+
+    A manual save reads the windows itself and may hold windows without a chat. An automatic save writes
+    nothing without a chat: it uses the windows its plan carries, or, for a plan that says read_windows,
+    reads them once it has a chat on a known server to write.
+
+    found_ids is {pane key: (provider, session id, folder)}, kept by the caller between saves: a save writes
+    there each id it finds from a chat mark or an open session file, under the key that names the pane's
+    server, id and process, so a pane id used again is another pane. A plan that says cached_only runs no
+    program: it takes those ids, and keeps the earlier save when a chat it cannot name may be one saved there.
+    """
     path = save_path()
     chats, not_saved = [], []
     server = ""
+    cached_only = automatic_plan is not None and bool(automatic_plan.get("cached_only"))
+    reads_late = automatic_plan is not None and automatic_plan.get("read_windows") and not cached_only
+    inventory = None if reads_late else automatic_plan.get("inventory") if automatic_plan is not None else read_inventory()
+    pane_chats = {}
     marks = automatic_plan.get("marks") if automatic_plan is not None else None
     live = set()
     found = []
@@ -349,19 +564,35 @@ def save_chats(rows, records, *, automatic_plan=None):
         # Pane IDs are local to a server. A thin snapshot can supply a feed ID
         # without enough information to attribute a tmux mark to its pane.
         can_read_mark = automatic_plan is None or bool(tmux_server(pane))
-        provider, session_id, registry = row_chat(row, record, marks if can_read_mark else None)
-        if provider in ("claude", "codex") and not session_id and can_read_mark and marks is None and path.exists():
-            marks = pane_marks()
-            provider, session_id, registry = row_chat(row, record, marks)
-        found.append([row, provider, session_id, registry, ""])
+        provider, session_id, registry = row_chat(row, record)
+        unnamed = provider in ("claude", "codex") and not session_id
+        file_folder = ""
+        if unnamed and cached_only:
+            cached = (found_ids or {}).get(pane.get("key")) if tmux_server(pane) else None
+            if cached and cached[0] == provider:
+                session_id, file_folder = cached[1:]
+            elif marks and can_read_mark:
+                session_id = row_chat(row, record, marks)[1]
+        elif unnamed and can_read_mark:
+            if marks is None and path.exists():
+                marks = pane_marks()
+            session_id = row_chat(row, record, marks)[1]
+        found.append([row, provider, session_id, registry, file_folder, unnamed])
 
     wanted = [(index, item[0]["tmux"]) for index, item in enumerate(found)
               if item[1] == "codex" and not item[2] and process_ids(item[0]["tmux"])]
-    if wanted:
+    if wanted and not cached_only:
         for index, (session_id, folder) in open_file_chats(wanted).items():
             found[index][2], found[index][4] = session_id, folder
+    if found_ids is not None and not cached_only:
+        for row, provider, session_id, _, file_folder, unnamed in found:
+            pane = row["tmux"]
+            found_ids.pop(pane.get("key"), None)
+            if unnamed and session_id and tmux_server(pane):
+                found_ids[pane["key"]] = (provider, session_id, file_folder)
+    unknown = {(item[1], item[0]["tmux"].get("session") or "") for item in found if item[5] and not item[2]}
 
-    for row, provider, session_id, registry, file_folder in found:
+    for row, provider, session_id, registry, file_folder, _ in found:
         pane = row["tmux"]
         record = records.get(row["key"], {})
         chat = dict(provider=provider, tmux_session=pane.get("session") or "", name=row["name"])
@@ -389,19 +620,32 @@ def save_chats(rows, records, *, automatic_plan=None):
             entry["effort"] = effort
         if automatic_plan is None or tmux_server(pane):
             if pane_launchers is None:
-                pane_launchers = launcher_marks()
+                pane_launchers = {} if cached_only else launcher_marks()
             if pane.get("pane") in pane_launchers:
                 entry["launcher"] = pane_launchers[pane["pane"]]
         chats.append(entry)
+        where = (tmux_server(pane), pane.get("pane"))
+        if where[0]:
+            pane_chats[where] = "" if where in pane_chats else chat_mark(entry)
 
     if chats and automatic_plan is not None and waiting_chats(path, server, automatic_plan, live, marks):
-        return path, [], not_saved
-    if chats:
+        return Save(path, [], not_saved, [], inventory)
+    if cached_only and unknown and unknown_chat_is_saved(path, unknown, live):
+        return Save(path, [], not_saved, [], inventory)
+    if reads_late and pane_chats:
+        inventory = read_inventory()
+    windows = saved_windows(inventory, rows, pane_chats) or []
+    if chats or (windows and automatic_plan is None):
         saved_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-        data = dict(version=1, saved_at=saved_at, tmux_server=server, chats=chats, not_saved=not_saved)
+        data = dict(version=1, saved_at=saved_at, tmux_server=server if chats else inventory["server"],
+                    chats=chats, not_saved=not_saved)
+        if windows:
+            data["windows"] = windows
         write_save(path, data)
         write_history(data, "manual" if automatic_plan is None else "automatic")
-    return path, chats, not_saved
+    else:
+        windows = []
+    return Save(path, chats, not_saved, windows, inventory)
 
 
 class DashboardAutosave:
@@ -411,6 +655,8 @@ class DashboardAutosave:
         self.last_attempt = None
         self.error_shown = False
         self.launchers, self.panes_read = {}, set()
+        self.inventory = None
+        self.found_ids = {}
 
     def read_launcher_marks(self):
         """Read the launcher marks when a save is due or a pane appeared since the last read, so a save at exit needs no tmux."""
@@ -432,18 +678,22 @@ class DashboardAutosave:
         self.read_launcher_marks()
         if not self.due():
             return len(openable(self.plan)), ""
-        written, error = self.save()
+        written, error = self.save(read_windows=True)
         return (0 if written else len(openable(self.plan))), error
 
     def refresh_when_due(self):
         """The refresh of a page that shows no restore count: the saved chats are planned only for a save."""
         return self.refresh()[1] if self.due() else ""
 
-    def save(self):
+    def save(self, read_windows=False):
+        """Save the last snapshot. A due refresh reads the tmux windows and finds the ids of chats whose feed
+        gives none; a save at exit reuses both and runs no program."""
         if self.snapshot is None:
             return False, ""
         try:
-            _, chats, _ = save_chats(*self.snapshot, automatic_plan=dict(self.plan, launcher_marks=self.launchers))
+            _, chats, _, _, self.inventory = save_tmux(*self.snapshot, found_ids=self.found_ids, automatic_plan=dict(
+                self.plan, launcher_marks=self.launchers, inventory=self.inventory, read_windows=read_windows,
+                cached_only=not read_windows))
             return bool(chats), ""
         except Exception as error:
             if not self.error_shown:
@@ -455,14 +705,16 @@ class DashboardAutosave:
 
     def manual_save(self, rows, records):
         try:
-            _, chats, not_saved = save_chats(rows, records)
+            _, chats, not_saved, windows, self.inventory = save_tmux(rows, records, found_ids=self.found_ids)
         except OSError as error:
             return f"Could not save chats: {error}"
-        if chats:
+        if chats or windows:
             self.last_attempt = time.monotonic()
-        if not chats and not not_saved:
+        if not chats and not windows and not not_saved:
             return "No chats to save"
-        message = f"Saved {chat_count(len(chats))}" if chats else "No chats saved"
+        message = f"Saved {chat_count(len(chats))}" if chats or windows else "No chats saved"
+        if windows:
+            message += f" · {window_count(len(windows))}"
         if not_saved:
             message += f" · {len(not_saved)} not saved · ? explains"
         return message
@@ -471,13 +723,18 @@ class DashboardAutosave:
 def chat_count(count):
     return f"{count} chat" if count == 1 else f"{count} chats"
 
+
+def window_count(count):
+    return f"{count} window" if count == 1 else f"{count} windows"
+
+
 def command(args, pane):
     if args:
         print("usage: cat-herdr save", file=sys.stderr)
         return 2
     rows, records, _ = pane.session_snapshot(pane.dashboard_settings().cctop)
     try:
-        path, chats, not_saved = save_chats(rows, records)
+        path, chats, not_saved, windows, _ = save_tmux(rows, records)
     except OSError as error:
         print(f"Could not save chats: {error}", file=sys.stderr)
         return 1
@@ -488,11 +745,11 @@ def command(args, pane):
         if chat["provider"] == "codex" and reason == "no session id":
             reason += " · Set up the Codex status feed with cat-herdr hook-adapter codex"
         print(f"not saved {chat['provider']} {chat['name']} · {reason}")
-    if not chats:
+    if not chats and not windows:
         sys.stdout.flush()
         print("No chats to save", file=sys.stderr)
         return 1
-    print(f"Saved {chat_count(len(chats))} to {path}")
+    print(f"Saved {chat_count(len(chats))}{' and ' + window_count(len(windows)) if windows else ''} to {path}")
     return 0
 
 

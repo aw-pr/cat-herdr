@@ -334,9 +334,24 @@ Every save is also kept in a
 .I saves
 directory beside
 .I saved-chats.json
-for 7 days. An automatic save is kept only when the chats changed.
+for 7 days. An automatic save is kept only when the chats or the tmux windows
+changed.
 .B cat-herdr saves
 lists them, newest first.
+.PP
+A save also records the windows of the tmux server, with or without a chat in
+them: each window's session, name and layout, and each pane's folder and the
+name of the program in its foreground. A pane that holds a saved chat is linked
+to it. No scrollback, command line or environment is kept.
+.B cat-herdr save
+and
+.B S
+save the windows even when no chat is running and say how many. The automatic
+save never writes a save without a chat. A window is left out when a folder or
+program name in it holds a tab or a line break. When tmux cannot list its
+windows, or one of them lacks a layout, a folder or a program name, the save
+holds chats only. Restore reopens chats only; it does not use the saved windows
+yet.
 .PP
 Press
 .B s
@@ -522,7 +537,7 @@ Native status events and recorded Claude context percentages, under
 when that is set.
 .TP
 .I saved-chats.json
-Saved chats in Cat Herdr's state directory.
+Saved chats and tmux windows in Cat Herdr's state directory.
 .TP
 .I saves/
 Dated copies of each save, kept for 7 days, beside

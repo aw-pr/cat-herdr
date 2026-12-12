@@ -223,6 +223,9 @@ SAVE_HELP = ("Save and restore", (
     ("", "The dashboard saves by itself when it starts, when it quits or is shut down, and every 15 minutes. "
          "After a reboot it keeps the earlier save until you restore the waiting chats or make a new save."),
     ("", "Every save is also kept for 7 days. cat-herdr saves lists them."),
+    ("", "A save also records each tmux window's session, name and layout, and each pane's folder and "
+         "program name. S saves them even with no chat running; the automatic save needs a chat. "
+         "No scrollback, command line or environment is kept."),
     ("s", "Open Saved chats: the saves of the past 7 days as a tree of days, saves, tmux sessions and chats."),
     ("", "There, r restores the selected chat, session or save once you press y, and S saves the chats in tmux now."),
     ("", "A restored chat reopens with the model, effort and flags it was running with. Cat Herdr adds no "

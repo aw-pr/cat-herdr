@@ -231,7 +231,8 @@ class RestoreTests(unittest.TestCase):
         records[row["key"]].pop("harness_session_id")
         tmux = self.tmux(marks={"%7": f"claude:{A}"})
         self.assertEqual(saved.save_chats([row], records)[1], [])
-        self.assertEqual([call for call in tmux.calls if call[0] != "lsof"], [])
+        asked = [call for call in tmux.calls if call[0] != "lsof" and "#{window_layout}" not in call[-1]]
+        self.assertEqual(asked, [])
         self.seed([self.chat("codex", A, "w", "a", "one")])
         self.assertEqual(saved.save_chats([row], records)[1], [])
 
