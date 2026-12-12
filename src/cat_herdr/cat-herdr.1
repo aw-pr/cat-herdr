@@ -435,8 +435,25 @@ on a filtered list clears it, and
 .B b
 or
 .B q
-goes back to Saved chats. Transcripts are read when the archive opens and
-never changed, and nothing opens from the archive.
+goes back to Saved chats. Browsing opens nothing and leaves transcripts
+unchanged.
+.PP
+On one chat in a save, Recent transcripts or the archive, press
+.B D
+and type a tmux session name of 1 to 64 ASCII letters, digits, underscores
+or hyphens, starting with a letter or digit. Press
+.B Enter
+to preview the provider, chat ID and destination. An exact match opens a
+new window in that session. A free name creates a new session, with
+.B via KEY
+shown when the selected saved chat has a configured launcher mark.
+Both {name} and {base} receive the full destination. Existing sessions
+and transcript results use built-in resume. Press
+.B Esc
+to cancel at either step or
+.B y
+to recheck and open just that chat. A running chat or a change in its
+folder, program, launcher or destination stops placement.
 .PP
 On a saved session heading, press
 .B R

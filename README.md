@@ -171,7 +171,11 @@ When the save is stale or missing, `cat-herdr restore --from-disk` rebuilds the 
 
 To find an older chat, press `A` on Saved chats. The archive lists every interactive Claude Code and Codex chat still kept in transcripts, with no limit of age or number, by the rules of `Recent transcripts`: chats already running, with a missing folder or not started from the command line are left out. It is a list of its own, newest message first, and it scrolls. Each row gives the time of the chat's last message as `YYYY-MM-DD HH:MM UTC`, the provider, the chat's title or else the first prompt typed, and its folder. A chat with no dated message shows its transcript file's modification time, marked `mtime`. Under the list are the selected chat's provider, session id, folder and first prompt.
 
-In the archive, `/` opens a filter. Type any text; `Enter` applies it and `Esc` leaves the filter as it was. The filter keeps the chats whose name or title, folder or first prompt holds the text as typed, in either case, and it looks through every chat before the screen shows any. `Esc` on a filtered list clears the filter, and `Esc`, `b` or `q` goes back to Saved chats. The transcripts are read when you press `A` and not while the page refreshes, they are never changed, and no index of them is kept. The archive only lists chats: nothing opens from it. `Recent transcripts` and `cat-herdr restore --from-disk` keep their 7 days and 30 chats.
+In the archive, `/` opens a filter. Type any text; `Enter` applies it and `Esc` leaves the filter as it was. The filter keeps the chats whose name or title, folder or first prompt holds the text as typed, in either case, and it looks through every chat before the screen shows any. `Esc` on a filtered list clears the filter, and `Esc`, `b` or `q` goes back to Saved chats. Browsing and filtering open nothing. Transcripts are never changed or indexed. `Recent transcripts` and `cat-herdr restore --from-disk` keep their 7 days and 30 chats.
+
+To choose where **one chat** reopens, select it in a save, `Recent transcripts` or the `A` archive and press **`D`**. Type a tmux session name of 1 to 64 ASCII letters, digits, underscores or hyphens, starting with a letter or digit. Press `Enter` to check the provider, chat ID and destination. A free name creates a new session. An exact match opens a new window in that session. Press `y` to recheck and open just that chat, or `Esc` to cancel at either step.
+
+For a new session, `via KEY` identifies the configured launcher marked on that saved chat. Both `{name}` and `{base}` receive the full destination. Chats from transcripts and new windows always use the built-in resume command. If the chat starts elsewhere, its folder or program becomes unavailable, or the destination or launcher changes, placement stops.
 
 | Key | Action |
 | --- | --- |
@@ -180,6 +184,7 @@ In the archive, `/` opens a filter. Type any text; `Enter` applies it and `Esc` 
 | `R` | On a saved tmux session, preview its layout. `y` rebuilds it, `Esc` cancels. |
 | `S` | On Saved chats, save the chats and windows in tmux. |
 | `A` | On Saved chats, open the archive of every chat kept in transcripts. `/` filters it, `Esc` goes back. |
+| `D` | Choose a destination for one chat. `Enter` previews, `y` opens, `Esc` cancels. |
 | `?` | On Saved chats, open Help. |
 | `Esc` | On Saved chats, go back to Agents. |
 

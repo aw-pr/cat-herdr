@@ -21,13 +21,14 @@ from als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pan
 from als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
                       run_figures, stage_models)
 from src.cat_herdr import saved
-from src.cat_herdr.als_pane import (OPEN_PROMPT, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SAVED_CHATS_HELP, SESSION_COLUMNS_HELP,
+from src.cat_herdr.als_pane import SAVED_CHATS_HELP, saved_chats_page
+from src.cat_herdr.als_pane import (OPEN_PROMPT, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
                                     AgentRepoTree, RunRepoTree, agent_list, agent_row_fields,
                                     caller_client, card_cells, card_detail_lines, card_header_text, card_layout, chat_detail_fields,
                                     card_row_text, card_status, card_try, edge_card_columns, last_turn, list_jump_numbers,
                                     list_name, list_row_gutter, model_span, nested_attach, open_chat_in_tmux, popup_jump, run_row_models,
                                     paint_card_header, paint_card_row, paint_orchestrator_row, paint_subscription_header,
-                                    paint_session_rows, read_tmux_sessions, reopen_identity, run_model_details, saved_chats_page,
+                                    paint_session_rows, read_tmux_sessions, reopen_identity, run_model_details,
                                     seat_states, select_node, session_caption, session_chats, show_settings, show_subscription_usage)
 from src.cat_herdr.native import link_parents, merge_rows, pane_hints, published_identity, snapshots
 from src.cat_herdr.usage import Usage, session_usage

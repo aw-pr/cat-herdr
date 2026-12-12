@@ -933,14 +933,14 @@ def last_line(text):
     return lines[-1] if lines else ""
 
 
-def launcher_open(chat, key, command):
+def launcher_open(chat, key, command, *, literal_destination=False):
     """(pane id, "") when the user's launcher opened the chat's session, else ("", the reason)."""
     name = chat["tmux_session"]
     try:
         words = launcher_words(command)
     except ValueError as error:
         return "", str(error)
-    values = dict(base=launcher_base(name, key), name=name, session_id=chat["session_id"],
+    values = dict(base=name if literal_destination else launcher_base(name, key), name=name, session_id=chat["session_id"],
                   folder=chat["folder"], provider=chat["provider"], effort=restore_effort(chat))
     argv = [LAUNCHER_PLACEHOLDER.sub(lambda found: values[found.group(1)], word) for word in words]
     try:
@@ -951,32 +951,39 @@ def launcher_open(chat, key, command):
         return "", f"launcher could not start: {error.strerror or error}"
     if done.returncode != 0:
         return "", last_line(done.stderr) or f"launcher exited {done.returncode}"
-    panes = tmux_lines("list-panes", "-t", f"={name}", "-F", "#{pane_id}")
+    target = f"={name}:" if literal_destination else f"={name}"
+    panes = tmux_lines("list-panes", "-t", target, "-F", "#{pane_id}")
     if not panes:
         return "", "launcher left no tmux session"
     return panes[0], ""
 
 
-def open_chat(chat, sessions, launchers=(), reasons=None):
+def open_chat(chat, sessions, launchers=(), reasons=None, *, placement=None):
     """Open one chat in tmux and mark its pane; the new pane's id, or "" when it did not open.
 
     The reason a chat did not open is stored in reasons under id(chat).
     """
     name = chat["tmux_session"]
-    found = chat_launcher(chat, launchers) if name not in sessions else None
+    if placement:
+        # Address the verified session by ID so a replacement cannot take its window.
+        target, found = placement.session, placement.launcher
+    else:
+        target = f"={name}" if name in sessions else ""
+        found = chat_launcher(chat, launchers) if not target else None
     if found:
-        pane_id, reason = launcher_open(chat, *found)
+        pane_id, reason = launcher_open(chat, *found, literal_destination=placement is not None)
         if reasons is not None and reason:
             reasons[id(chat)] = reason
     else:
         command = open_command(chat)
-        if name in sessions:
-            words = ["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", f"={name}:", "-c", chat["folder"], *command]
+        folder = chat["folder"].replace("#", "##") if placement else chat["folder"]
+        if target:
+            words = ["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", f"{target}:", "-c", folder, *command]
         else:
-            words = ["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name, "-c", chat["folder"], *command]
+            words = ["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name, "-c", folder, *command]
         done = run_tmux(*words)
         pane_id = done.stdout.strip() if done is not None and done.returncode == 0 else ""
-    if not pane_id:
+    if not pane_id or (placement and not re.fullmatch(r"%[0-9]+", pane_id)):
         return ""
     sessions.add(name)
     run_tmux("set-option", "-p", "-t", pane_id, MARK, chat_mark(chat))
@@ -1715,6 +1722,12 @@ def layout_word(value):
     return isinstance(value, str) and value.isprintable() and not value.endswith(";")
 
 
+def valid_resume_flags(chat):
+    launch = chat_launch(chat)
+    return (chat.get("launch", []) == launch and all(layout_word(word) for word in launch)
+            and launch == launch_flags(chat["provider"], [chat["provider"], *launch]))
+
+
 def layout_windows(name, data, recipes=None):
     """The windows of one saved session, checked whole. recipes is {program name: argv} from the settings:
     a pane without a chat whose saved program name is one of those keys, letter for letter, gets that argv."""
@@ -1733,9 +1746,7 @@ def layout_windows(name, data, recipes=None):
         mark = chat_mark(chat)
         if mark in chats:
             raise LayoutError(f"duplicate saved chat {mark}")
-        launch = chat_launch(chat)
-        if chat.get("launch", []) != launch or any(not layout_word(word) for word in launch) \
-                or launch != launch_flags(chat["provider"], [chat["provider"], *launch]):
+        if not valid_resume_flags(chat):
             raise LayoutError(f"invalid saved launch flags for {mark}")
         chats[mark] = chat
 
@@ -1788,6 +1799,79 @@ def layout_tmux(*words, allow_absent=False):
             return ""
         raise LayoutError(f"tmux {words[0]} failed: {reason or done.returncode}")
     return done.stdout.rstrip("\n")
+
+
+DESTINATION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+
+
+class Placement(NamedTuple):
+    identity: tuple
+    name: str
+    server: str
+    session: str
+    launcher: tuple | None
+    folder: tuple
+    program: tuple
+
+
+def placement_inventory(name):
+    """Read the exact destination and all chat marks together. A failed read must not look like a free name."""
+    template = "#{pid}\t#{session_id}\t#{session_name}\t#{pane_id}\t#{" + MARK + "}"
+    live = layout_tmux("list-panes", "-a", "-F", template, allow_absent=True)
+    server, session, marks = "", "", {}
+    for line in live.splitlines():
+        fields = line.split("\t")
+        if len(fields) != 5 or not fields[0].isdecimal() or not re.fullmatch(r"\$[0-9]+", fields[1]) \
+                or not fields[2] or not re.fullmatch(r"%[0-9]+", fields[3]):
+            raise ValueError("Cannot verify tmux sessions and chat marks")
+        server, session_id, current, pane, mark = fields
+        if current == name:
+            session = session_id
+        marks[pane] = mark.strip()
+    return server, session, marks
+
+
+def placement_plan(chat, history_path, name, rows, records):
+    """Recheck only the selected save entry or transcript, independent of the current list order."""
+    if not DESTINATION.fullmatch(name):
+        raise ValueError("Use 1–64 ASCII letters, digits, _ or -, starting with a letter or digit")
+    if (not valid_saved_chat(chat) or not native.identifier(chat["session_id"])
+            or chat["session_id"].startswith("-") or not valid_resume_flags(chat)):
+        raise ValueError("Invalid chat identity or launch flags")
+    if history_path is not None:
+        if chat not in saved_entries(load_save(history_path)):
+            raise ValueError("Saved chat missing or changed")
+    else:
+        read = claude_candidate if chat["provider"] == "claude" else codex_candidate
+        current = read(chat["path"])
+        if not current or chat_identity(current) != chat_identity(chat) or current["folder"] != chat["folder"]:
+            raise ValueError("Transcript missing or changed")
+    folder = chat["folder"]
+    if not layout_word(folder) or not os.path.isabs(folder) or not os.access(folder, os.X_OK):
+        raise ValueError("Chat folder unavailable")
+    server, session, marks = placement_inventory(name)
+    selected = dict(chats=[chat])
+    shared = dict(current=selected, marks=marks, marked=set(marks.values()))
+    state = restore_plan(rows, records, selected, shared)["entries"][0][1]
+    if state != "open":
+        raise ValueError("Chat is already running" if state == "running" else f"Cannot restore chat · {state}")
+    launcher = chat_launcher(chat, configured_launchers()) if history_path and not session else None
+    directory = os.stat(folder)
+    program = shared["programs"][PROGRAMS[chat["provider"]]]
+    executable = os.stat(program)
+    return Placement(chat_identity(chat), name, server, session, launcher, (folder, directory.st_dev, directory.st_ino),
+                     (program, executable.st_dev, executable.st_ino, executable.st_mtime_ns))
+
+
+def place_chat(chat, history_path, preview, rows, records):
+    if placement_plan(chat, history_path, preview.name, rows, records) != preview:
+        raise ValueError("Destination, launcher, folder or program changed · preview again")
+    selected = dict(chat, tmux_session=preview.name)
+    reasons = {}
+    pane = open_chat(selected, set(), reasons=reasons, placement=preview)
+    if not pane:
+        raise ValueError(reasons.get(id(selected), "Could not open chat in tmux"))
+    check_started_pane(pane, "Chat", chat_mark(selected))
 
 
 def layout_settings(programs):
@@ -1853,6 +1937,16 @@ def program_command(argv):
     return [sys.executable, "-I", "-S", "-c", PROGRAM_START, "\0".join(argv).encode("utf-8").hex()]
 
 
+def check_started_pane(pane, started, mark=""):
+    # A provider or program can exit just after tmux reports success.
+    time.sleep(1)
+    template = "#{pane_id} #{pane_dead}" + (" #{" + MARK + "}" if mark else "")
+    expected = f"{pane} 0" + (f" {mark}" if mark else "")
+    if layout_tmux("display-message", "-p", "-t", pane, template) != expected:
+        reason = "exited or could not be marked" if mark else "exited during restore"
+        raise LayoutError(f"{started} {reason}")
+
+
 def create_layout_pane(action, *words):
     folder, chat, program = action
     if chat:
@@ -1873,10 +1967,7 @@ def create_layout_pane(action, *words):
         layout_tmux("set-option", "-p", "-t", pane, MARK, chat_mark(chat))
     started = f"chat {chat_mark(chat)}" if chat else f"program {program[0]}" if program else ""
     if started:
-        # An immediately failing provider or program can close its pane after tmux reports success.
-        time.sleep(1)
-        if layout_tmux("display-message", "-p", "-t", pane, "#{pane_id} #{pane_dead}") != f"{pane} 0":
-            raise LayoutError(f"{started} exited during restore")
+        check_started_pane(pane, started)
     return session, window, pane
 
 

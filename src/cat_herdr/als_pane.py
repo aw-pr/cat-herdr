@@ -15,6 +15,7 @@ import time
 import textwrap
 import unicodedata
 from contextlib import contextmanager
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -240,6 +241,7 @@ SAVE_HELP = ("Save and restore", (
          "no claude, no codex: that program is not on the PATH. A chat in any of those states stays closed."),
     ("", "When the save is stale or missing, cat-herdr restore --from-disk rebuilds the list from recent transcripts."),
     ("", "On Saved chats, A lists every chat kept in transcripts, however old, and / filters that list."),
+    ("D", "Choose a destination for one chat from a save, Recent transcripts or the archive."),
 ))
 SAVED_CHATS_HELP = (
     ("Keys", (
@@ -248,14 +250,14 @@ SAVED_CHATS_HELP = (
         ("→ l  Enter", "open a day, a save or a tmux session; Enter on a chat restores it"),
         ("← h", "close an open row, or go to the row it sits under"),
         ("r", "restore the selected chat, tmux session or save (chats only). Press y to confirm"),
+        ("D", "choose a destination for one chat"),
         ("R", "preview the selected session's layout. Press y to rebuild it or Esc to cancel"),
         ("S", "save the chats in tmux now, along with all windows"),
         ("A", "open the archive of every chat kept in transcripts, however old"),
         ("Esc  b  q", "go back to Agents"),
     )),
     ("The tree", (
-        ("", "Saves are kept for 7 days and listed by day, newest first. Each shows its time, kind, "
-             "chat count and chats added or removed."),
+        ("", "Saves cover 7 days, newest first. Each shows time, kind, count and changes."),
         ("", "Chat rows show state, provider, model and effort when known, name and folder. "
              "A via label names the launcher that would reopen the chat."),
         ("", "r on a session or a save restores every chat under it that is in the open state."),
@@ -271,6 +273,14 @@ SAVED_CHATS_HELP = (
         ("no codex", "codex is not on the PATH, so it is not opened"),
         ("", "States are worked out when the page opens and again before a restore. Nothing already "
              "in tmux is typed into, restarted or closed."),
+    )),
+    ("Choose a destination", (
+        ("", "Press D on one chat in a save, Recent transcripts or the archive. Type a tmux session name "
+             "of 1 to 64 ASCII letters, digits, underscores or hyphens, starting with a letter or digit."),
+        ("Enter", "preview the provider, chat id and new session or new window in that exact session"),
+        ("", "For a new session, via names the launcher marked on that saved chat. Both {name} and {base} "
+             "use the full destination. Existing sessions and transcripts use built-in resume."),
+        ("y", "recheck the chat and destination, then open just that chat. Esc cancels at either step."),
     )),
     ("Whole sessions", (
         ("", "Shell rows show the window, command and folder for information only. They add no chats "
@@ -290,8 +300,7 @@ SAVED_CHATS_HELP = (
               "Enter applies it and Esc leaves the filter as it was"),
         ("↑ k  ↓ j", "move, with the same jumps as the tree"),
         ("Esc", "clear the filter, then go back to Saved chats; b and q go back at once"),
-        ("", "Transcripts are read when the archive opens, never while the page refreshes, and never "
-             "changed. The archive only lists chats: nothing opens from it."),
+        ("D", "choose where to reopen the selected chat. Browsing and filtering leave transcripts unchanged."),
     )),
 )
 AGENTS_HELP = (
@@ -1212,14 +1221,15 @@ def row_with_fields(label, fields, room):
 SAVED_CHATS_EMPTY = "No saves yet · S saves the chats in tmux"
 SAVED_CHATS_KEYS = "r restore · S save · R layout · ? Help · Esc back"
 SAVED_CHATS_ARCHIVE_KEYS = "r restore · S save · R layout · A archive · ? Help · Esc back"
-SAVED_CHATS_WIDE_KEYS = SAVED_CHATS_ARCHIVE_KEYS + " · ↑↓ move · →← open, close"
+SAVED_CHATS_DESTINATION_KEYS = "r restore · S save · R layout · A archive · D destination · ? Help · Esc back"
+SAVED_CHATS_WIDE_KEYS = SAVED_CHATS_DESTINATION_KEYS + " · ↑↓ move · →← open, close"
 LAYOUT_PROMPT = "Restore layout? y yes · Esc no"
 ARCHIVE_TITLE = "Saved chats · Archive"
-ARCHIVE_KEYS = "/ filter · ? Help · Esc back"
+ARCHIVE_KEYS = "/ filter · D destination · ? Help · Esc back"
 ARCHIVE_WIDE_KEYS = ARCHIVE_KEYS + " · ↑↓ move"
 ARCHIVE_READING = "Reading transcripts…"
 ARCHIVE_EMPTY = "No interactive Claude Code or Codex chats in the transcripts"
-ARCHIVE_BROWSE_ONLY = "The archive only lists chats · nothing opens from here"
+ARCHIVE_BROWSE_ONLY = "Press D to choose a destination for one chat"
 ARCHIVE_QUERY_CHARS = 200
 ARCHIVE_DETAIL_LINES = 3
 
@@ -1264,11 +1274,74 @@ class ChatArchive:
         return lines[:limit]
 
 
-def archive_page(screen, chats, idle, help_page):
+def paint_destination(screen, chat, name, preview):
+    height, width = screen.getmaxyx()
+    room = max(1, width - 1)
+    lines = ["Saved chats · Place one chat", ""]
+    lines += wrap_detail(f"{chat['provider']} {chat['session_id']}", room)
+    lines += [fit(chat["name"], room), fit(saved.home_path(chat["folder"]), room), ""]
+    prompt = len(lines)
+    if preview:
+        action = "New window in" if preview.session else "New session"
+        lines += wrap_detail(f"{action} {name}", room, words=True)
+        if preview.launcher:
+            lines.append(f"via {preview.launcher[0]}")
+        keys = "y open · Esc cancel"
+    else:
+        lines += wrap_detail(f"Destination session: {name}█", room) if len(name) <= 64 else [
+            "Name exceeds 64 characters", "Ctrl-U clears the name"]
+        keys = "Enter preview · Esc cancel"
+    ready = room >= len(keys) and height >= len(lines) + 1
+    screen.erase()
+    if ready:
+        for y, line in enumerate(lines):
+            screen.addstr(y, 0, fit(line, room), curses.A_BOLD if y == 0 or y >= prompt else 0)
+        screen.addstr(height - 1, 0, keys, curses.A_DIM)
+    elif width > 1 and height > 1:
+        screen.addstr(0, 0, fit("Enlarge window · Esc cancel", room), curses.A_BOLD)
+    screen.refresh()
+    return ready
+
+
+def destination_dialog(screen, row, snapshot):
+    """Return (message, opened session). A None message asks the dashboard to quit."""
+    chat = deepcopy(row["chat"] if row["kind"] == "archive" else row["chats"][0])
+    history_path = row.get("plan", {}).get("history_path")
+    name, preview = "", None
+    screen.timeout(2000)
+    while True:
+        ready = paint_destination(screen, chat, name, preview)
+        try:
+            key = screen.get_wch()
+        except curses.error:
+            continue
+        if key == curses.KEY_RESIZE:
+            screen.clearok(True)
+        elif key == "\x03":
+            return None, ""
+        elif key == "\x1b":
+            return "Restore cancelled", ""
+        elif preview is not None:
+            if key == "y" and ready:
+                saved.place_chat(chat, history_path, preview, *snapshot())
+                return f"Opened 1 chat in {name}", name
+        elif key in ("\n", "\r", curses.KEY_ENTER):
+            if ready:
+                preview = saved.placement_plan(chat, history_path, name, *snapshot())
+        elif key in ("\x7f", "\b", curses.KEY_BACKSPACE, curses.KEY_DC):
+            name = name[:-1]
+        elif key == "\x15":
+            name = ""
+        elif isinstance(key, str):
+            # Keep invalid characters through Enter. Dropping them could choose a different session.
+            name += key
+
+
+def archive_page(screen, chats, idle, help_page, place=None):
     """The archive of the Saved chats page, open until a back key. Returns True when the dashboard is to quit.
 
     The transcripts are read once, as the page opens, against the (rows, records) in `chats`. `idle` is called
-    while the page waits for a key and reads none of them. Nothing here opens a chat.
+    while the page waits for a key and reads none of them. Only D starts a placement.
     """
     screen.erase()
     height, width = screen.getmaxyx()
@@ -1355,6 +1428,14 @@ def archive_page(screen, chats, idle, help_page):
             message = ARCHIVE_BROWSE_ONLY
         elif not shown:
             continue
+        elif key == ord("D") and place:
+            row = shown[index][0]
+            message, opened = place(row)
+            if message is None:
+                return True
+            if opened:
+                archive.chats.remove(row["chat"])
+                archive.apply(archive.query)
         elif key in (curses.KEY_UP, ord("k"), curses.KEY_DOWN, ord("j")):
             archive.list.position = index + (-1 if key in (curses.KEY_UP, ord("k")) else 1)
             archive.list.selected = None
@@ -1403,6 +1484,16 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
 
     def load(reveal):
         tree.load(saved.saves_tree(*chats, sessions, tree.folds.get(("transcripts",), False)), reveal)
+
+    def place(row):
+        try:
+            result, opened = destination_dialog(screen, row, snapshot)
+        except (saved.LayoutError, OSError, ValueError, subprocess.SubprocessError, RecursionError) as failure:
+            return f"Cannot place chat · {failure}", ""
+        if opened:
+            sessions.add(opened)
+            load(False)
+        return result, opened
 
     refresh()
     load(True)
@@ -1454,8 +1545,8 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
                 status = [prompt] if prompt else status_lines
                 for y, line in enumerate(status, height - 1 - len(status)):
                     screen.addstr(y, 0, fit(line, room), curses.A_BOLD)
-            keys = next((keys for keys in (SAVED_CHATS_WIDE_KEYS, SAVED_CHATS_ARCHIVE_KEYS) if room >= len(keys)),
-                        SAVED_CHATS_KEYS)
+            hints = (SAVED_CHATS_WIDE_KEYS, SAVED_CHATS_DESTINATION_KEYS, SAVED_CHATS_ARCHIVE_KEYS)
+            keys = next((keys for keys in hints if room >= len(keys)), SAVED_CHATS_KEYS)
             screen.addstr(height - 1, 0, fit(keys, room), curses.A_DIM)
         screen.refresh()
         screen.timeout(max(1, int((refresh_at - time.monotonic()) * 1000)))
@@ -1524,9 +1615,16 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
             message = autosave.manual_save(*chats)
             load(True)
         elif key == ord("A"):
-            if archive_page(screen, chats, refresh, help_page):
+            if archive_page(screen, chats, refresh, help_page, place):
                 return True
             screen.clearok(True)
+        elif key == ord("D"):
+            if not row or row["kind"] != "chat":
+                message = "Select one chat to choose its destination"
+            else:
+                message, _ = place(row)
+                if message is None:
+                    return True
         elif key == ord("R"):
             if not row or row["kind"] != "session":
                 message = "Select a saved tmux session to restore its layout"

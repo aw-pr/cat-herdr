@@ -178,6 +178,10 @@ are replaced in the command:
 - `{provider}` is `claude` or `codex`.
 - `{effort}` is the thinking level the chat last showed, such as `high`, or else the `--effort` it was started with. It is empty when neither is known, so write it as `--effort={effort}` if your launcher treats an empty level as its default.
 
+When you choose a new session with `D`, both `{name}` and `{base}` are the full destination you typed,
+even if it ends in `-work`. The launcher must create that exact session. Only the mark on the selected
+saved chat counts. A transcript result or an existing destination always uses the built-in resume command.
+
 Your launcher decides which flags the chat gets; Cat Herdr passes only what you
 put in the value. The value is split into words the way a shell splits quotes, a leading `~` in
 the first word becomes your home directory, and no shell runs it. It runs in the
@@ -206,8 +210,15 @@ Rows are ordered by last message, newest first, and show that time as `YYYY-MM-D
 the title or else the first prompt, and the folder. Times written in a transcript's headers are not used; a chat
 with no dated message shows the file's modification time, marked `mtime`. `/` filters by text in the name or
 title, the folder or the first prompt, as typed and in either case: `Enter` applies it, `Esc` leaves the filter
-as it was, and `Esc` on a filtered list clears it. The transcripts are read when the archive opens and never
-changed, no index is written, and nothing opens from the archive.
+as it was, and `Esc` on a filtered list clears it. Browsing opens nothing. Cat Herdr reads the transcripts
+when the archive opens and rechecks a selected transcript for placement. It never edits them or writes an index.
+
+To place a single chat, select a chat in a save, Recent transcripts or the archive and press `D`.
+Enter a tmux session name of 1 to 64 ASCII letters, digits, underscores or hyphens, starting with a
+letter or digit. Press `Enter` to review the provider, chat ID and destination. The preview shows a
+new window in the exact existing session or a new session, with `via KEY` when a launcher applies.
+Press `Esc` to cancel at either step. Press `y` to recheck the selected chat, its folder and program,
+the launcher and the destination. If the chat is running or those checks have changed, placement stops.
 
 ## Agents and Runs views
 
