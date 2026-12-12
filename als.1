@@ -23,6 +23,7 @@ als \- list running agent sessions and what each one is doing
 .B cat-herdr restore \-\-layout NAME
 .RB [ \-\-from\ N ]
 .RB [ \-n | \-\-dry\-run ]
+.RB [ \-\-programs ]
 .br
 .B cat-herdr saves
 .SH DESCRIPTION
@@ -159,7 +160,7 @@ and numbers separated by commas, open those chats as
 .B cat-herdr restore
 does. Names are taken from folders. Exits 1 with "No recent chats found" when there are none.
 .TP
-.BR "cat-herdr restore" " \-\-layout NAME [\-\-from N] [\-n|\-\-dry\-run]"
+.BR "cat-herdr restore" " \-\-layout NAME [\-\-from N] [\-n|\-\-dry\-run] [\-\-programs]"
 Rebuild one detached tmux session by its exact saved name. Use the current save
 or save N from
 .BR "cat-herdr saves" .
@@ -169,6 +170,11 @@ or
 .B \-\-dry\-run
 list the windows, shell folders and chat actions without opening anything.
 Use separately from chat names, transcript searches and picks.
+With
+.B \-\-programs
+also start the programs listed under [restore.programs] in the settings file,
+each in the panes saved with exactly that program name. It is valid only with
+.BR \-\-layout .
 .TP
 .B cat-herdr saves
 List the saves kept for 7 days, newest first. With
@@ -396,11 +402,36 @@ beforehand.
 .B cat-herdr restore \-\-layout NAME
 recreates the windows in order with their saved names, sizes and splits.
 Each linked chat resumes once in its chat folder. Other panes open a shell
-in the saved pane folder. Recorded programs never run.
+in the saved pane folder. Recorded programs never run by default.
 The session name must be free, the layout and settings valid, folders and
 providers available, and the chats stopped. If a configured launcher matches,
 use single-chat restore with the chat name so the launcher can build its own
 session. On failure the command exits 1 and leaves any new work in place.
+.PP
+To start a program again, list it under [restore.programs] in the settings
+file and add
+.BR \-\-programs .
+Each key is a saved program name of 1 to 64 letters, digits, dots, underscores,
+plus or minus signs, not starting with a dot; quote a key that holds a dot. Each
+value is an array of strings: the absolute path of an executable, then its
+arguments. For example:
+.PP
+.nf
+[restore.programs]
+vim = ["/usr/bin/vim"]
+"python3.12" = ["/usr/bin/python3", "\-m", "http.server", "8000"]
+.fi
+.PP
+A pane without a chat whose saved program name is one of the keys, letter for
+letter, runs that command exactly as written in its saved folder. No shell
+reads it, nothing is looked up on the PATH and no words are replaced. Every
+other pane gets a shell, and nothing recorded in a save is run or passed as an
+argument. The preview shows "run" and the executable for such a pane. Without
+.B \-\-programs
+the table has no effect, and neither plain restore nor the dashboard starts a
+program. With it, the settings must pass
+.B cat-herdr config \-\-check
+in full, or nothing opens.
 .SS Chat usage
 The selected Claude or Codex chat shows total tokens and any recorded
 percentage of context left. At 64 columns or wider the Agents list also
@@ -509,6 +540,9 @@ to validate
 .I $XDG_CONFIG_HOME/cat-herdr/config.toml
 (default
 .IR ~/.config/cat-herdr/config.toml ).
+The check also fails when a command under [restore.programs] is not an array of
+strings starting with an absolute path, or its executable is missing or cannot
+be run.
 See the
 .UR https://github.com/aw-pr/cat-herdr/blob/main/docs/ai-configuration.md
 user configuration guide

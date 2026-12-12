@@ -13,6 +13,7 @@ from pathlib import Path
 INTEGRATION_KEYS = {"cctop", "autometta", "subscription_usage"}
 INTEGRATIONS_HEADER = re.compile(r"[ \t]*\[[ \t]*integrations[ \t]*\][ \t]*(?:#[^\r]*)?\r?")
 LAUNCHER_SUFFIX = re.compile(r"[A-Za-z0-9_]{1,16}")
+PROGRAM_NAME = re.compile(r"[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,63}")
 BOOLEAN_LINE = re.compile(r"[ \t]*([a-z_]+)[ \t]*=[ \t]*(true|false)[ \t]*(?:#[^\r]*)?\r?")
 
 
@@ -24,6 +25,7 @@ class Settings:
     subscription_usage: bool = False
     launchers: tuple = ()
     tmux_jump: str = "popup"
+    programs: tuple = ()
 
 
 class ConfigError(ValueError):
@@ -57,8 +59,48 @@ def parse_launchers(table):
     return tuple(launchers)
 
 
+def parse_programs(table):
+    """((name, argv), ...) from [restore.programs]; each argv is kept word for word and nothing is run or looked up."""
+    if not isinstance(table, dict):
+        raise ConfigError("restore.programs must be a TOML table")
+    programs = []
+    for key, value in table.items():
+        if not PROGRAM_NAME.fullmatch(key):
+            raise ConfigError(f"restore.programs.{key}: the name must be 1 to 64 letters, digits or ._+- "
+                              "and must not start with a dot")
+        if isinstance(value, dict):
+            raise ConfigError(f"restore.programs.{key} must be an array of strings; put a name that holds a dot in quotes")
+        if not isinstance(value, list) or not value or not all(isinstance(word, str) for word in value):
+            raise ConfigError(f"restore.programs.{key} must be a non-empty array of strings")
+        if any("\0" in word for word in value):
+            raise ConfigError(f"restore.programs.{key} must not hold a NUL character")
+        if not os.path.isabs(value[0]):
+            raise ConfigError(f"restore.programs.{key} must start with the absolute path of an executable")
+        programs.append((key, tuple(value)))
+    return tuple(programs)
+
+
+def check_programs(settings):
+    """Raise ConfigError for the first recipe whose executable is not a file this user may run."""
+    for name, argv in settings.programs:
+        if not os.path.isfile(argv[0]) or not os.access(argv[0], os.X_OK):
+            raise ConfigError(f"restore.programs.{name}: {argv[0]} is not an executable file")
+
+
+def checked_settings(path):
+    """load_settings, which also fails when an executable of [restore.programs] is missing."""
+    settings = load_settings(path)
+    if settings is not None:
+        try:
+            check_programs(settings)
+        except ConfigError as error:
+            raise ConfigError(f"{path}: {error}") from error
+    return settings
+
+
 def parse_settings(data):
-    sections = {"display": {"preview"}, "integrations": INTEGRATION_KEYS, "restore": {"launchers"}, "tmux": {"jump"}}
+    sections = {"display": {"preview"}, "integrations": INTEGRATION_KEYS, "restore": {"launchers", "programs"},
+                "tmux": {"jump"}}
     for section, values in data.items():
         if section not in sections:
             raise ConfigError(f"unknown section or key {section!r}")
@@ -79,8 +121,10 @@ def parse_settings(data):
     for key, value in integrations.items():
         if not isinstance(value, bool):
             raise ConfigError(f"integrations.{key} must be true or false")
-    launchers = parse_launchers(data["restore"]["launchers"]) if "launchers" in data.get("restore", {}) else ()
-    return Settings(preview=preview, launchers=launchers, tmux_jump=jump, **integrations)
+    restore = data.get("restore", {})
+    launchers = parse_launchers(restore["launchers"]) if "launchers" in restore else ()
+    programs = parse_programs(restore["programs"]) if "programs" in restore else ()
+    return Settings(preview=preview, launchers=launchers, tmux_jump=jump, programs=programs, **integrations)
 
 
 def _parse_toml(source):
@@ -230,7 +274,7 @@ def run_config(args):
     parser.parse_args(args)
     path = config_path()
     try:
-        settings = load_settings(path)
+        settings = checked_settings(path)
     except ConfigError as error:
         parser.exit(1, f"cat-herdr: {error}\n")
     if settings is None:

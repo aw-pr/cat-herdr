@@ -92,12 +92,49 @@ the second save listed by `cat-herdr saves`. Omit `--from 2` for the current sav
 Remove `-n` to create the session detached. Cat Herdr uses the saved window order, names, dimensions and
 splits. A linked pane resumes its chat once with the built-in provider command, allowed flags and folder
 from the chat record. Each other pane starts a shell in its pane folder. The recorded program name is
-informational. A session with only shells works too.
+informational. A session with only shells works too. To start programs of your choice instead of a
+shell, see the next section.
 
 The session name must be unused. Both preview and restore check the layout, chat links, settings, folders,
 running chats and provider availability. If a chat matches a configured launcher, use
 `cat-herdr restore CHAT_NAME` for that chat, adding the same `--from N` if needed. The launcher builds its
 own session. If creation fails partway through, Cat Herdr stops and leaves the new work available to inspect.
+
+## Starting programs in a rebuilt session
+
+This is optional. By default every pane without a chat gets a shell. To have a rebuilt session start a
+program again, such as an editor or a development server, list it under `[restore.programs]` and add
+`--programs` to the command: `cat-herdr restore --layout NAME --programs`.
+
+```toml
+[restore.programs]
+vim = ["/usr/bin/vim"]
+"python3.12" = ["/usr/bin/python3", "-m", "http.server", "8000"]
+```
+
+Each key is a program name as a save records it under `command`. Each value is the whole command to
+run: an array of strings that starts with the absolute path of an executable, followed by its
+arguments, one string each. Use paths that exist on your machine.
+
+- A name is 1 to 64 letters, digits, `.`, `_`, `+` or `-` and does not start with a dot. Put a name
+  that holds a dot in quotes, as above. TOML reads an unquoted dot as a table inside a table.
+- The command runs exactly as written, in the pane's saved folder. No shell reads it, so a space, a
+  quote, `;`, `$` or `~` inside a string reaches the program unchanged. Nothing is looked up on your
+  `PATH` and no words are replaced.
+- A save supplies only the name. A pane starts a program when it holds no saved chat and its saved
+  name is one of your keys, letter for letter. Any other name gets a shell, including one that only
+  starts with a key or has more text after it. Nothing else in a save, such as arguments, is run or
+  passed on.
+- Programs start only with `cat-herdr restore --layout NAME --programs`. Without `--programs` the
+  table changes nothing. Plain restore, the Saved chats page and the automatic save never start them.
+
+`cat-herdr restore --layout NAME --programs -n` previews the session and shows `run` with the
+executable for each pane that would start a program. `cat-herdr config --check` rejects a value that
+is a plain string, an empty array, an array holding anything but strings, a NUL character, a first
+string that is not an absolute path, and an executable that is missing or cannot be run. With
+`--programs`, preview and restore make the same checks first and open nothing if one fails. A layout
+restore without `--programs` also stops on an invalid settings file. If a program exits within a
+second of starting, the restore stops and leaves the windows it created in place.
 
 ## Reopening chats through your own launcher
 
@@ -141,7 +178,8 @@ running without attaching. A launcher that fails, times out or leaves no session
 means the chat did not open; `cat-herdr restore` shows the last line of its
 standard error. `cat-herdr restore -n` shows `via work` on the chats that would
 use it. `cat-herdr config --check` rejects a bad key, an empty value, a command
-it cannot split and any other placeholder.
+it cannot split and any other placeholder. This table and `[restore.programs]`
+are separate: a launcher reopens a chat, and a program fills a pane without one.
 
 Run `cat-herdr config --check` after an edit. The checker prints the file path
 and reports invalid TOML or unsupported settings without rewriting the file.

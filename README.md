@@ -180,6 +180,7 @@ When the save is stale or missing, `cat-herdr restore --from-disk` rebuilds the 
 | `cat-herdr restore [-n] [--from N] [name...]` | Reopen the saved chats. `-n` lists what would open and opens nothing; names reopen only the chats with that name or tmux session. |
 | `cat-herdr restore --from-disk [--pick N,...]` | List recent transcripts, or open the numbered ones. |
 | `cat-herdr restore --layout NAME [--from N] [-n\|--dry-run]` | Rebuild one saved tmux session, or preview it with `-n`. |
+| `cat-herdr restore --layout NAME --programs` | Rebuild it and start the programs you allow in your settings. |
 
 Before a reboot, then after it (or nothing at all, if the dashboard was running and saved when the machine shut down):
 
@@ -189,6 +190,8 @@ cat-herdr restore
 ```
 
 To rebuild one whole session, preview it with `cat-herdr restore --layout work -n`. Use the exact saved session name in place of `work`. Add `--from 2` to use the second save listed by `cat-herdr saves`. Remove `-n` to create a detached session with the saved window names, order, sizes and splits. Each chat resumes in its chat folder. Every other pane opens a shell in its saved folder, even if it was running an editor or a server.
+
+To start such a program again, list it under `[restore.programs]` in your settings file and add `--programs` to the command. Each entry maps a saved program name to the exact command to run, starting with the absolute path of its executable. Cat Herdr runs it as written, without a shell, in the pane's saved folder. A pane whose saved name is not in your table still gets a shell, and nothing recorded in a save is ever run. Without `--programs` the table has no effect. The [configuration guide](docs/ai-configuration.md) has the rules and an example.
 
 The session name must be free. Cat Herdr checks the whole layout, folders and chats before opening anything. If a chat uses a configured launcher, reopen it individually with `cat-herdr restore NAME`. If tmux fails partway through, inspect the new session before trying again. Cat Herdr leaves the windows it created in place.
 
@@ -295,8 +298,9 @@ its Help leave them out.
 | `cat-herdr saves` | List the saves kept for 7 days, newest first, with the chats added and removed since the one before. |
 | `cat-herdr restore --from-disk [--pick N,...]` | List recent interactive chats found in Claude Code and Codex transcripts and open nothing; `--pick N,...` opens the numbered ones. |
 | `cat-herdr restore --layout NAME [--from N] [-n\|--dry-run]` | Rebuild one detached session from the current or numbered save. Preview with `-n` or `--dry-run`. Use separately from chat names and disk picks. |
+| `cat-herdr restore --layout NAME --programs` | The same, and start the programs listed under `[restore.programs]` in your settings in the panes saved with exactly that program name. Takes `--from N`, `-n` and `--dry-run` too. Exits 1 and opens nothing when the settings are invalid or a listed executable is missing. |
 | `cat-herdr --session-state NAME` | The state of the named session's active pane. |
-| `cat-herdr config --check` | Validate your settings file. |
+| `cat-herdr config --check` | Validate your settings file, including that each program under `[restore.programs]` is an executable file. |
 
 Stock tmux return keys apply inside the dashboard's own panes: prefix then
 `d` to detach (the agent keeps running), prefix then `L` for the last

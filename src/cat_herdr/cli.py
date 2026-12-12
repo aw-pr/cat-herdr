@@ -6,7 +6,7 @@ USAGE
   cat-herdr save
   cat-herdr restore [-n] [--from N] [name...]
   cat-herdr restore --from-disk [--pick N,...]
-  cat-herdr restore --layout NAME [--from N] [-n|--dry-run]
+  cat-herdr restore --layout NAME [--from N] [-n|--dry-run] [--programs]
   cat-herdr saves
   cat-herdr --session-state <name> [claude|codex]
   cat-herdr install-shortcut [--existing <command>]
@@ -31,16 +31,19 @@ OPTIONS
   restore --from-disk [--pick N,...]
                 list recent interactive chats found in Claude Code and Codex transcripts and open
                 nothing; --pick N,... opens the numbered ones; names are taken from folders
-  restore --layout NAME [--from N] [-n|--dry-run]
+  restore --layout NAME [--from N] [-n|--dry-run] [--programs]
                 rebuild one saved tmux session with its windows, splits, shells and chats
-                in a new detached session. Preview with -n or --dry-run.
+                in a new detached session. Preview with -n or --dry-run. --programs also
+                starts the programs you list under [restore.programs] in config.toml
+                in the panes saved with exactly that program name; other panes get a shell.
   saves         list the saves kept for 7 days, newest first
   --session-state <name> [claude|codex]
                 print the state of the named session's active pane
   install-shortcut [--existing <command>]
                 set up the optional `ch` shortcut next to this launcher
   config --check
-                validate dashboard settings (see config --help)
+                validate dashboard settings and the programs restore may start
+                (see config --help)
   --version     print the installed version
   -h, --help    show this help
 

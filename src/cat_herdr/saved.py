@@ -1464,6 +1464,7 @@ def layout_geometry(layout, count):
 class LayoutPane(NamedTuple):
     folder: str
     chat: dict | None
+    program: tuple = ()
 
 
 class LayoutWindow(NamedTuple):
@@ -1477,7 +1478,9 @@ def layout_word(value):
     return isinstance(value, str) and value.isprintable() and not value.endswith(";")
 
 
-def layout_windows(name, data):
+def layout_windows(name, data, recipes=None):
+    """The windows of one saved session, checked whole. recipes is {program name: argv} from the settings:
+    a pane without a chat whose saved program name is one of those keys, letter for letter, gets that argv."""
     if not re.fullmatch(r"\w[\w -]*", name) or name != name.strip():
         raise LayoutError("unsafe tmux session name")
     windows = data.get("windows")
@@ -1524,7 +1527,8 @@ def layout_windows(name, data):
             folder = chat["folder"] if chat else item.get("folder")
             if not layout_word(folder) or not os.path.isabs(folder):
                 raise LayoutError(f"invalid folder in {title}")
-            actions.append(LayoutPane(folder, chat))
+            program = recipes.get(item["command"], ()) if recipes and not chat else ()
+            actions.append(LayoutPane(folder, chat, program))
         selected.append(LayoutWindow(title, geometry, actions))
     if not selected:
         raise LayoutError(f"no saved layout for session {name}")
@@ -1549,18 +1553,33 @@ def layout_tmux(*words, allow_absent=False):
     return done.stdout.rstrip("\n")
 
 
-def check_layout(name, windows, pane):
+def layout_settings(programs):
+    """The settings a layout restore runs under; with programs, every recipe's executable must also be there."""
     try:
-        settings = config.load_settings(config.config_path())
+        path = config.config_path()
+        return (config.checked_settings(path) if programs else config.load_settings(path)) or config.Settings()
     except config.ConfigError as error:
         raise LayoutError(f"check configuration with cat-herdr config --check: {error}") from error
+
+
+def layout_plan(name, data, pane, programs):
+    """The windows to build, from the settings and live tmux of this moment; LayoutError when any part is unfit."""
+    settings = layout_settings(programs)
+    windows = layout_windows(name, data, dict(settings.programs) if programs else None)
+    check_layout(name, windows, pane, settings)
+    return windows
+
+
+def check_layout(name, windows, pane, settings):
     chats = []
     for window in windows:
-        for folder, chat in window.panes:
+        for folder, chat, program in window.panes:
             if not os.path.isdir(folder) or not os.access(folder, os.X_OK):
                 raise LayoutError(f"folder unavailable: {folder}")
+            if program and not os.path.isabs(sys.executable or ""):
+                raise LayoutError("cannot start programs: the path of this Python is unknown")
             if chat:
-                found = chat_launcher(chat, settings.launchers if settings else ())
+                found = chat_launcher(chat, settings.launchers)
                 if found:
                     raise LayoutError(f"{chat['name']} uses launcher {found[0]}, use single-chat restore instead")
                 chats.append(chat)
@@ -1585,10 +1604,24 @@ def check_layout(name, windows, pane):
                 raise LayoutError(f"cannot resume {chat_mark(chat)}: {state}")
 
 
+PROGRAM_START = "import os, sys; argv = bytes.fromhex(sys.argv[1]).split(b'\\0'); os.execv(argv[0], argv)"
+
+
+def program_command(argv):
+    """The tmux words that start a recipe with exactly its argv, and no shell.
+
+    tmux gives a command of one word to a shell and reads a final ; in any word as the end of a command,
+    so the recipe travels as one word of hex digits and this interpreter starts it.
+    """
+    return [sys.executable, "-I", "-S", "-c", PROGRAM_START, "\0".join(argv).encode("utf-8").hex()]
+
+
 def create_layout_pane(action, *words):
-    folder, chat = action
+    folder, chat, program = action
     if chat:
         command = open_command(chat)
+    elif program:
+        command = program_command(program)
     else:
         # Omitting the command can run a program from tmux's default-command option.
         shell = os.environ.get("SHELL", "")
@@ -1601,10 +1634,12 @@ def create_layout_pane(action, *words):
     session, window, pane = result.split()
     if chat:
         layout_tmux("set-option", "-p", "-t", pane, MARK, chat_mark(chat))
-        # An immediately failing provider can close its pane after tmux reports success.
+    started = f"chat {chat_mark(chat)}" if chat else f"program {program[0]}" if program else ""
+    if started:
+        # An immediately failing provider or program can close its pane after tmux reports success.
         time.sleep(1)
         if layout_tmux("display-message", "-p", "-t", pane, "#{pane_id} #{pane_dead}") != f"{pane} 0":
-            raise LayoutError(f"chat {chat_mark(chat)} exited during restore")
+            raise LayoutError(f"{started} exited during restore")
     return session, window, pane
 
 
@@ -1634,20 +1669,22 @@ def build_layout(name, windows):
             raise LayoutError(f"tmux could not reproduce the geometry of {title}")
 
 
-def restore_layout(name, data, dry_run, pane):
+def restore_layout(name, data, dry_run, pane, programs=False):
+    """Rebuild one saved session. Only programs=True starts the recipes of [restore.programs]."""
     building = False
     try:
-        windows = layout_windows(name, data)
-        check_layout(name, windows, pane)
+        windows = layout_plan(name, data, pane, programs)
         if dry_run:
             print(f"Session {name}")
             for title, geometry, panes in windows:
                 print(f"  Window {title} ({geometry.width}x{geometry.height})")
-                for folder, chat in panes:
-                    action = f"resume {chat['provider']} {chat['name']}" if chat else "shell"
+                for folder, chat, program in panes:
+                    action = f"resume {chat['provider']} {chat['name']}" if chat else \
+                        f"run {program[0]}" if program else "shell"
                     print(f"    {action}  {folder}")
             return 0
-        check_layout(name, windows, pane)
+        # tmux and the settings can change while the first plan is checked.
+        windows = layout_plan(name, data, pane, programs)
         building = True
         build_layout(name, windows)
     except (LayoutError, OSError, ValueError, RecursionError) as error:
@@ -1662,15 +1699,16 @@ class LayoutRequest(NamedTuple):
     dry_run: bool
     source: str | None
     name: str
+    programs: bool = False
 
 
 def restore_options(args):
     """LayoutRequest, (dry_run, from_text, names, from_disk, pick) or None for invalid arguments.
 
-    pick is the list of --pick numbers, None when there is no --pick.
+    pick is the list of --pick numbers, None when there is no --pick. --programs is valid only with --layout.
     """
     dry_run, source, names, rest = False, None, [], list(args)
-    from_disk, pick, layout = False, None, None
+    from_disk, pick, layout, programs = False, None, None, False
     while rest:
         word = rest.pop(0)
         if word in ("-n", "--dry-run"):
@@ -1679,6 +1717,8 @@ def restore_options(args):
             source = rest.pop(0)
         elif word == "--layout" and rest and layout is None and not rest[0].startswith("-"):
             layout = rest.pop(0)
+        elif word == "--programs":
+            programs = True
         elif word == "--from-disk" and not from_disk:
             from_disk = True
         elif word == "--pick" and rest and pick is None:
@@ -1692,7 +1732,9 @@ def restore_options(args):
     if pick is not None and not from_disk or from_disk and (source is not None or names):
         return None
     if layout is not None:
-        return LayoutRequest(dry_run, source, layout) if layout and not names and not from_disk else None
+        return LayoutRequest(dry_run, source, layout, programs) if layout and not names and not from_disk else None
+    if programs:
+        return None
     return dry_run, source, names, from_disk, pick
 
 
@@ -1700,7 +1742,7 @@ def restore_command(args, pane):
     options = restore_options(args)
     if options is None:
         print("usage: cat-herdr restore [-n] [--from N] [name...] | --from-disk [--pick N,...]"
-              " | --layout NAME [--from N] [-n|--dry-run]", file=sys.stderr)
+              " | --layout NAME [--from N] [-n|--dry-run] [--programs]", file=sys.stderr)
         return 2
     dry_run, source = options[:2]
     entry = None
@@ -1715,7 +1757,8 @@ def restore_command(args, pane):
             return 1
         entry = entries[number - 1][1]
     if isinstance(options, LayoutRequest):
-        return restore_layout(options.name, entry if entry is not None else load_save(save_path()), dry_run, pane)
+        return restore_layout(options.name, entry if entry is not None else load_save(save_path()), dry_run, pane,
+                              options.programs)
     names, from_disk, pick = options[2:]
     rows, records, _ = pane.session_snapshot(pane.dashboard_settings().cctop)
     if from_disk:
