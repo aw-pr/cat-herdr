@@ -169,12 +169,17 @@ Each chat reopens in a tmux session of its old name and in its old folder. When 
 
 When the save is stale or missing, `cat-herdr restore --from-disk` rebuilds the list from recent transcripts. It lists up to 30 interactive Claude Code and Codex chats whose transcripts changed in the last 7 days, newest first, and opens nothing; `cat-herdr restore --from-disk --pick 1,3` opens the numbered ones. Names are taken from folders: a Claude chat uses its last title when it has one, and each chat's tmux session is its folder's name. Chats already running, with a missing folder or not started from the command line are left out. Saved chats ends with a `Recent transcripts` row that shows the same list once you open it; `r` restores from it as from any save.
 
+To find an older chat, press `A` on Saved chats. The archive lists every interactive Claude Code and Codex chat still kept in transcripts, with no limit of age or number, by the rules of `Recent transcripts`: chats already running, with a missing folder or not started from the command line are left out. It is a list of its own, newest message first, and it scrolls. Each row gives the time of the chat's last message as `YYYY-MM-DD HH:MM UTC`, the provider, the chat's title or else the first prompt typed, and its folder. A chat with no dated message shows its transcript file's modification time, marked `mtime`. Under the list are the selected chat's provider, session id, folder and first prompt.
+
+In the archive, `/` opens a filter. Type any text; `Enter` applies it and `Esc` leaves the filter as it was. The filter keeps the chats whose name or title, folder or first prompt holds the text as typed, in either case, and it looks through every chat before the screen shows any. `Esc` on a filtered list clears the filter, and `Esc`, `b` or `q` goes back to Saved chats. The transcripts are read when you press `A` and not while the page refreshes, they are never changed, and no index of them is kept. The archive only lists chats: nothing opens from it. `Recent transcripts` and `cat-herdr restore --from-disk` keep their 7 days and 30 chats.
+
 | Key | Action |
 | --- | --- |
 | `s` | On the Agents page, open the Saved chats page. |
 | `r` | On Saved chats, restore chats under the selected chat, tmux session or save. `y` reopens, `Esc` cancels. |
 | `R` | On a saved tmux session, preview its layout. `y` rebuilds it, `Esc` cancels. |
 | `S` | On Saved chats, save the chats and windows in tmux. |
+| `A` | On Saved chats, open the archive of every chat kept in transcripts. `/` filters it, `Esc` goes back. |
 | `?` | On Saved chats, open Help. |
 | `Esc` | On Saved chats, go back to Agents. |
 

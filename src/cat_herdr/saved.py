@@ -1292,28 +1292,32 @@ def claude_title(path):
     return title
 
 
-def recent_files(pattern_root, pattern):
-    cutoff, found = time.time() - TRANSCRIPT_SECONDS, []
+def recent_files(pattern_root, pattern, seconds=TRANSCRIPT_SECONDS):
+    """[(modification time, path)] for the files changed in the last `seconds`, all of them when it is None."""
+    cutoff, found = None if seconds is None else time.time() - seconds, []
     try:
         for path in pattern_root.glob(pattern):
             try:
                 stamp = path.stat().st_mtime
             except OSError:
                 continue
-            if stamp >= cutoff and path.is_file():
+            if (cutoff is None or stamp >= cutoff) and path.is_file():
                 found.append((stamp, path))
     except OSError:
         pass
     return found
 
 
-def transcript_candidates():
+def transcript_candidates(seconds=TRANSCRIPT_SECONDS):
     """Recent interactive Claude and Codex chats found in transcripts, newest first, as saved-chat dicts.
 
     Each also holds `modified`, the transcript's modification time. Transcripts are only read.
+    With `seconds` None, a transcript of any age counts.
     """
-    found = [(stamp, claude_candidate, path) for stamp, path in recent_files(Path.home() / ".claude" / "projects", "*/*.jsonl")]
-    found += [(stamp, codex_candidate, path) for stamp, path in recent_files(codex_sessions_dir(), "*/*/*/rollout-*.jsonl")]
+    found = [(stamp, claude_candidate, path)
+             for stamp, path in recent_files(Path.home() / ".claude" / "projects", "*/*.jsonl", seconds)]
+    found += [(stamp, codex_candidate, path)
+              for stamp, path in recent_files(codex_sessions_dir(), "*/*/*/rollout-*.jsonl", seconds)]
     found.sort(key=lambda item: (item[0], str(item[2])), reverse=True)
     chats, seen = [], set()
     for stamp, read, path in found:
@@ -1335,6 +1339,215 @@ def transcript_plan(rows, records, shared=None):
         if chat["provider"] == "claude":
             chat["name"] = claude_title(chat["path"]) or chat["name"]
     return dict(plan, entries=kept)
+
+
+ARCHIVE_TITLE_CHARS = 200
+ARCHIVE_PROMPT_CHARS = 2000
+ARCHIVE_TAIL_BLOCK = 65536
+ISO_TIME = re.compile(r"(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d))?(?:\.\d+)?(?:Z|([+-])(\d\d):?(\d\d))?")
+LAST_SHOWN_SECOND = 253402300799
+
+
+def iso_epoch(value):
+    """Seconds since the epoch of an ISO 8601 time, taken as UTC when it names no zone; None when it is not one."""
+    found = ISO_TIME.fullmatch(value.strip()) if isinstance(value, str) else None
+    if not found:
+        return None
+    *fields, sign, hours, minutes = found.groups()
+    try:
+        moment = datetime(*(int(field or 0) for field in fields), tzinfo=timezone.utc).timestamp()
+    except (ValueError, OverflowError):
+        return None
+    if sign:
+        moment -= (1 if sign == "+" else -1) * (int(hours) * 3600 + int(minutes) * 60)
+    return moment if 0 <= moment <= LAST_SHOWN_SECOND else None
+
+
+def plain_line(text, limit=None):
+    """A text, or its first `limit` characters, as one line a terminal shows as written: no control or format ones."""
+    return " ".join("".join(char if char.isprintable() else " " for char in text[:limit]).split())
+
+
+def transcript_line(raw):
+    """A transcript line as a dict, {} when it is not a JSON object."""
+    try:
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+    except (ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+PROVIDER_TAGS = dict(
+    claude=frozenset(("command-name", "command-message", "command-args", "local-command-stdout",
+                      "local-command-stderr", "local-command-caveat", "bash-input", "bash-stdout", "bash-stderr",
+                      "task-notification", "system-reminder", "user-prompt-submit-hook")),
+    codex=frozenset(("environment_context", "user_instructions", "turn_aborted", "skill", "subagent_notification",
+                     "user_action", "user_shell_command", "send_user_message_question_reply")))
+OPENING_TAG = re.compile(r"\s*<([A-Za-z][\w-]*)(?=[\s>])")
+CODEX_IMAGE_MARK = re.compile(r"\s*</?image(\s[^<>]*)?>\s*")
+
+
+def provider_added(provider, text):
+    """True for text that opens with a tag the provider writes for itself: a command's output, or added context.
+
+    The tag is matched whole and as the provider spells it, so any other text is the user's, markup included.
+    Codex marks an attached image with blocks that hold an image tag and nothing more.
+    """
+    found = OPENING_TAG.match(text)
+    return bool(found) and found.group(1) in PROVIDER_TAGS[provider] or \
+        provider == "codex" and bool(CODEX_IMAGE_MARK.fullmatch(text))
+
+
+def block_text(content, kind, added=None):
+    """The text of a message's content, less the blocks `added` is true for."""
+    if isinstance(content, str):
+        content = [dict(type=kind, text=content)]
+    if not isinstance(content, list):
+        return ""
+    texts = (block["text"] for block in content if isinstance(block, dict)
+             and block.get("type") == kind and isinstance(block.get("text"), str))
+    return " ".join(text for text in texts if not (added and added(text))).strip()
+
+
+def codex_message(line):
+    """(record type, payload type, payload) of a Codex transcript line."""
+    payload = line.get("payload")
+    payload = payload if isinstance(payload, dict) else {}
+    return line.get("type"), payload.get("type"), payload
+
+
+def message_epoch(provider, line):
+    """When a user or assistant message was written, None for a line that is not one or gives no time.
+
+    Session headers, titles, snapshots and tool records also carry times; those say nothing of the last message.
+    """
+    if provider == "claude":
+        message = line.get("type") in ("user", "assistant") and isinstance(line.get("message"), dict)
+    else:
+        record, kind, _ = codex_message(line)
+        message = (record == "event_msg" and kind in ("user_message", "agent_message")) or \
+            (record == "response_item" and kind == "message")
+    return iso_epoch(line.get("timestamp")) if message else None
+
+
+def typed_prompt(provider, line):
+    """(text, certain) for a line holding what the user typed, ("", False) for any other line.
+
+    A Codex prompt is certain only from the event that records it, which holds nothing else; the same turn's model
+    input may be added context. Elsewhere the blocks a provider added are left out and the rest is the prompt.
+    """
+    def added(text):
+        return provider_added(provider, text)
+
+    if provider == "claude":
+        message = line.get("message")
+        if line.get("type") != "user" or not isinstance(message, dict) or \
+                any(line.get(flag) for flag in ("isMeta", "isSidechain", "isCompactSummary")):
+            return "", False
+        return block_text(message.get("content"), "text", added), True
+    record, kind, payload = codex_message(line)
+    if record == "event_msg" and kind == "user_message":
+        return block_text(payload.get("message"), ""), True
+    if record == "response_item" and kind == "message" and payload.get("role") == "user":
+        return block_text(payload.get("content"), "input_text", added), False
+    return "", False
+
+
+def lines_from_end(stream):
+    """The lines of a file open in binary, last first. Each read doubles, so one long line is not read over and over."""
+    position, block, rest = stream.seek(0, os.SEEK_END), ARCHIVE_TAIL_BLOCK, b""
+    while position:
+        size = min(block, position)
+        position -= size
+        stream.seek(position)
+        lines = (stream.read(size) + rest).split(b"\n")
+        rest = lines.pop(0)
+        yield from reversed(lines)
+        block *= 2
+    yield rest
+
+
+def last_message_epoch(provider, path):
+    """When the last message of a transcript was written, None when no message gives a time."""
+    try:
+        with open(path, "rb") as stream:
+            for raw in lines_from_end(stream):
+                if b"timestamp" in raw:
+                    moment = message_epoch(provider, transcript_line(raw))
+                    if moment is not None:
+                        return moment
+    except OSError:
+        pass
+    return None
+
+
+def title_and_prompt(provider, path):
+    """(last custom title, first prompt the user typed) of a transcript, whole and as written, "" for one it lacks.
+
+    Only lines that can hold either are parsed. A Codex transcript has no title, so its read stops at the prompt.
+    """
+    title = prompt = spare = ""
+    # Every Claude line names a userType, so only the quoted word marks a user's line there.
+    user = b'"user"' if provider == "claude" else b"user"
+    try:
+        with open(path, "rb") as stream:
+            for raw in stream:
+                titled = provider == "claude" and b"customTitle" in raw
+                if not titled and (prompt or user not in raw):
+                    continue
+                line = transcript_line(raw)
+                if titled and isinstance(line.get("customTitle"), str) and line["customTitle"]:
+                    title = line["customTitle"]
+                if not prompt:
+                    text, certain = typed_prompt(provider, line)
+                    if certain:
+                        prompt = text
+                    else:
+                        spare = spare or text
+                if prompt and provider != "claude":
+                    break
+    except OSError:
+        pass
+    return title, prompt or spare
+
+
+def archive_chats(rows, records):
+    """Every interactive chat kept in transcripts that is not running, newest message first, as saved-chat dicts.
+
+    The rules are those of the recent transcripts without their limits of age and number. Each chat also holds
+    `title` and `prompt`, the start of its last custom title and of the first prompt typed, `search`, the whole
+    of every text a filter looks through, `stamp`, when its last message was written, and `dated`, False when no
+    message gives a time and `stamp` is the transcript's modification time.
+    Transcripts are only read, and nothing read is kept for a later call.
+    """
+    plan = restore_plan(rows, records, dict(version=1, saved_at="", chats=transcript_candidates(None)))
+    chats = []
+    for chat, state in plan["entries"]:
+        if state == "running":
+            continue
+        title, prompt = map(plain_line, title_and_prompt(chat["provider"], chat["path"]))
+        # What a row shows is cut short; a filter still has to find text past the cut.
+        chat["search"] = tuple(field.casefold()
+                               for field in (chat["name"], title, chat["folder"], home_path(chat["folder"]), prompt))
+        chat["title"], chat["prompt"] = title[:ARCHIVE_TITLE_CHARS].rstrip(), prompt[:ARCHIVE_PROMPT_CHARS].rstrip()
+        chat["name"] = chat["title"] or chat["name"]
+        moment = last_message_epoch(chat["provider"], chat["path"])
+        chat["stamp"], chat["dated"] = (chat["modified"], False) if moment is None else (moment, True)
+        chats.append(chat)
+    chats.sort(key=lambda chat: (chat["stamp"], str(chat["path"])), reverse=True)
+    return chats
+
+
+def archive_time(chat):
+    """An archive chat's time in UTC; one taken from the transcript file rather than a message says mtime."""
+    shown = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(chat["stamp"]))
+    return shown if chat["dated"] else shown + " mtime"
+
+
+def archive_matches(chat, query):
+    """True when the query, as typed but in either case, is part of the chat's name, title, folder or first prompt."""
+    wanted = query.casefold()
+    return any(wanted in field for field in chat["search"])
 
 
 def age_text(seconds):

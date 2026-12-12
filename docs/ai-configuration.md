@@ -194,6 +194,21 @@ Run `cat-herdr config --check` after an edit. The checker prints the file path
 and reports invalid TOML or unsupported settings without rewriting the file.
 Fix any error it reports before starting the dashboard.
 
+## Searching older chats
+
+There is nothing to set here. On Saved chats, `A` opens an archive of every interactive Claude Code and Codex
+chat kept in transcripts, past the 7 days and 30 chats of `Recent transcripts` and
+`cat-herdr restore --from-disk`, which stay as they are. Claude Code transcripts are read from
+`~/.claude/projects` and Codex ones from `$CODEX_HOME/sessions`, or `~/.codex/sessions` when `CODEX_HOME` is
+unset. Chats already running, with a missing folder or not started from the command line are left out.
+
+Rows are ordered by last message, newest first, and show that time as `YYYY-MM-DD HH:MM UTC`, the provider,
+the title or else the first prompt, and the folder. Times written in a transcript's headers are not used; a chat
+with no dated message shows the file's modification time, marked `mtime`. `/` filters by text in the name or
+title, the folder or the first prompt, as typed and in either case: `Enter` applies it, `Esc` leaves the filter
+as it was, and `Esc` on a filtered list clears it. The transcripts are read when the archive opens and never
+changed, no index is written, and nothing opens from the archive.
+
 ## Agents and Runs views
 
 Agents and Runs each remember their flat or tree view between launches. Both

@@ -361,6 +361,32 @@ or
 .B q
 goes back to Agents.
 .PP
+On Saved chats, press
+.B A
+for the archive: every interactive Claude Code and Codex chat kept in
+transcripts, of any age and number, newest message first. Chats already
+running, with a missing folder or not started from the command line are left
+out, as in Recent transcripts, which keeps its 7 days and 30 chats. Each row
+shows the time of the last message as YYYY-MM-DD HH:MM UTC, the provider, the
+title or else the first prompt, and the folder; mtime marks the transcript
+file's modification time, shown when no message has a time. The selected
+chat's session id and first prompt are under the list.
+.B /
+opens a filter on the name or title, the folder and the first prompt, as
+typed and in either case:
+.B Enter
+applies it and
+.B Esc
+leaves the filter as it was.
+.B Esc
+on a filtered list clears it, and
+.BR Esc ,
+.B b
+or
+.B q
+goes back to Saved chats. Transcripts are read when the archive opens and
+never changed, and nothing opens from the archive.
+.PP
 On a saved session heading, press
 .B R
 to preview its layout. Press

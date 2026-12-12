@@ -239,6 +239,7 @@ SAVE_HELP = ("Save and restore", (
     ("", "running: the chat is already open, so it is left alone. no folder: its folder is gone. "
          "no claude, no codex: that program is not on the PATH. A chat in any of those states stays closed."),
     ("", "When the save is stale or missing, cat-herdr restore --from-disk rebuilds the list from recent transcripts."),
+    ("", "On Saved chats, A lists every chat kept in transcripts, however old, and / filters that list."),
 ))
 SAVED_CHATS_HELP = (
     ("Keys", (
@@ -249,6 +250,7 @@ SAVED_CHATS_HELP = (
         ("r", "restore the selected chat, tmux session or save (chats only). Press y to confirm"),
         ("R", "preview the selected session's layout. Press y to rebuild it or Esc to cancel"),
         ("S", "save the chats in tmux now, along with all windows"),
+        ("A", "open the archive of every chat kept in transcripts, however old"),
         ("Esc  b  q", "go back to Agents"),
     )),
     ("The tree", (
@@ -276,6 +278,20 @@ SAVED_CHATS_HELP = (
         ("", "R checks the same save again before creating a detached session. Chats resume once. "
              "Other panes open shells in their saved folders. Recorded programs never run here. "
              "The name must be free and the chats stopped. For a configured launcher, use r on the chat."),
+    )),
+    ("The archive", (
+        ("", "A lists every interactive Claude Code and Codex chat kept in transcripts, of any age and "
+             "number, newest message first. Chats already running or whose folder is gone are left out, "
+             "as in Recent transcripts."),
+        ("", "Each row shows the time of the last message in UTC, the provider, the title or else the first "
+             "prompt, and the folder. mtime marks the transcript file's modification time, shown when no "
+             "message has a time. The selected chat's session id and first prompt are under the list."),
+        ("/", "filter by text in the name or title, the folder or the first prompt, as typed, in either case; "
+              "Enter applies it and Esc leaves the filter as it was"),
+        ("↑ k  ↓ j", "move, with the same jumps as the tree"),
+        ("Esc", "clear the filter, then go back to Saved chats; b and q go back at once"),
+        ("", "Transcripts are read when the archive opens, never while the page refreshes, and never "
+             "changed. The archive only lists chats: nothing opens from it."),
     )),
 )
 AGENTS_HELP = (
@@ -1178,23 +1194,174 @@ class SavedChatsTree:
     def text(self, row, depth, selected, room):
         fold = "" if not (row.get("rows") or row.get("lazy")) else "▾ " if self.is_open(row) else "▸ "
         label = f"{'›' if selected else ' '} {'  ' * depth}{fold}{row['text']}"
-        if row["kind"] != "shell":
-            return label
-        fields = list(map(printable, row["fields"]))
-        # Share spare columns from short fields so a long command cannot hide the folder.
-        available = room - len(label) - 2 * len(fields)
-        sizes = [sum(map(cell_width, field)) for field in fields]
-        for i, column in enumerate(sorted(range(len(fields)), key=sizes.__getitem__)):
-            width = max(1, available // (len(fields) - i))
-            fields[column] = fit(fields[column], width)
-            available -= min(sizes[column], width)
-        return "  ".join([label, *fields])
+        return label if row["kind"] != "shell" else row_with_fields(label, row["fields"], room)
+
+
+def row_with_fields(label, fields, room):
+    """A row's label then its fields. Short fields give up their spare columns, so a long one cannot hide the rest."""
+    fields = list(map(printable, fields))
+    available = room - len(label) - 2 * len(fields)
+    sizes = [sum(map(cell_width, field)) for field in fields]
+    for i, column in enumerate(sorted(range(len(fields)), key=sizes.__getitem__)):
+        width = max(1, available // (len(fields) - i))
+        fields[column] = fit(fields[column], width)
+        available -= min(sizes[column], width)
+    return "  ".join([label, *fields])
 
 
 SAVED_CHATS_EMPTY = "No saves yet · S saves the chats in tmux"
 SAVED_CHATS_KEYS = "r restore · S save · R layout · ? Help · Esc back"
-SAVED_CHATS_WIDE_KEYS = SAVED_CHATS_KEYS + " · ↑↓ move · →← open, close"
+SAVED_CHATS_ARCHIVE_KEYS = "r restore · S save · R layout · A archive · ? Help · Esc back"
+SAVED_CHATS_WIDE_KEYS = SAVED_CHATS_ARCHIVE_KEYS + " · ↑↓ move · →← open, close"
 LAYOUT_PROMPT = "Restore layout? y yes · Esc no"
+ARCHIVE_TITLE = "Saved chats · Archive"
+ARCHIVE_KEYS = "/ filter · ? Help · Esc back"
+ARCHIVE_WIDE_KEYS = ARCHIVE_KEYS + " · ↑↓ move"
+ARCHIVE_READING = "Reading transcripts…"
+ARCHIVE_EMPTY = "No interactive Claude Code or Codex chats in the transcripts"
+ARCHIVE_BROWSE_ONLY = "The archive only lists chats · nothing opens from here"
+ARCHIVE_QUERY_CHARS = 200
+ARCHIVE_DETAIL_LINES = 3
+
+
+class ChatArchive:
+    """The chats of the archive as they were read, the filter on them, and the chat selected by provider and id."""
+
+    def __init__(self, chats):
+        self.chats = chats
+        self.list = SavedChatsTree()
+        self.apply("")
+
+    def apply(self, query):
+        self.query = query
+        self.list.days = [dict(kind="archive", key=("archive", chat["provider"], chat["session_id"]), chat=chat,
+                               time=saved.archive_time(chat))
+                          for chat in self.chats if saved.archive_matches(chat, query)]
+        self.time_width = max((len(row["time"]) for row in self.list.days), default=0)
+        if self.list.selected not in [row["key"] for row in self.list.days]:
+            self.list.position = self.list.offset = 0
+
+    def title(self):
+        if not self.query:
+            return f"{ARCHIVE_TITLE} · {saved.chat_count(len(self.chats))}"
+        return f"{ARCHIVE_TITLE} · {len(self.list.days)} of {saved.chat_count(len(self.chats))} · /{self.query}"
+
+    def empty(self):
+        return f"No chat matches /{self.query} · Esc clears the filter" if self.query and self.chats else ARCHIVE_EMPTY
+
+    def text(self, row, chosen, room):
+        chat = row["chat"]
+        label = f"{'›' if chosen else ' '} {row['time']:<{self.time_width}}  {chat['provider']:<6}"
+        fields = [chat["title"] or chat["prompt"], saved.home_path(chat["folder"])]
+        return row_with_fields(label, [field for field in fields if field], room)
+
+    @staticmethod
+    def detail(chat, room, limit):
+        """Up to `limit` lines on the selected chat: what names it for a restore, then the first prompt typed."""
+        lines = [fit(f"{chat['provider']} {chat['session_id']}  {saved.home_path(chat['folder'])}", room)]
+        if chat["prompt"]:
+            lines += wrap_detail("First prompt: " + chat["prompt"], room, limit - 1, words=True)
+        return lines[:limit]
+
+
+def archive_page(screen, chats, idle, help_page):
+    """The archive of the Saved chats page, open until a back key. Returns True when the dashboard is to quit.
+
+    The transcripts are read once, as the page opens, against the (rows, records) in `chats`. `idle` is called
+    while the page waits for a key and reads none of them. Nothing here opens a chat.
+    """
+    screen.erase()
+    height, width = screen.getmaxyx()
+    if width > 1 and height > 2:
+        screen.addstr(0, 0, fit(ARCHIVE_TITLE, width - 1), curses.A_BOLD)
+        screen.addstr(2, 0, fit(ARCHIVE_READING, width - 1))
+    screen.refresh()
+    archive = ChatArchive(saved.archive_chats(*chats))
+    message, typing = "", None
+    screen.clearok(True)
+    while True:
+        shown = archive.list.visible()
+        index = archive.list.index(shown)
+        height, width = screen.getmaxyx()
+        room = max(1, width - 1)
+        detail = ChatArchive.detail(shown[index][0]["chat"], room, min(ARCHIVE_DETAIL_LINES, height - 8)) \
+            if shown and height > 8 else []
+        capacity = max(1, height - 4 - len(detail))
+        offset = archive.list.scroll(index, capacity, len(shown))
+        screen.erase()
+        if width > 1 and height > 1:
+            screen.addstr(0, 0, fit(archive.title(), room), curses.A_BOLD)
+            if not shown and height > 4:
+                screen.addstr(2, 0, fit(archive.empty(), room))
+            for y, (row, _, _) in enumerate(shown[offset:offset + capacity], 2):
+                if y >= height - 2:
+                    break
+                chosen = y - 2 + offset == index
+                screen.addstr(y, 0, fit(archive.text(row, chosen, room), room), curses.A_BOLD if chosen else 0)
+            for y, line in enumerate(detail, height - 2 - len(detail)):
+                screen.addstr(y, 0, line, curses.A_DIM)
+            # A filter longer than the line shows its end, where the typing is.
+            status = message if typing is None else f"/{typing[-max(1, room - 2):]}█"
+            if status and height > 2:
+                screen.addstr(height - 2, 0, fit(status, room), curses.A_BOLD)
+            keys = "Enter filter · Esc cancel" if typing is not None else \
+                ARCHIVE_WIDE_KEYS if room >= len(ARCHIVE_WIDE_KEYS) else ARCHIVE_KEYS
+            screen.addstr(height - 1, 0, fit(keys, room), curses.A_DIM)
+        screen.refresh()
+        screen.timeout(2000)
+        if typing is not None:
+            # Every key is text here, so the letters that move, go back or restore elsewhere can be searched for.
+            try:
+                key = screen.get_wch()
+            except curses.error:
+                idle()
+                continue
+            if key == curses.KEY_RESIZE:
+                screen.clearok(True)
+            elif key == "\x03":
+                return True
+            elif key in ("\n", "\r", curses.KEY_ENTER):
+                archive.apply(typing)
+                typing = None
+            elif key == "\x1b":
+                typing = None
+            elif key in ("\x7f", "\b", curses.KEY_BACKSPACE, curses.KEY_DC):
+                typing = typing[:-1]
+            elif key == "\x15":
+                typing = ""
+            elif isinstance(key, str) and key.isprintable() and len(typing) < ARCHIVE_QUERY_CHARS:
+                typing += key
+            continue
+        key = screen.getch()
+        if key == curses.KEY_RESIZE:
+            screen.clearok(True)
+            continue
+        if key == -1:
+            idle()
+            continue
+        message = ""
+        if key == 3:
+            return True
+        if key == 27 and archive.query:
+            archive.apply("")
+        elif key in (*BACK_KEYS, ord("q")):
+            return False
+        elif key == ord("/"):
+            typing = archive.query
+        elif key == ord("?"):
+            help_page(idle)
+            screen.clearok(True)
+        elif key in (ord("r"), curses.KEY_ENTER, 10, 13):
+            message = ARCHIVE_BROWSE_ONLY
+        elif not shown:
+            continue
+        elif key in (curses.KEY_UP, ord("k"), curses.KEY_DOWN, ord("j")):
+            archive.list.position = index + (-1 if key in (curses.KEY_UP, ord("k")) else 1)
+            archive.list.selected = None
+        elif key in (*LIST_JUMP_KEYS, ord(" ")):
+            on_screen = range(offset, min(len(shown), offset + capacity))
+            archive.list.position = list_jump(curses.KEY_NPAGE if key == ord(" ") else key, index, on_screen, len(shown))
+            archive.list.selected = None
 
 
 def paint_layout_preview(screen, row, lines, offset, capacity, room):
@@ -1287,7 +1454,8 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
                 status = [prompt] if prompt else status_lines
                 for y, line in enumerate(status, height - 1 - len(status)):
                     screen.addstr(y, 0, fit(line, room), curses.A_BOLD)
-            keys = SAVED_CHATS_WIDE_KEYS if room >= len(SAVED_CHATS_WIDE_KEYS) else SAVED_CHATS_KEYS
+            keys = next((keys for keys in (SAVED_CHATS_WIDE_KEYS, SAVED_CHATS_ARCHIVE_KEYS) if room >= len(keys)),
+                        SAVED_CHATS_KEYS)
             screen.addstr(height - 1, 0, fit(keys, room), curses.A_DIM)
         screen.refresh()
         screen.timeout(max(1, int((refresh_at - time.monotonic()) * 1000)))
@@ -1355,6 +1523,10 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
         elif key == ord("S"):
             message = autosave.manual_save(*chats)
             load(True)
+        elif key == ord("A"):
+            if archive_page(screen, chats, refresh, help_page):
+                return True
+            screen.clearok(True)
         elif key == ord("R"):
             if not row or row["kind"] != "session":
                 message = "Select a saved tmux session to restore its layout"
