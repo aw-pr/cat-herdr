@@ -1131,22 +1131,45 @@ def day_label(day, today):
 
 
 def session_rows(plan, vias, owner):
-    """The tmux session rows of a plan, each holding its chat rows, in the order the chats first appear."""
+    """Keep chat order and append informational panes, including sessions with no chats."""
     groups = {}
-    for number, (chat, state) in enumerate(plan["entries"]):
-        name = chat["tmux_session"]
+
+    def session(name):
         if name not in groups:
-            groups[name] = dict(kind="session", key=("session", owner, name), rows=[], plan=plan, chats=[])
-        groups[name]["chats"].append(chat)
-        groups[name]["rows"].append(dict(kind="chat", key=("chat", owner, number), state=state, plan=plan,
-                                         chats=[chat], text=entry_line(chat, state, vias.get(id(chat), ""))))
+            groups[name] = dict(kind="session", key=("session", owner, name), name=name, rows=[], plan=plan, chats=[])
+        return groups[name]
+
+    shown = set()
+    for number, (chat, state) in enumerate(plan["entries"]):
+        group = session(chat["tmux_session"])
+        group["chats"].append(chat)
+        identity = chat["tmux_session"], chat_identity(chat)
+        if identity in shown:
+            continue
+        shown.add(identity)
+        group["rows"].append(dict(kind="chat", key=("chat", owner, number), state=state, plan=plan,
+                                  chats=[chat], text=entry_line(chat, state, vias.get(id(chat), ""))))
+    windows = plan["data"].get("windows")
+    for index, window in enumerate(windows if isinstance(windows, list) else []):
+        if not isinstance(window, dict) or not isinstance(window.get("session"), str) or not window["session"]:
+            continue
+        group = session(window["session"])
+        if not isinstance(window.get("panes"), list) or not isinstance(window.get("window"), str):
+            continue
+        for number, pane in enumerate(window["panes"]):
+            if not isinstance(pane, dict) or "chat" in pane:
+                continue
+            command, folder = pane.get("command"), pane.get("folder")
+            if isinstance(command, str) and isinstance(folder, str):
+                group["rows"].append(dict(kind="shell", key=("shell", owner, index, number), text="shell",
+                                          fields=(window["window"], command, home_path(folder))))
     for name, group in groups.items():
         group["text"] = f"{name}  {chat_count(len(group['chats']))}"
     return list(groups.values())
 
 
 def saves_tree(rows, records, sessions=(), transcripts=None):
-    """The saves of the history as nested rows, newest first: days, their saves, each save's tmux sessions, their chats.
+    """The history as nested rows, newest first: days, saves, tmux sessions, chats and shell panes.
 
     A row is a dict of kind, key, text and rows, the rows under it. Save, session and chat rows
     also hold the plan of their save and the saved chats under them, which is what restore_row takes.
@@ -1162,6 +1185,7 @@ def saves_tree(rows, records, sessions=(), transcripts=None):
         if not days or days[-1]["key"] != ("day", day.isoformat()):
             days.append(dict(kind="day", key=("day", day.isoformat()), text=day_label(day, today), rows=[]))
         plan = restore_plan(rows, records, data, shared)
+        plan["history_path"] = path
         vias = launcher_vias(plan, launchers, sessions)
         save = dict(kind="save", key=("save", path.name), text=save_line(entries, index, "%H:%M"), rows=[],
                     plan=plan, chats=[chat for chat, _ in plan["entries"]])
@@ -1669,29 +1693,58 @@ def build_layout(name, windows):
             raise LayoutError(f"tmux could not reproduce the geometry of {title}")
 
 
-def restore_layout(name, data, dry_run, pane, programs=False):
-    """Rebuild one saved session. Only programs=True starts the recipes of [restore.programs]."""
+def layout_preview(windows):
+    for title, geometry, panes in windows:
+        yield f"  Window {title} ({geometry.width}x{geometry.height})"
+        for folder, chat, program in panes:
+            action = f"resume {chat['provider']} {chat['name']}" if chat else \
+                f"run {program[0]}" if program else "shell"
+            yield f"    {action}  {folder}"
+
+
+def run_layout(name, data, dry_run, pane, programs=False, *, history_path=None):
+    """Validate and optionally build the selected layout. A browser selection pins one dated copy."""
+    def check_source():
+        if history_path is not None and load_save(history_path) != data:
+            raise LayoutError("Selected save missing or changed. Reopen Saved chats.")
+
     building = False
     try:
+        check_source()
         windows = layout_plan(name, data, pane, programs)
         if dry_run:
-            print(f"Session {name}")
-            for title, geometry, panes in windows:
-                print(f"  Window {title} ({geometry.width}x{geometry.height})")
-                for folder, chat, program in panes:
-                    action = f"resume {chat['provider']} {chat['name']}" if chat else \
-                        f"run {program[0]}" if program else "shell"
-                    print(f"    {action}  {folder}")
-            return 0
-        # tmux and the settings can change while the first plan is checked.
+            return windows
+        # tmux, settings and the history can change while the first plan is checked.
         windows = layout_plan(name, data, pane, programs)
+        check_source()
         building = True
         build_layout(name, windows)
     except (LayoutError, OSError, ValueError, RecursionError) as error:
         prefix = f"Restore stopped, check {name} for partial work" if building else "Cannot restore layout"
-        print(f"{prefix}: {error}", file=sys.stderr)
+        raise LayoutError(f"{prefix}: {error}") from error
+    return windows
+
+
+def session_layout(row, pane, *, dry_run):
+    plan = row["plan"]
+    if "history_path" not in plan:
+        raise LayoutError("Recent transcripts have no saved layout")
+    return run_layout(row["name"], plan["data"], dry_run, pane, programs=False, history_path=plan["history_path"])
+
+
+def restore_layout(name, data, dry_run, pane, programs=False):
+    """Rebuild one saved session. Only programs=True starts the recipes of [restore.programs]."""
+    try:
+        windows = run_layout(name, data, dry_run, pane, programs)
+    except LayoutError as error:
+        print(error, file=sys.stderr)
         return 1
-    print(f"Restored {window_count(len(windows))} in detached session {name}")
+    if dry_run:
+        print(f"Session {name}")
+        for line in layout_preview(windows):
+            print(line)
+    else:
+        print(f"Restored {window_count(len(windows))} in detached session {name}")
     return 0
 
 

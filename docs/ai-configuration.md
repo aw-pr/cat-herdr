@@ -79,10 +79,19 @@ window:
 chat. No scrollback, command line or environment is saved. A manual save writes the windows even when no chat is
 running; the automatic save never writes a save without a chat. A window is left out when a folder or program name
 in it holds a tab or a line break. `windows` is absent when tmux cannot list its windows or when one of them lacks a
-layout, a folder or a program name, and the chats are then saved as before. Plain restore and the Saved chats page
-reopen chats only.
+layout, a folder or a program name, and the chats are then saved as before. Plain restore and the
+Saved chats keys `r` and `Enter` on a chat reopen chats only.
 
 ## Rebuilding a saved tmux session
+
+On Saved chats (`s` from Agents), the newest save starts selected. Expand a save to see each session,
+including sessions without chats. A shell row shows the window, command and folder of a non-chat pane.
+It has no action of its own and adds nothing to the chat count.
+
+Select a session heading and press `R` to preview its layout. Press `Esc` to cancel or `y` to recheck
+the same history file and rebuild that session detached. If the save disappears or changes, reopen
+Saved chats to review the available saves. A new save cannot redirect the restore. The dashboard
+always opens shells for non-chat panes, even with entries in `[restore.programs]`.
 
 Use `cat-herdr restore --layout NAME [--from N] [-n|--dry-run]` with one exact saved session name.
 For example, `cat-herdr restore --layout work --from 2 -n` previews the windows, shell folders and chats in

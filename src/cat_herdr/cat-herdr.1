@@ -62,9 +62,11 @@ Press
 .B s
 on the Agents page to open Saved chats, where
 .B S
-saves chats with a tmux pane and
+saves chats and windows,
 .B r
-reopens them.
+reopens chats and
+.B R
+previews a saved session's layout.
 The live tmux preview starts hidden by default.
 Manage lists every tmux session, with or without an agent. Up/Down or
 k/j select a session and its preview follows, Enter jumps to or attaches it,
@@ -371,23 +373,30 @@ save the windows even when no chat is running and say how many. The automatic
 save never writes a save without a chat. A window is left out when a folder or
 program name in it holds a tab or a line break. When tmux cannot list its
 windows, or one of them lacks a layout, a folder or a program name, the save
-holds chats only. Plain restore and the dashboard reopen chats only.
+holds chats only. Plain restore and the dashboard's lowercase
+.B r
+reopen chats only.
 .PP
 Press
 .B s
 on the Agents page to open Saved chats, a tree of days, saves, tmux sessions
-and chats. Up and Down, or
+and panes. The newest save starts selected. Shell rows show the window,
+command and folder of each non-chat pane, including those in sessions
+without chats. They are informational and leave chat counts unchanged.
+Up and Down, or
 .B k
 and
 .BR j ,
-move; Right, Left,
+move.
+.BR H ", " M " and " L
+jump to the top, middle and bottom of the screen. Right, Left,
 .B l
 and
 .B h
 open and close rows.
 .B r
-restores the selected chat, session or save once you press
-.BR y ;
+restores chats under the selected row once you press
+.BR y .
 .B Enter
 on a chat does the same.
 When every chat under the row is already running the page says so
@@ -403,6 +412,19 @@ or
 .B q
 goes back to Agents.
 .PP
+On a saved session heading, press
+.B R
+to preview its layout. Press
+.B Esc
+to cancel or
+.B y
+to recheck that exact save and rebuild the detached session with its splits.
+A missing or changed save, a name in use or a running chat stops the restore.
+For a chat with a configured launcher, use
+.B r
+on the chat. Other panes open shells in their saved folders even when
+[restore.programs] lists the recorded command.
+.PP
 A restored chat reopens with the model, effort and flags it was running with.
 Cat Herdr adds no permission flags or other defaults of its own. To use other
 flags, start your chats through your own launcher, have it mark the tmux pane with
@@ -411,7 +433,9 @@ file; this is optional
 (see docs/ai-configuration.md).
 .PP
 Each chat reopens in a tmux session of its old name and in its old folder. When
-a session of that name already exists, the dashboard asks:
+a session of that name already exists,
+.B r
+offers a choice.
 .B w
 opens the chats in a new window of it,
 .B n

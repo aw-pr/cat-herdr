@@ -2381,7 +2381,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
                     screen, autosave, lambda: saved_chats(take_snapshot()), saved_chats((pages, records, empty)),
                     refresh_at, by_name,
                     lambda idle: show_help(screen, "saves", settings, autometta_available=autometta_available,
-                                           list_views=list_views, idle=idle)):
+                                           list_views=list_views, idle=idle), pane=sys.modules[__name__]):
                 return
             screen.clearok(True)
             message = ""

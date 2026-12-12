@@ -226,16 +226,16 @@ SAVE_HELP = ("Save and restore", (
     ("", "A save also records each tmux window's session, name and layout, and each pane's folder and "
          "program name. S saves them even with no chat running; the automatic save needs a chat. "
          "No scrollback, command line or environment is kept."),
-    ("s", "Open Saved chats: the saves of the past 7 days as a tree of days, saves, tmux sessions and chats."),
-    ("", "There, r restores the selected chat, session or save once you press y, and S saves the chats in tmux now."),
+    ("s", "Open Saved chats to browse the past 7 days of saves by day, save, tmux session and pane."),
+    ("", "There, r restores chats and S saves now. On a saved session, R previews the whole layout. "
+         "Press y to restore or Esc to cancel."),
     ("", "A restored chat reopens with the model, effort and flags it was running with. Cat Herdr adds no "
          "permission flags or other defaults of its own. To use other flags, start chats through your own "
          "launcher and list it under [restore.launchers]; see the configuration guide."),
-    ("", "Each chat reopens in a tmux session of its old name and in its old folder. When a session "
+    ("", "With r each chat reopens in a tmux session of its old name and in its old folder. When a session "
          "of that name already exists, the dashboard names it and asks: w opens the chats in a new window of it, "
          "n restores them under a numbered new name, Esc cancels the whole restore. Nothing already there "
-         "is touched, and a chat that is already running is never opened twice. Window layout and splits "
-         "are not rebuilt."),
+         "is touched, and a chat that is already running is never opened twice."),
     ("", "running: the chat is already open, so it is left alone. no folder: its folder is gone. "
          "no claude, no codex: that program is not on the PATH. A chat in any of those states stays closed."),
     ("", "When the save is stale or missing, cat-herdr restore --from-disk rebuilds the list from recent transcripts."),
@@ -243,23 +243,22 @@ SAVE_HELP = ("Save and restore", (
 SAVED_CHATS_HELP = (
     ("Keys", (
         ("↑ k  ↓ j", "move the selection; PgUp and PgDn move a screen, g and G go to the ends"),
+        ("H  M  L", "jump to the top, middle or bottom of the screen"),
         ("→ l  Enter", "open a day, a save or a tmux session; Enter on a chat restores it"),
         ("← h", "close an open row, or go to the row it sits under"),
-        ("r", "restore the selected chat, tmux session or save; nothing opens until you press y"),
-        ("S", "save the chats in tmux now; the tree shows the new save"),
+        ("r", "restore the selected chat, tmux session or save (chats only). Press y to confirm"),
+        ("R", "preview the selected session's layout. Press y to rebuild it or Esc to cancel"),
+        ("S", "save the chats in tmux now, along with all windows"),
         ("Esc  b  q", "go back to Agents"),
     )),
     ("The tree", (
-        ("", "Saves are kept for 7 days and listed by day, newest first. A save gives its time, whether "
-             "you or the dashboard made it, its chats, and the chats added and removed since the save before."),
-        ("", "A save holds its tmux sessions, and a session its chats: state, provider, the model and "
-             "effort when they were recorded, name and folder. via and a launcher key marks a chat that "
-             "reopens through your launcher."),
-        ("", "r on a session or a save restores every chat under it that is in the open state. "
-             "Nothing to open says why when they are all running."),
-        ("", "Recent transcripts, the last row, is worked out only when you open it: interactive Claude Code "
-             "and Codex chats whose transcripts changed in the last 7 days, grouped by tmux session. "
-             "Names are taken from folders. Nothing opens until you press r and then y."),
+        ("", "Saves are kept for 7 days and listed by day, newest first. Each shows its time, kind, "
+             "chat count and chats added or removed."),
+        ("", "Chat rows show state, provider, model and effort when known, name and folder. "
+             "A via label names the launcher that would reopen the chat."),
+        ("", "r on a session or a save restores every chat under it that is in the open state."),
+        ("", "Open Recent transcripts to find interactive Claude Code and Codex chats from the last "
+             "7 days, grouped by folder name. Use r then y to restore chats."),
     )),
     ("States", (
         ("open", "will open on r, in a tmux session of its old name and in its old folder; when a "
@@ -269,7 +268,14 @@ SAVED_CHATS_HELP = (
         ("no claude", "claude is not on the PATH, so it is not opened"),
         ("no codex", "codex is not on the PATH, so it is not opened"),
         ("", "States are worked out when the page opens and again before a restore. Nothing already "
-             "in tmux is typed into, restarted or closed. Window layout and splits are not rebuilt."),
+             "in tmux is typed into, restarted or closed."),
+    )),
+    ("Whole sessions", (
+        ("", "Shell rows show the window, command and folder for information only. They add no chats "
+             "to the count. R works even on a session with only shells."),
+        ("", "R checks the same save again before creating a detached session. Chats resume once. "
+             "Other panes open shells in their saved folders. Recorded programs never run here. "
+             "The name must be free and the chats stopped. For a configured launcher, use r on the chat."),
     )),
 )
 AGENTS_HELP = (
@@ -1169,16 +1175,44 @@ class SavedChatsTree:
         self.offset = max(0, min(self.offset, index, total - capacity), index - capacity + 1)
         return self.offset
 
-    def text(self, row, depth, selected):
+    def text(self, row, depth, selected, room):
         fold = "" if not (row.get("rows") or row.get("lazy")) else "▾ " if self.is_open(row) else "▸ "
-        return f"{'›' if selected else ' '} {'  ' * depth}{fold}{row['text']}"
+        label = f"{'›' if selected else ' '} {'  ' * depth}{fold}{row['text']}"
+        if row["kind"] != "shell":
+            return label
+        fields = list(map(printable, row["fields"]))
+        # Share spare columns from short fields so a long command cannot hide the folder.
+        available = room - len(label) - 2 * len(fields)
+        sizes = [sum(map(cell_width, field)) for field in fields]
+        for i, column in enumerate(sorted(range(len(fields)), key=sizes.__getitem__)):
+            width = max(1, available // (len(fields) - i))
+            fields[column] = fit(fields[column], width)
+            available -= min(sizes[column], width)
+        return "  ".join([label, *fields])
 
 
 SAVED_CHATS_EMPTY = "No saves yet · S saves the chats in tmux"
-SAVED_CHATS_KEYS = "r restore · S save · ↑↓ move · →← open, close · ? Help · Esc back"
+SAVED_CHATS_KEYS = "r restore · S save · R layout · ? Help · Esc back"
+SAVED_CHATS_WIDE_KEYS = SAVED_CHATS_KEYS + " · ↑↓ move · →← open, close"
+LAYOUT_PROMPT = "Restore layout? y yes · Esc no"
 
 
-def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, help_page):
+def paint_layout_preview(screen, row, lines, offset, capacity, room):
+    title = f"Saved chats · {row['plan']['history_path'].stem}"
+    screen.addstr(0, 0, fit(title, room), curses.A_BOLD)
+    label = f"› {row['name']}"
+    if not paint_row_prompt(screen, 2, label, LAYOUT_PROMPT, room, curses.A_BOLD):
+        screen.addstr(2, 0, fit(label, room), curses.A_BOLD)
+        screen.addstr(1, 0, LAYOUT_PROMPT, curses.A_BOLD)
+    for y, line in enumerate(lines[offset:offset + capacity], 3):
+        screen.addstr(y, 0, fit(line, room))
+    hint = "Non-chat panes open shells"
+    if len(lines) > capacity:
+        hint += f" · ↑↓ scroll {offset + 1}–{offset + capacity}/{len(lines)}"
+    screen.addstr(capacity + 3, 0, fit(hint, room), curses.A_DIM)
+
+
+def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, help_page, *, pane=None):
     """The Saved chats page, open until a back key. Returns True when the dashboard is to quit.
 
     `chats` is the (rows, records) the calling dashboard holds, `snapshot` takes its next pair and
@@ -1188,7 +1222,10 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
     tree = SavedChatsTree()
     sessions = set(sessions)
     message = error = ""
-    asking = choosing = None
+    asking = choosing = layout = None
+    layout_offset = 0
+    if pane is None:
+        pane = sys.modules[__name__]
 
     def refresh():
         nonlocal chats, refresh_at, error
@@ -1209,10 +1246,20 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
         index = tree.index(shown)
         height, width = screen.getmaxyx()
         room = max(1, width - 1)
-        capacity = max(1, height - 4)
+        status_lines = wrap_detail(error or message, room, min(3, max(1, height - 4)), words=True)
+        capacity = max(1, height - 4 - max(0, len(status_lines) - 1))
         offset = tree.scroll(index, capacity, len(shown))
         screen.erase()
-        if width > 1 and height > 1:
+        if layout:
+            row, lines = layout
+            last = max(0, len(lines) - capacity)
+            layout_offset = min(last, max(0, layout_offset))
+            can_confirm = room >= len(LAYOUT_PROMPT) and height >= 5
+            if can_confirm:
+                paint_layout_preview(screen, row, lines, layout_offset, capacity, room)
+            elif width > 1 and height > 1:
+                screen.addstr(0, 0, fit("Enlarge window · Esc cancel", room), curses.A_BOLD)
+        elif width > 1 and height > 1:
             screen.addstr(0, 0, fit("Saved chats", room), curses.A_BOLD)
             top = 2
             if not any(day["kind"] == "day" for day in tree.days) and height > 4:
@@ -1231,15 +1278,17 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
                 chosen = y - top + offset == index
                 style = curses.A_BOLD if chosen or row["kind"] == "day" else \
                     curses.A_DIM if row.get("state", "open") != "open" else 0
-                text = printable(tree.text(row, depth, chosen))
+                text = tree.text(row, depth, chosen, room)
                 if chosen and prompt and paint_row_prompt(screen, y, text, prompt, room, style):
                     beside_row = True
                 else:
                     screen.addstr(y, 0, fit(text, room), style)
-            status = "" if beside_row else prompt or error or message
-            if status and height > 2:
-                screen.addstr(height - 2, 0, fit(status, room), curses.A_BOLD)
-            screen.addstr(height - 1, 0, fit(SAVED_CHATS_KEYS, room), curses.A_DIM)
+            if not beside_row and height > 2:
+                status = [prompt] if prompt else status_lines
+                for y, line in enumerate(status, height - 1 - len(status)):
+                    screen.addstr(y, 0, fit(line, room), curses.A_BOLD)
+            keys = SAVED_CHATS_WIDE_KEYS if room >= len(SAVED_CHATS_WIDE_KEYS) else SAVED_CHATS_KEYS
+            screen.addstr(height - 1, 0, fit(keys, room), curses.A_DIM)
         screen.refresh()
         screen.timeout(max(1, int((refresh_at - time.monotonic()) * 1000)))
         key = screen.getch()
@@ -1251,6 +1300,24 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
         error = message = ""
         if key == 3:
             return True
+        if layout:
+            if key == ord("y") and can_confirm:
+                layout = None
+                try:
+                    windows = saved.session_layout(row, pane, dry_run=False)
+                except saved.LayoutError as failure:
+                    message = str(failure)
+                else:
+                    sessions.add(row["name"])
+                    message = f"Restored {saved.window_count(len(windows))} in detached session {row['name']}"
+                    load(False)
+            elif key in (*BACK_KEYS, ord("q")):
+                layout, message = None, "Restore cancelled"
+            elif key in (curses.KEY_UP, ord("k"), curses.KEY_DOWN, ord("j")):
+                layout_offset += -1 if key in (curses.KEY_UP, ord("k")) else 1
+            elif key in PAGE_KEYS:
+                layout_offset = page_offset(key, layout_offset, capacity, last)
+            continue
         if choosing:
             name = choosing["clashes"][len(choosing["renames"])]
             if key == 27:
@@ -1288,6 +1355,17 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
         elif key == ord("S"):
             message = autosave.manual_save(*chats)
             load(True)
+        elif key == ord("R"):
+            if not row or row["kind"] != "session":
+                message = "Select a saved tmux session to restore its layout"
+            else:
+                try:
+                    windows = saved.session_layout(row, pane, dry_run=True)
+                except saved.LayoutError as failure:
+                    message = str(failure)
+                else:
+                    layout = row, list(saved.layout_preview(windows))
+                    layout_offset = 0
         elif key == ord("r") or (row and row.get("kind") == "chat" and key in (curses.KEY_ENTER, 10, 13)):
             if row and saved.restorable(row):
                 asking = row
