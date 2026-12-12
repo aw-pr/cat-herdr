@@ -210,7 +210,8 @@ class SavedTreeTests(SavesCase):
                              (("web", "nope", "gone", "nope"), "No saved chat named nope\nNo saved chat named gone\n")):
             with self.subTest(names=names):
                 self.assertEqual(self.command(*names), (1, "", lines, []))
-        usage = "usage: cat-herdr restore [-n] [--from N] [name...] | --from-disk [--pick N,...]\n"
+        usage = ("usage: cat-herdr restore [-n] [--from N] [name...] | --from-disk [--pick N,...]"
+                 " | --layout NAME [--from N] [-n|--dry-run]\n")
         for args in (("--bogus",), ("web", "-x"), ("--from",)):
             with self.subTest(args=args):
                 self.assertEqual(self.command(*args), (2, "", usage, []))

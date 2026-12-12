@@ -79,8 +79,25 @@ window:
 chat. No scrollback, command line or environment is saved. A manual save writes the windows even when no chat is
 running; the automatic save never writes a save without a chat. A window is left out when a folder or program name
 in it holds a tab or a line break. `windows` is absent when tmux cannot list its windows or when one of them lacks a
-layout, a folder or a program name, and the chats are then saved as before. Restore reopens chats only and does not
-use `windows` yet.
+layout, a folder or a program name, and the chats are then saved as before. Plain restore and the Saved chats page
+reopen chats only.
+
+## Rebuilding a saved tmux session
+
+Use `cat-herdr restore --layout NAME [--from N] [-n|--dry-run]` with one exact saved session name.
+For example, `cat-herdr restore --layout work --from 2 -n` previews the windows, shell folders and chats in
+the second save listed by `cat-herdr saves`. Omit `--from 2` for the current save. Do not add chat names,
+`--from-disk` or `--pick`.
+
+Remove `-n` to create the session detached. Cat Herdr uses the saved window order, names, dimensions and
+splits. A linked pane resumes its chat once with the built-in provider command, allowed flags and folder
+from the chat record. Each other pane starts a shell in its pane folder. The recorded program name is
+informational. A session with only shells works too.
+
+The session name must be unused. Both preview and restore check the layout, chat links, settings, folders,
+running chats and provider availability. If a chat matches a configured launcher, use
+`cat-herdr restore CHAT_NAME` for that chat, adding the same `--from N` if needed. The launcher builds its
+own session. If creation fails partway through, Cat Herdr stops and leaves the new work available to inspect.
 
 ## Reopening chats through your own launcher
 

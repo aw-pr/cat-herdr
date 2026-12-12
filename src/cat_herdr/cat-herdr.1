@@ -16,6 +16,10 @@ cat-herdr \- list running agent sessions and what each one is doing
 .RB [ \-\-from\ N ]
 .RI [ name ...]
 .br
+.B cat-herdr restore \-\-layout NAME
+.RB [ \-\-from\ N ]
+.RB [ \-n | \-\-dry\-run ]
+.br
 .B cat-herdr saves
 .br
 .B cat-herdr \-\-version
@@ -204,6 +208,17 @@ and numbers separated by commas, open those chats as
 .B cat-herdr restore
 does. Names are taken from folders. Exits 1 with "No recent chats found" when there are none.
 .TP
+.BR "cat-herdr restore" " \-\-layout NAME [\-\-from N] [\-n|\-\-dry\-run]"
+Rebuild one detached tmux session by its exact saved name. Use the current save
+or save N from
+.BR "cat-herdr saves" .
+With
+.B \-n
+or
+.B \-\-dry\-run
+list the windows, shell folders and chat actions without opening anything.
+Use separately from chat names, transcript searches and picks.
+.TP
 .B cat-herdr saves
 List the saves kept for 7 days, newest first. With
 .B \-\-from N
@@ -350,8 +365,7 @@ save the windows even when no chat is running and say how many. The automatic
 save never writes a save without a chat. A window is left out when a folder or
 program name in it holds a tab or a line break. When tmux cannot list its
 windows, or one of them lacks a layout, a folder or a program name, the save
-holds chats only. Restore reopens chats only; it does not use the saved windows
-yet.
+holds chats only. Plain restore and the dashboard reopen chats only.
 .PP
 Press
 .B s
@@ -398,7 +412,7 @@ opens the chats in a new window of it,
 uses a numbered new name, and
 .B Esc
 cancels. Nothing already there is touched, and a chat that is already running
-is never opened twice. Window layout and splits are not rebuilt. On the command line such a chat opens in a new window,
+is never opened twice. With plain command-line restore such a chat opens in a new window,
 with a warning. A chat that is
 .IR running ,
 has
@@ -429,6 +443,15 @@ and after it
 .BR "cat-herdr restore" ;
 if the dashboard was running, it saved on shutdown and there is nothing to do
 beforehand.
+.PP
+.B cat-herdr restore \-\-layout NAME
+recreates the windows in order with their saved names, sizes and splits.
+Each linked chat resumes once in its chat folder. Other panes open a shell
+in the saved pane folder. Recorded programs never run.
+The session name must be free, the layout and settings valid, folders and
+providers available, and the chats stopped. If a configured launcher matches,
+use single-chat restore with the chat name so the launcher can build its own
+session. On failure the command exits 1 and leaves any new work in place.
 .SS Chat usage
 The selected Claude or Codex chat shows total tokens and any recorded
 percentage of context left. At 64 columns or wider the Agents list also

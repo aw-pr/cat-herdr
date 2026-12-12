@@ -293,9 +293,9 @@ def save_path():
     return native.db_path().with_name("saved-chats.json")
 
 
-def run_tmux(*words):
+def run_tmux(*words, **options):
     try:
-        return subprocess.run(["tmux", *words], capture_output=True, text=True)
+        return subprocess.run(["tmux", *words], capture_output=True, text=True, **options)
     except OSError:
         return None
 
@@ -763,11 +763,14 @@ def load_save(path):
     return data
 
 
-def saved_entries(data):
+def valid_saved_chat(chat):
     fields = ("session_id", "tmux_session", "folder", "name")
-    return [chat for chat in data.get("chats", ())
-             if isinstance(chat, dict) and chat.get("provider") in ("claude", "codex")
-             and all(isinstance(chat.get(field), str) and (chat[field] or field == "name") for field in fields)]
+    return (isinstance(chat, dict) and chat.get("provider") in ("claude", "codex")
+            and all(isinstance(chat.get(field), str) and (chat[field] or field == "name") for field in fields))
+
+
+def saved_entries(data):
+    return [chat for chat in data.get("chats", ()) if valid_saved_chat(chat)]
 
 
 def read_save(data=None):
@@ -1342,19 +1345,340 @@ def from_disk_command(plan, pick, dry_run):
     return print_restore(choose(plan, [entries[number - 1][0] for number in pick]))
 
 
+class LayoutError(Exception):
+    pass
+
+
+def legacy_layout(layout):
+    """Read a checksummed tmux layout into the same cells as the JSON format."""
+    match = LAYOUT_CHECKSUM.fullmatch(layout)
+    if not match:
+        raise LayoutError("missing tmux layout checksum")
+    text = match[1]
+    checksum = 0
+    for char in text:
+        checksum = ((checksum >> 1) + ((checksum & 1) << 15) + ord(char)) & 0xffff
+    if layout[:4] != f"{checksum:04x}":
+        raise LayoutError("invalid tmux layout checksum")
+
+    header = re.compile(r"([0-9]+)x([0-9]+),([0-9]+),([0-9]+)(?:,([0-9]+)|([\{\[]))")
+
+    def cell(pos):
+        found = header.match(text, pos)
+        if not found:
+            raise LayoutError("invalid tmux layout cell")
+        w, h, x, y, ident, opening = found.groups()
+        node = dict(w=int(w), h=int(h), x=int(x), y=int(y))
+        pos = found.end()
+        if ident is not None:
+            return dict(node, t="p", I="%" + ident), pos
+        axis, closing = ("h", "}") if opening == "{" else ("v", "]")
+        children = []
+        while True:
+            child, pos = cell(pos)
+            children.append(child)
+            if text[pos:pos + 1] == closing:
+                return dict(node, t=axis, c=children), pos + 1
+            if text[pos:pos + 1] != ",":
+                raise LayoutError("unterminated tmux layout")
+            pos += 1
+
+    root, end = cell(0)
+    if end != len(text):
+        raise LayoutError("trailing text in tmux layout")
+    return root
+
+
+class Geometry(NamedTuple):
+    width: int
+    height: int
+    splits: list
+
+
+def layout_geometry(layout, count):
+    """Validate the entire tree and translate its cuts to pane ordinals, never saved tmux targets."""
+    if not isinstance(layout, str) or not layout.strip():
+        raise LayoutError("missing tmux layout")
+    native_json = layout.lstrip().startswith("{")
+    ids = set()
+    indices = []
+
+    def visit(node, x, y):
+        if not isinstance(node, dict) or any(type(node.get(k)) is not int for k in ("w", "h", "x", "y")):
+            raise LayoutError("invalid tmux layout dimensions")
+        w, h, axis = node["w"], node["h"], node.get("t")
+        if (node["x"], node["y"]) != (x, y) or not (1 <= w <= 10000 and 1 <= h <= 10000):
+            raise LayoutError("invalid tmux layout size or position")
+        if axis == "p":
+            ident = node.get("I")
+            if "c" in node or not isinstance(ident, str) or not re.fullmatch(r"%[0-9]+", ident) or ident in ids:
+                raise LayoutError("invalid or duplicate layout pane")
+            ids.add(ident)
+            if native_json:
+                index = node.get("i")
+                if type(index) is not int or index < 0 or (indices and index != indices[-1] + 1):
+                    raise LayoutError("invalid layout pane order")
+                indices.append(index)
+            return []
+        children = node.get("c")
+        if axis not in ("h", "v") or not isinstance(children, list) or len(children) < 2:
+            raise LayoutError("invalid tmux split")
+        # Cut off each remaining group before subdividing the child on its left or above it.
+        horizontal = axis == "h"
+        remaining = w if horizontal else h
+        cuts, nested = [], []
+        for index, child in enumerate(children):
+            first = len(ids)
+            nested.extend(visit(child, x, y))
+            if (horizontal and child["h"] != h) or (not horizontal and child["w"] != w):
+                raise LayoutError("misaligned tmux split")
+            size = child["w"] if horizontal else child["h"]
+            remaining -= size
+            if index + 1 < len(children):
+                remaining -= 1
+                cuts.append((first, len(ids), "-" + axis, remaining))
+                if horizontal:
+                    x += size + 1
+                else:
+                    y += size + 1
+        if remaining:
+            raise LayoutError("tmux split sizes do not fill the window")
+        return cuts + nested
+
+    try:
+        if native_json:
+            saved = json.loads(layout)
+            if type(saved.get("V")) is not int or saved["V"] != 2:
+                raise LayoutError("unsupported tmux layout version")
+            root = saved.get("L")
+        else:
+            root = legacy_layout(layout)
+        splits = visit(root, 0, 0)
+    except (ValueError, RecursionError) as error:
+        raise LayoutError("malformed tmux layout") from error
+    if len(ids) != count:
+        raise LayoutError("layout pane count does not match saved panes")
+    return Geometry(root["w"], root["h"], splits)
+
+
+class LayoutPane(NamedTuple):
+    folder: str
+    chat: dict | None
+
+
+class LayoutWindow(NamedTuple):
+    name: str
+    geometry: Geometry
+    panes: list
+
+
+def layout_word(value):
+    # A trailing semicolon is a tmux command separator even in a separate argv element.
+    return isinstance(value, str) and value.isprintable() and not value.endswith(";")
+
+
+def layout_windows(name, data):
+    if not re.fullmatch(r"\w[\w -]*", name) or name != name.strip():
+        raise LayoutError("unsafe tmux session name")
+    windows = data.get("windows")
+    if not isinstance(windows, list) or not windows:
+        raise LayoutError("no saved windows, choose a save with a tmux layout")
+    chats = {}
+    for chat in data["chats"]:
+        if not isinstance(chat, dict) or chat.get("tmux_session") != name:
+            continue
+        if not valid_saved_chat(chat) or not native.identifier(chat["session_id"]) \
+                or chat["session_id"].startswith("-") or not chat["name"].isprintable():
+            raise LayoutError("invalid saved chat identity")
+        mark = chat_mark(chat)
+        if mark in chats:
+            raise LayoutError(f"duplicate saved chat {mark}")
+        launch = chat_launch(chat)
+        if chat.get("launch", []) != launch or any(not layout_word(word) for word in launch) \
+                or launch != launch_flags(chat["provider"], [chat["provider"], *launch]):
+            raise LayoutError(f"invalid saved launch flags for {mark}")
+        chats[mark] = chat
+
+    selected = []
+    for window in windows:
+        if not isinstance(window, dict) or not isinstance(window.get("session"), str):
+            raise LayoutError("invalid saved window record")
+        if window["session"] != name:
+            continue
+        title, panes = window.get("window"), window.get("panes")
+        if not layout_word(title) or not title.strip() or ";" in title or "#" in title:
+            raise LayoutError("unsafe tmux window name")
+        if not isinstance(panes, list) or not panes:
+            raise LayoutError(f"no panes saved for {title}")
+        geometry = layout_geometry(window.get("layout"), len(panes))
+        actions = []
+        for item in panes:
+            if not isinstance(item, dict) or not isinstance(item.get("command"), str) or not item["command"]:
+                raise LayoutError(f"invalid saved pane in {title}")
+            chat = None
+            if "chat" in item:
+                ref = item["chat"]
+                if not isinstance(ref, str) or ref not in chats:
+                    raise LayoutError(f"unknown or repeated chat reference in {title}")
+                chat = chats.pop(ref)
+            folder = chat["folder"] if chat else item.get("folder")
+            if not layout_word(folder) or not os.path.isabs(folder):
+                raise LayoutError(f"invalid folder in {title}")
+            actions.append(LayoutPane(folder, chat))
+        selected.append(LayoutWindow(title, geometry, actions))
+    if not selected:
+        raise LayoutError(f"no saved layout for session {name}")
+    if chats:
+        raise LayoutError(f"no pane for saved chat {next(iter(chats))}")
+    return selected
+
+
+def layout_tmux(*words, allow_absent=False):
+    try:
+        done = run_tmux(*words, timeout=INVENTORY_TIMEOUT, env=utf8_client_environment())
+    except subprocess.TimeoutExpired as error:
+        raise LayoutError(f"tmux {words[0]} timed out") from error
+    if done is None:
+        raise LayoutError(f"could not run tmux {words[0]}")
+    if done.returncode:
+        reason = last_line(done.stderr)
+        if allow_absent and (reason.startswith("no server running on ") or
+                             reason.startswith("error connecting to ") and reason.endswith("(No such file or directory)")):
+            return ""
+        raise LayoutError(f"tmux {words[0]} failed: {reason or done.returncode}")
+    return done.stdout.rstrip("\n")
+
+
+def check_layout(name, windows, pane):
+    try:
+        settings = config.load_settings(config.config_path())
+    except config.ConfigError as error:
+        raise LayoutError(f"check configuration with cat-herdr config --check: {error}") from error
+    chats = []
+    for window in windows:
+        for folder, chat in window.panes:
+            if not os.path.isdir(folder) or not os.access(folder, os.X_OK):
+                raise LayoutError(f"folder unavailable: {folder}")
+            if chat:
+                found = chat_launcher(chat, settings.launchers if settings else ())
+                if found:
+                    raise LayoutError(f"{chat['name']} uses launcher {found[0]}, use single-chat restore instead")
+                chats.append(chat)
+    if chats:
+        rows, records, _ = pane.session_snapshot(pane.dashboard_settings().cctop)
+    template = "#{session_name}\t#{pane_id}\t#{" + MARK + "}"
+    live = layout_tmux("list-panes", "-a", "-F", template, allow_absent=True)
+    marks = {}
+    for line in live.splitlines():
+        fields = line.split("\t")
+        if len(fields) != 3:
+            raise LayoutError("cannot verify live tmux sessions and chat marks")
+        session, pane_id, mark = fields
+        if session == name:
+            raise LayoutError(f"session {name} already exists, choose a different session or restore individual chats")
+        marks[pane_id] = mark.strip()
+    if chats:
+        selected = dict(chats=chats)
+        shared = dict(current=selected, marks=marks, marked=set(marks.values()))
+        for chat, state in restore_plan(rows, records, selected, shared)["entries"]:
+            if state != "open":
+                raise LayoutError(f"cannot resume {chat_mark(chat)}: {state}")
+
+
+def create_layout_pane(action, *words):
+    folder, chat = action
+    if chat:
+        command = open_command(chat)
+    else:
+        # Omitting the command can run a program from tmux's default-command option.
+        shell = os.environ.get("SHELL", "")
+        command = [shell if layout_word(shell) and os.path.isabs(shell) and os.access(shell, os.X_OK) else "/bin/sh", "-l"]
+    # tmux expands formats in -c. A saved path must remain literal.
+    result = layout_tmux(*words, "-d", "-P", "-F", "#{session_id} #{window_id} #{pane_id}",
+                         "-c", folder.replace("#", "##"), *command)
+    if not re.fullmatch(r"\$[0-9]+ @[0-9]+ %[0-9]+", result):
+        raise LayoutError(f"tmux {words[0]} did not return new pane coordinates")
+    session, window, pane = result.split()
+    if chat:
+        layout_tmux("set-option", "-p", "-t", pane, MARK, chat_mark(chat))
+        # An immediately failing provider can close its pane after tmux reports success.
+        time.sleep(1)
+        if layout_tmux("display-message", "-p", "-t", pane, "#{pane_id} #{pane_dead}") != f"{pane} 0":
+            raise LayoutError(f"chat {chat_mark(chat)} exited during restore")
+    return session, window, pane
+
+
+def build_layout(name, windows):
+    session = None
+    for title, geometry, panes in windows:
+        size = ["-x", str(geometry.width), "-y", str(geometry.height)]
+        if session is None:
+            session, window, first = create_layout_pane(panes[0], "new-session", "-s", name, "-n", title, *size)
+        else:
+            owner, window, first = create_layout_pane(panes[0], "new-window", "-t", session + ":", "-n", title)
+            if owner != session:
+                raise LayoutError(f"session changed while opening {title}")
+            layout_tmux("resize-window", "-t", window, *size)
+        created = {0: first}
+        for target, index, direction, length in geometry.splits:
+            owner, parent, new = create_layout_pane(panes[index], "split-window", "-t", created[target],
+                                                    direction, "-l", str(length))
+            if (owner, parent) != (session, window) or new in created.values():
+                raise LayoutError(f"window changed while splitting {title}")
+            created[index] = new
+        live = layout_tmux("list-panes", "-t", window, "-F", "#{pane_id} #{pane_dead}").splitlines()
+        if live != [f"{created[index]} 0" for index in range(len(panes))]:
+            raise LayoutError(f"panes changed while restoring {title}")
+        layout = layout_tmux("display-message", "-p", "-t", first, "#{window_layout}")
+        if layout_geometry(layout, len(panes)) != geometry:
+            raise LayoutError(f"tmux could not reproduce the geometry of {title}")
+
+
+def restore_layout(name, data, dry_run, pane):
+    building = False
+    try:
+        windows = layout_windows(name, data)
+        check_layout(name, windows, pane)
+        if dry_run:
+            print(f"Session {name}")
+            for title, geometry, panes in windows:
+                print(f"  Window {title} ({geometry.width}x{geometry.height})")
+                for folder, chat in panes:
+                    action = f"resume {chat['provider']} {chat['name']}" if chat else "shell"
+                    print(f"    {action}  {folder}")
+            return 0
+        check_layout(name, windows, pane)
+        building = True
+        build_layout(name, windows)
+    except (LayoutError, OSError, ValueError, RecursionError) as error:
+        prefix = f"Restore stopped, check {name} for partial work" if building else "Cannot restore layout"
+        print(f"{prefix}: {error}", file=sys.stderr)
+        return 1
+    print(f"Restored {window_count(len(windows))} in detached session {name}")
+    return 0
+
+
+class LayoutRequest(NamedTuple):
+    dry_run: bool
+    source: str | None
+    name: str
+
+
 def restore_options(args):
-    """(dry_run, from_text, names, from_disk, pick) or None when the arguments are not valid.
+    """LayoutRequest, (dry_run, from_text, names, from_disk, pick) or None for invalid arguments.
 
     pick is the list of --pick numbers, None when there is no --pick.
     """
     dry_run, source, names, rest = False, None, [], list(args)
-    from_disk, pick = False, None
+    from_disk, pick, layout = False, None, None
     while rest:
         word = rest.pop(0)
         if word in ("-n", "--dry-run"):
             dry_run = True
         elif word == "--from" and rest and source is None:
             source = rest.pop(0)
+        elif word == "--layout" and rest and layout is None and not rest[0].startswith("-"):
+            layout = rest.pop(0)
         elif word == "--from-disk" and not from_disk:
             from_disk = True
         elif word == "--pick" and rest and pick is None:
@@ -1367,26 +1691,35 @@ def restore_options(args):
             names.append(word)
     if pick is not None and not from_disk or from_disk and (source is not None or names):
         return None
+    if layout is not None:
+        return LayoutRequest(dry_run, source, layout) if layout and not names and not from_disk else None
     return dry_run, source, names, from_disk, pick
 
 
 def restore_command(args, pane):
     options = restore_options(args)
     if options is None:
-        print("usage: cat-herdr restore [-n] [--from N] [name...] | --from-disk [--pick N,...]", file=sys.stderr)
+        print("usage: cat-herdr restore [-n] [--from N] [name...] | --from-disk [--pick N,...]"
+              " | --layout NAME [--from N] [-n|--dry-run]", file=sys.stderr)
         return 2
-    args, source, names = ["-n"] if options[0] else [], options[1], options[2]
-    if options[3]:
-        rows, records, _ = pane.session_snapshot(pane.dashboard_settings().cctop)
-        return from_disk_command(transcript_plan(rows, records), options[4], options[0])
+    dry_run, source = options[:2]
     entry = None
     if source is not None:
         entries = history_entries()
-        if not (source.isascii() and source.isdigit() and 1 <= int(source) <= len(entries)):
+        try:
+            number = int(source) if source.isascii() and source.isdigit() else 0
+        except ValueError:
+            number = 0
+        if not 1 <= number <= len(entries):
             print(f"No save {source} \u00b7 cat-herdr saves lists them", file=sys.stderr)
             return 1
-        entry = entries[int(source) - 1][1]
+        entry = entries[number - 1][1]
+    if isinstance(options, LayoutRequest):
+        return restore_layout(options.name, entry if entry is not None else load_save(save_path()), dry_run, pane)
+    names, from_disk, pick = options[2:]
     rows, records, _ = pane.session_snapshot(pane.dashboard_settings().cctop)
+    if from_disk:
+        return from_disk_command(transcript_plan(rows, records), pick, dry_run)
     plan = restore_plan(rows, records, entry)
     chats, unknown = named_chats(plan, names) if names else (None, [])
     for name in unknown:
@@ -1397,7 +1730,7 @@ def restore_command(args, pane):
         print("No saved chats", file=sys.stderr)
         return 1
     plan = choose(plan, chats)
-    if args:
+    if dry_run:
         sessions = session_names() if openable(plan) else set()
         vias = launcher_vias(plan, sessions=sessions)
         for chat, state in plan["entries"]:
