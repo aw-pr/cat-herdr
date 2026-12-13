@@ -1587,7 +1587,7 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(pane.draw(empty, [], 0, {}, "", "No Autometta runs", {}, quiet, "runs")[0], {})
                 frame = painted(empty, 60)
                 self.assertEqual(frame[1], "No Autometta runs")
-                self.assertEqual(frame[11], "? Help  m:manage r/a q")
+                self.assertEqual(frame[11], "? Help  m:manage  Esc back  r/a/o q")
 
     def test_runs_page_tree_updates_on_refresh_and_folds(self):
         curses = als_pane.curses
@@ -3811,7 +3811,7 @@ class PopupJumpTests(unittest.TestCase):
             for variable, asked in (("/tmp/own,1,0", []), ("", [("tmux", "display-message", "-p", "#{socket_path}")])):
                 tmux = RecordingTmux(socket="/tmp/own")
                 with self.subTest(module=pane.__name__, TMUX=variable), patch.dict(os.environ, TMUX=variable):
-                    self.assertEqual(self.manage(pane, tmux), "? Help  Esc back  x close ↵ jump q")
+                    self.assertEqual(self.manage(pane, tmux), "? Help  Esc back  ↑↓ move  ↵ jump  x close  q quit")
                     self.assertEqual(tmux.calls, [
                         ["tmux", "-V"],
                         *map(list, asked),
@@ -3925,6 +3925,72 @@ class PopupJumpTests(unittest.TestCase):
 
 PANES = (als_pane, packaged_pane)
 LONG_REPLY = "\n".join(f"Reply line {n}." for n in range(90))
+
+
+class FooterHintTests(unittest.TestCase):
+    """The footer lists every key that acts now when the row has room, and shortens as it narrows."""
+
+    def footer(self, pane, width, selected=0):
+        rows = chat_rows(1, ("loose",))
+        pages = dict(agents=rows, runs=[], alerts=[], failures=[])
+        frame = list_frame(pane, rows, selected, pages, (12, width), no_tmux_hint="u:hide no tmux")
+        return frame["lines"][11]
+
+    def test_a_wide_footer_names_every_key_and_a_narrow_one_stays_on_one_row(self):
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                wide = self.footer(pane, 200)
+                for hint in ("u:hide no tmux", "? Help", "↑↓ move", "↵ jump", "→ preview", "n:split", "m:manage",
+                             "s:saved", "1-9 node", "r:runs", "a:alerts", "o:notices", "q:quit"):
+                    self.assertIn(hint, wide)
+                middle = self.footer(pane, 100)
+                self.assertIn("n:split", middle)
+                self.assertNotIn("o:notices", middle)
+                self.assertIn("r/a/o q", middle)
+                for width in (20, 34, 56, 80, 100, 200):
+                    self.assertLessEqual(len(self.footer(pane, width)), width - 1)
+
+    def test_restore_leads_the_footer_at_every_width(self):
+        rows = chat_rows(1, ())
+        pages = dict(agents=rows, runs=[], alerts=[], failures=[])
+        for pane in PANES:
+            for width in (64, 100, 200):
+                with self.subTest(module=pane.__name__, width=width):
+                    frame = list_frame(pane, rows, 0, pages, (12, width), no_tmux_hint="u:hide no tmux",
+                                       restore_hint="s:restore 2")
+                    self.assertTrue(frame["lines"][11].startswith("s:restore 2"))
+
+    def test_card_alerts_and_notices_footers_grow_with_the_width(self):
+        alert = dict(kind="failed", repo="/west/service", stage="42", summary="x", created_at="2026-12-01T00:00:00Z")
+        screens = (
+            ("card", lambda pane, screen: pane.draw_card(screen, "42", "done", ["line"], 0, {}, "")),
+            ("alerts", lambda pane, screen: pane.draw_alerts(screen, [alert], 0, {}, "")),
+            ("notices", lambda pane, screen: pane.draw_notices(screen, [alert], 0, {}, "")),
+        )
+        for pane in PANES:
+            for name, draw in screens:
+                footers = {}
+                for width in (30, 60, 200):
+                    screen = Mock()
+                    screen.getmaxyx.return_value = (12, width)
+                    with patch.object(pane, "card_viewer", return_value="vim"):
+                        draw(pane, screen)
+                    footers[width] = painted(screen, width)[11]
+                with self.subTest(module=pane.__name__, screen=name):
+                    self.assertIn("q quit", footers[200])
+                    self.assertIn("o:", footers[200])
+                    self.assertNotIn("·  ·", footers[200])
+                    self.assertNotIn("    ", footers[200])
+                    self.assertNotIn("o:", footers[60])
+                    self.assertLessEqual(len(footers[30]), 29)
+
+    def test_a_chat_without_a_pane_offers_neither_jump_nor_split(self):
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                loose = self.footer(pane, 200, selected=1)
+                self.assertIn("↵ tmux", loose)
+                for hint in ("jump", "preview", "n:split"):
+                    self.assertNotIn(hint, loose.replace("1-9 node", ""))
 
 
 class ListSpaceTests(unittest.TestCase):

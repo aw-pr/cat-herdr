@@ -1828,7 +1828,9 @@ def manage_sessions(screen, palette, cctop=True, preselect=None, *, list_views=N
         if kill_prompt and not prompt_placed:
             prompt = kill_prompt
         else:
-            prompt = "? Help  " + (notice or "Esc back  x close ↵ jump q")
+            keys = fullest_footer(width - 9, hint_line("Esc back", "↑↓ move", "↵ jump", "x close", "q quit")
+                                  if selected else "Esc back  q quit", "Esc back  x close ↵ jump q")
+            prompt = "? Help  " + (notice or keys)
         line(height - 1, 0, prompt)
         layout = (height, width, capacity)
         if geometry != layout:
@@ -3432,6 +3434,17 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             keys = keys.replace("↑↓ ", "").replace("? Help  ", f"? Help  {compact}  ", 1)
         if page == "agents" and restore_hint and width >= 64:
             keys = f"{restore_hint}  {keys}"
+        if not message and failure_scroll is None:
+            toggles = (page == "agents" and pages.get("repo_toggle")) or (page == "runs" and autometta_available)
+            fuller = dashboard_footers(
+                page, selected_page if rows else None, rows[selected] if rows else {},
+                records.get(rows[selected]["key"], {}) if rows else {}, pages,
+                can_open=bool(rows) and bool(reopen_identity(records.get(rows[selected]["key"], {}))),
+                viewer=selected_page == "cards" and bool(card_viewer()), can_preview=can_preview,
+                preview_open=preview_open, autometta_available=autometta_available, no_tmux_hint=no_tmux_hint,
+                restore_hint=restore_hint, subscription_usage=subscription_usage, jump_numbers=jump_numbers,
+                tree=(repo_view or runs_tree) if toggles else None)
+            keys = fullest_footer(width - 1, *fuller, keys)
         put(height - 1, 0, keys, ink if message else muted)
     if preview is not None:
         top = height - reserved - preview_height
@@ -3696,6 +3709,54 @@ def enter_hint(section, row, record, pages):
     return ""
 
 
+def fullest_footer(room, *tiers):
+    """The first of `tiers`, fullest first, that fits in `room` cells; else the last, the most compact."""
+    return next((tier for tier in tiers if sum(map(cell_width, tier)) <= room), tiers[-1])
+
+
+def hint_line(*hints):
+    return "  ".join(hint for hint in hints if hint)
+
+
+def view_hints(page, autometta_available, tree=None):
+    """The page-switching keys, which the list heading also shows."""
+    hints = [("t:flat" if tree else "t:tree") if tree is not None else ""]
+    if autometta_available:
+        hints += ["r:agents" if page == "runs" else "r:runs", "a:agents" if page == "alerts" else "a:alerts",
+                  "o:agents" if page == "notices" else "o:notices"]
+    return hints
+
+
+def dashboard_footers(page, section, row, record, pages, *, can_open, viewer, can_preview, preview_open, autometta_available,
+                      no_tmux_hint, restore_hint, subscription_usage, jump_numbers, tree):
+    """Footers fuller than the compact one, fullest first: every key that acts on the selected row."""
+    if section in ("runs", "finished"):
+        fold = run_expanded(pages, record)
+        row_keys = ["↵ fold" if fold else "↵ cards", "← fold" if fold else ""]
+    elif section == "cards":
+        row_keys = ["↵ open card", "v vim" if viewer else "", "← collapse"]
+    elif section == "failures":
+        row_keys = ["↵ inspect failure"]
+    elif section == "repo_group":
+        row_keys = ["↵ expand" if row.get("folded") else "↵ fold", "← fold", "→ open"]
+    elif section == "agents" and not row.get("tmux"):
+        row_keys = ["↵ tmux" if can_open else "no tmux pane"]
+    elif section == "agents":
+        row_keys = ["↵ jump", ("← hide preview" if preview_open else "→ preview") if can_preview else "", "n:split"]
+    else:
+        row_keys = []
+    moves = ["↑↓ move"] if section else []
+    extras = ["s:saved" if page == "agents" and not restore_hint else "",
+              "U:usage" if subscription_usage is not None else "",
+              "1-9 node" if jump_numbers else "", "Esc back" if page != "agents" else ""]
+    lead = [restore_hint if page == "agents" else "", no_tmux_hint if page == "agents" else "", "? Help"]
+    core = [*lead, *moves, *row_keys, "m:manage"]
+    short_views = "r/a/o q" if autometta_available else "q"
+    return (hint_line(*core, *extras, *view_hints(page, autometta_available, tree), "q:quit"),
+            hint_line(*core, *extras, short_views),
+            hint_line(*core, short_views))
+
+
 def run_expanded(pages, record):
     ident = record.get("repo"), record.get("run_id")
     return any(card["target"][:2] == ident for card in pages.get("tree", ()))
@@ -3869,8 +3930,13 @@ def draw_card(screen, card_id, state, lines, offset, palette, message):
     for i, line in enumerate(lines[offset:offset + capacity]):
         put(1 + i, line)
     if height >= 2:
-        put(height - 1, "? Help  " + (message or ("Esc back · ↑↓ PgUp/PgDn · v vim · q quit" if card_viewer()
-                                              else "Esc back · ↑↓ PgUp/PgDn scroll · q quit")), curses.A_DIM)
+        viewer = card_viewer()
+        compact = "Esc back · ↑↓ PgUp/PgDn · v vim · q quit" if viewer else "Esc back · ↑↓ PgUp/PgDn scroll · q quit"
+        full = " · ".join(hint for hint in ("Esc back", "↑↓ scroll", "PgUp/PgDn page", "g/G ends",
+                                            "v vim" if viewer else "", "m manage") if hint)
+        views = " · ".join(hint for hint in view_hints("card", True) if hint)
+        keys = message or fullest_footer(width - 9, f"{full} · {views} · q quit", f"{full} · q quit", compact)
+        put(height - 1, "? Help  " + keys, curses.A_DIM)
     screen.refresh()
     return offset
 
@@ -3984,7 +4050,12 @@ def draw_alerts(screen, alerts, selected, palette, message, *, failure_scroll=No
                     put(y, 0, line)
                     y += 1
     if height >= 3:
-        keys = "Esc back · PgUp/PgDn scroll" if failure_scroll is not None else "Esc back  ↵ detail  m manage  q"
+        if failure_scroll is not None:
+            keys = "Esc back · PgUp/PgDn scroll"
+        else:
+            full = hint_line("Esc back", "↑↓ move" if alerts else "", "↵ detail" if alerts else "", "m manage")
+            keys = fullest_footer(width - 9, hint_line(full, *view_hints("alerts", True), "q quit"),
+                                  hint_line(full, "q quit"), "Esc back  ↵ detail  m manage  q")
         put(height - 1, 0, "? Help  " + (message or keys), curses.A_DIM)
     screen.refresh()
     return hits, {}
@@ -4019,7 +4090,10 @@ def draw_notices(screen, notices, selected, palette, message):
                 put(y, line)
                 y += 1
     if height >= 3:
-        put(height - 1, "? Help  " + (message or "Esc back  q quit"), curses.A_DIM)
+        full = hint_line("Esc back", "↑↓ move" if notices else "", "m manage")
+        keys = fullest_footer(width - 9, hint_line(full, *view_hints("notices", True), "q quit"),
+                              hint_line(full, "q quit"), "Esc back  q quit")
+        put(height - 1, "? Help  " + (message or keys), curses.A_DIM)
     screen.refresh()
     return hits, {}
 
