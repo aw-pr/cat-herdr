@@ -202,11 +202,10 @@ CARD_COLUMNS_HELP = ("Card columns", (
     ("", "The selected card's detail shows the full models, attempts, tokens, percentage of estimate and objective."),
 ))
 MODEL_HELP = (
-    ("", "Agents shows the model and reasoning effort observed for a Claude or Codex chat when the row has room."),
-    ("", "Effort tags are min (minimal), L (low), M (medium), H (high), xH (xhigh) and max (maximum)."),
-    ("", "A model alone means effort is missing or unrecognised. An unobserved chat has a blank field. "
-         "On a narrow screen the Enter hint and token total give way first, then the model may shorten "
-         "and the context figure can give way. The selected chat's detail has the full model and usage."),
+    ("", "A chat row shows its observed model and effort when there is room: min, L, M, H, xH (xhigh) or max. "
+         "A model alone means the effort is unknown; a blank field means nothing was observed yet."),
+    ("", "As the pane narrows the Enter hint and tokens go first, then the model shortens. "
+         "The selected chat's detail has the full model and usage."),
 )
 SCROLL_HELP = ("", "↑ N more or ↓ N more at the right end of a row marks N rows out of view above or "
                    "below it. ↑ N ↓ M more marks both directions.")
@@ -217,31 +216,24 @@ REPO_TREE_HELP = ("Repository tree", (
     ("", "Repos are alphabetical. Chats within each repo keep their activity order."),
 ))
 SAVE_HELP = ("Save and restore", (
-    ("", "Cat Herdr saves Claude Code and Codex chats with a tmux pane so you can reopen them after a reboot. "
-         "A Codex chat's id comes from its status feed, its command line or the session file it has open."),
-    ("", "A status feed is the surest. Press s in Help to set one up."),
-    ("", "OpenCode and Pi chats are skipped. The file is in Cat Herdr's state directory."),
-    ("", "The dashboard saves by itself when it starts, when it quits or is shut down, and every 15 minutes. "
-         "After a reboot it keeps the earlier save until you restore the waiting chats or make a new save."),
-    ("", "Every save is also kept for 7 days. cat-herdr saves lists them."),
-    ("", "A save also records each tmux window's session, name and layout, and each pane's folder and "
-         "program name. S saves them even with no chat running; the automatic save needs a chat. "
-         "No scrollback, command line or environment is kept."),
-    ("s", "Open Saved chats to browse the past 7 days of saves by day, save, tmux session and pane."),
-    ("", "There, r restores chats and S saves now. On a saved session, R previews the whole layout. "
-         "Press y to restore or Esc to cancel."),
+    ("", "Claude Code and Codex chats with a tmux pane are saved when the dashboard starts and quits and "
+         "every 15 minutes, so you can reopen them after a reboot. Saves are kept for 7 days in Cat Herdr's "
+         "state directory. OpenCode and Pi chats are skipped."),
+    ("", "A Codex chat's id comes from its status feed, its command line or the session file it has open. "
+         "A status feed is the surest: press s in Help to set one up."),
+    ("", "On Saved chats, r restores, S saves now and ? explains the rest."),
+))
+SAVE_DETAIL_HELP = ("What a save holds", (
+    ("", "Claude Code and Codex chats with a tmux pane; OpenCode and Pi chats are skipped."),
+    ("", "Each tmux window's session, name and layout, and each pane's folder and program name. S saves these "
+         "even with no chat running; the automatic save needs a chat. No scrollback, command line or "
+         "environment is kept."),
+    ("", "After a reboot the earlier save is kept until you restore the waiting chats or make a new save. "
+         "cat-herdr saves lists every save; the file is in Cat Herdr's state directory."),
     ("", "A restored chat reopens with the model, effort and flags it was running with. Cat Herdr adds no "
          "permission flags or other defaults of its own. To use other flags, start chats through your own "
          "launcher and list it under [restore.launchers]; see the configuration guide."),
-    ("", "With r each chat reopens in a tmux session of its old name and in its old folder. When a session "
-         "of that name already exists, the dashboard names it and asks: w opens the chats in a new window of it, "
-         "n restores them under a numbered new name, Esc cancels the whole restore. Nothing already there "
-         "is touched, and a chat that is already running is never opened twice."),
-    ("", "running: the chat is already open, so it is left alone. no folder: its folder is gone. "
-         "no claude, no codex: that program is not on the PATH. A chat in any of those states stays closed."),
     ("", "When the save is stale or missing, cat-herdr restore --from-disk rebuilds the list from recent transcripts."),
-    ("", "On Saved chats, A lists every chat kept in transcripts, however old, and / filters that list."),
-    ("D", "Choose a destination for one chat from a save, Recent transcripts or the archive."),
 ))
 SAVED_CHATS_HELP = (
     ("Keys", (
@@ -302,6 +294,7 @@ SAVED_CHATS_HELP = (
         ("Esc", "clear the filter, then go back to Saved chats; b and q go back at once"),
         ("D", "choose where to reopen the selected chat. Browsing and filtering leave transcripts unchanged."),
     )),
+    SAVE_DETAIL_HELP,
 )
 AGENTS_HELP = (
     ("Everyday keys", (
@@ -310,6 +303,7 @@ AGENTS_HELP = (
         ("r", "open Runs", True),
         *VIEW_HELP,
         ("t", "group chats by repo in a tree, or return to the flat list"),
+        ("s", "Open Saved chats to reopen chats from the last 7 days"),
         ("Enter", "open a chat, toggle a repo heading or run, open a card or show halt detail"),
         ("Esc b Del", "close the preview or halt detail"),
         ("q", "quit"),
@@ -323,34 +317,28 @@ AGENTS_HELP = (
         SUBSCRIPTION_HELP,
     )),
     ("What Enter does", (
-        ("", "A chat opens in its tmux pane. Without a pane, confirm y/n beside the row to fork a running or "
-             "unknown chat or resume an exited one. Its preview shows the last prompt and reply."),
-        ("", "A run unfolds its cards below its heading. Right also opens halt detail, and PgUp and "
-             "PgDn scroll it."),
+        ("", "A chat opens in its tmux pane. A chat without one offers y/n beside the row to fork or resume it."),
+        ("", "A run unfolds its cards. Right on a halt opens its detail; PgUp and PgDn scroll it."),
         ("v", "open a selected card in nvim or vim, read-only"),
-        ("", "Look for ↵ jump, ↵ tmux, ↵ cards, ↵ fold or ↵ open on the selected row."),
+        ("", "The selected row shows its own hint: ↵ jump, ↵ tmux, ↵ cards, ↵ fold or ↵ open."),
     )),
     REPO_TREE_HELP,
     SAVE_HELP,
+    ("Agents rows", (
+        ("", "Chats with a tmux pane come first, then working, reply and idle within each group."),
+        ("", "↳ marks a child chat below the chat that started it, one step further in per level. A listed "
+             "parent shows its children even when u hides chats without tmux. When the parent leaves, the "
+             "child moves to the top level with its own children."),
+        ("", "Flat view numbers the Agents heading, tree view the repo headings; live runs follow."),
+        ("", "Failures lists repo-wide halts from the past 3 days. A failed card is in its run's cards, on Runs or Alerts."),
+        ("", "A run row ends with its worker and verifier models. The one at work is blue, with the share of "
+             "its token estimate spent so far."),
+        ("", "The fleet orchestrator heads the Autometta section. An unfolded run shows its repo's "
+             "orchestrator; Left on it folds the run. A dimmed orchestrator is no longer listening."),
+    )),
     ("Observed model and effort", MODEL_HELP),
     ("Scrolling", (SCROLL_HELP,)),
     NODE_HELP,
-    ("Agents rows", (
-        ("", "Top-level chats with a tmux pane come first. Each group lists working, then reply, then idle."),
-        ("", "When a hook identifies the chat that started a child, ↳ marks the child below its parent "
-             "in both views, indented one step further for each level. A chat started by another chat's process "
-             "nests under that chat, ahead of any Codex thread it inherited. A listed parent shows its children "
-             "even when chats without tmux are hidden. If the parent leaves Agents, the child becomes "
-             "top-level with its own children still below it."),
-        ("", "In flat view the Agents heading selects the first chat. Tree view numbers repo headings "
-             "instead. Live runs are numbered after those headings."),
-        ("", "Failures on Agents lists repo-wide halts from the past 3 days. "
-             "Find a failed card in its run's cards on Agents or Runs, or in Alerts."),
-        ("", "A run row ends with its stage's worker and verifier models. The one at work "
-             "shows in blue with the percentage of its own token estimate spent so far."),
-        ("", "The fleet orchestrator heads the Autometta section. An unfolded run shows its repo's "
-             "orchestrator, and Left on that row folds the run. A dimmed orchestrator is no longer listening."),
-    )),
     TMUX_HELP,
 )
 RUNS_HELP = (

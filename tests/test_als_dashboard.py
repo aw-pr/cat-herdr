@@ -4302,6 +4302,6 @@ class ListSpaceTests(unittest.TestCase):
             with self.subTest(module=pane.__name__):
                 text = " ".join(segment[1] for row in pane.help_rows(pane.PAGE_HELP["agents"], 80, True)
                                 for segment in row)
-                for phrase in ("reasoning effort observed", "min (minimal)", "L (low)", "M (medium)", "H (high)",
-                               "xH (xhigh)", "max (maximum)", "model alone", "blank field", "narrow screen"):
+                for phrase in ("observed model and effort", "min, L, M, H, xH (xhigh) or max", "model alone",
+                               "blank field", "pane narrows"):
                     self.assertIn(phrase, text)
