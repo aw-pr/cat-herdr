@@ -22,7 +22,7 @@ from als_runs import (active_runs, card_progress, failure_card, finished_runs, o
                       run_figures, stage_models)
 from src.cat_herdr import saved
 from src.cat_herdr.als_pane import SAVED_CHATS_HELP, saved_chats_page
-from src.cat_herdr.als_pane import (OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
+from src.cat_herdr.als_pane import (OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
                                     AgentRepoTree, RunRepoTree, agent_list, agent_row_fields,
                                     caller_client, card_cells, card_detail_lines, card_header_text, card_layout, chat_detail_fields,
                                     card_row_text, card_status, card_try, edge_card_columns, last_turn, list_jump_numbers,
@@ -2094,6 +2094,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
     folds_before_count = set()
     deferred_motion = None
     expanded = set()
+    seen_live = set()
     tree_cards = {}
     orch_rows = {}
     restorable = 0
@@ -2141,6 +2142,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             by_key = {row["key"]: row for row in chats}
             orch_rows = {scope: orchestrator_row(scope, owner, by_key.get(owner["chat"]), records)
                          for scope, owner in pages.get("orchestrators", {}).items()}
+            seen_live = unfold_new_live_runs(pages, records, expanded, seen_live)
             tree_cards = {}
             for run_row in pages["runs"] + pages.get("finished", []):
                 ident = run_ident(records, run_row)
@@ -2157,7 +2159,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
             if page in LIST_PAGES:
                 main = page == "agents"
                 if main:
-                    listed_runs = sorted(pages["runs"], key=lambda row: bool(row.get("waiting")))
+                    listed_runs = (sorted(pages["runs"], key=lambda row: bool(row.get("waiting")))
+                                   + recent_finished(pages, records, datetime.now(timezone.utc)))
                 else:
                     listed_runs = pages["runs"] + pages.get("finished", [])
                 tree = run_tree(listed_runs, records, tree_cards, orch_rows)

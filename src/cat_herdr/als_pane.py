@@ -329,7 +329,9 @@ AGENTS_HELP = (
         ("", "↳ marks a child chat below the chat that started it, one step further in per level. A listed "
              "parent shows its children even when u hides chats without tmux. When the parent leaves, the "
              "child moves to the top level with its own children."),
-        ("", "Flat view numbers the Agents heading, tree view the repo headings; live runs follow."),
+        ("", "Live runs open with their cards showing. A finished run stays here, folded, for 6 hours; "
+             "Runs lists every run."),
+        ("", "Flat view numbers the Agents heading, tree view the repo headings; runs follow."),
         ("", "Failures lists repo-wide halts from the past 3 days. A failed card is in its run's cards, on Runs or Alerts."),
         ("", "A run row ends with its worker and verifier models. The one at work is blue, with the share of "
              "its token estimate spent so far."),
@@ -3811,6 +3813,26 @@ def footer_hints(page, section, row, record, pages, *, can_open, viewer, can_pre
             ("  ".join(views), 2, "/".join(view[0] for view in views), 6), ("q:quit", 1, "q", 6)]
 
 
+RECENT_RUN_HOURS = 6
+
+
+def recent_finished(pages, records, now):
+    """Finished runs that ended in the last RECENT_RUN_HOURS hours, which Agents keeps below the live ones."""
+    since = now - timedelta(hours=RECENT_RUN_HOURS)
+    return [row for row in pages.get("finished", ())
+            if (records.get(row["key"], {}).get("finished") or since) > since]
+
+
+def unfold_new_live_runs(pages, records, expanded, seen_live):
+    """Open the cards of runs that have just gone live, and fold runs that have just finished.
+
+    Returns the live runs now seen. A live run the user folds stays folded."""
+    live = {ident for ident in (run_ident(records, row) for row in pages["runs"]) if ident[0]}
+    expanded.update(live - seen_live)
+    expanded.difference_update(seen_live - live)
+    return live
+
+
 def run_expanded(pages, record):
     ident = record.get("repo"), record.get("run_id")
     return any(card["target"][:2] == ident for card in pages.get("tree", ()))
@@ -4245,6 +4267,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
     folds_before_count = set()
     deferred_motion = None
     expanded = set()
+    seen_live = set()
     tree_cards = {}
     orch_rows = {}
     restorable = 0
@@ -4292,6 +4315,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             by_key = {row["key"]: row for row in chats}
             orch_rows = {scope: orchestrator_row(scope, owner, by_key.get(owner["chat"]), records)
                          for scope, owner in pages.get("orchestrators", {}).items()}
+            seen_live = unfold_new_live_runs(pages, records, expanded, seen_live)
             tree_cards = {}
             for run_row in pages["runs"] + pages.get("finished", []):
                 ident = run_ident(records, run_row)
@@ -4308,7 +4332,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
             if page in LIST_PAGES:
                 main = page == "agents"
                 if main:
-                    listed_runs = sorted(pages["runs"], key=lambda row: bool(row.get("waiting")))
+                    listed_runs = (sorted(pages["runs"], key=lambda row: bool(row.get("waiting")))
+                                   + recent_finished(pages, records, datetime.now(timezone.utc)))
                 else:
                     listed_runs = pages["runs"] + pages.get("finished", [])
                 tree = run_tree(listed_runs, records, tree_cards, orch_rows)

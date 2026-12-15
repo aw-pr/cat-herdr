@@ -127,11 +127,16 @@ def list_frame(pane, rows, selected, pages, size, page="agents", records=None, r
                 preview=paint.call_args.args[2:4] if paint.called else None)
 
 
-def replay_runs(pane, keys, size=(24, 100), *, history_only=False, refresh_live_as=None):
+def keep_folded(pages, records, expanded, seen_live):
+    """Stands in for unfold_new_live_runs where a test drives runs from folded."""
+    return seen_live
+
+
+def replay_runs(pane, keys, size=(24, 100), *, history_only=False, refresh_live_as=None, unfold_live=False):
     """Drive the dashboard over one live run and two finished ones, an old and a recent.
 
     A string key clicks the first row showing that text. Returns the frame before each key,
-    the card viewer and the process launcher.
+    the card viewer and the process launcher. Live runs start folded unless unfold_live.
     """
     now = datetime.now(timezone.utc)
     live = dict(key="live", name="project · 02", status="worker", section="runs", waiting=False)
@@ -178,7 +183,8 @@ def replay_runs(pane, keys, size=(24, 100), *, history_only=False, refresh_live_
          patch.object(pane, "run_card_rows", return_value=(cards, None)), \
          patch.object(pane, "view_card", return_value="") as viewer, \
          patch.object(pane.subprocess, "Popen") as launcher, \
-         patch.object(Path, "read_text", return_value="Full card body."):
+         patch.object(Path, "read_text", return_value="Full card body."), \
+         patch.object(pane, "unfold_new_live_runs", new=pane.unfold_new_live_runs if unfold_live else keep_folded):
         pane.run(screen)
     return frames, viewer, launcher
 
@@ -1516,6 +1522,38 @@ class DashboardTests(unittest.TestCase):
                 self.assertIn("run-live", detail)
                 self.assertIn("38panewidthandmodellabels", "".join(detail.split()))
 
+    def test_agents_opens_live_runs_and_keeps_recent_finished_runs_folded(self):
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                frames, _, _ = replay_runs(pane, [10, ord("r")], unfold_live=True)
+                opened, folded, runs = frames
+                self.assertIn("↵ fold", chosen(opened))
+                self.assertTrue(any("01-a" in line for line in opened.values()))
+                self.assertTrue(any(" done " in line and "2 of 2" in line for line in opened.values()))
+                self.assertNotIn("archive", "".join(opened.values()))
+                self.assertFalse(any("01-a" in line for line in folded.values()))
+                self.assertTrue(any("archive" in line for line in runs.values()))
+                self.assertFalse(any("01-a" in line for line in runs.values()))
+
+    def test_unfold_new_live_runs_opens_each_run_once_and_folds_it_when_it_finishes(self):
+        records = {"a": dict(repo="/r", run_id="a"), "b": dict(repo="/r", run_id="b")}
+        expanded = set()
+        seen = packaged_pane.unfold_new_live_runs(dict(runs=[dict(key="a")]), records, expanded, set())
+        self.assertEqual(expanded, {("/r", "a")})
+        expanded.discard(("/r", "a"))
+        seen = packaged_pane.unfold_new_live_runs(dict(runs=[dict(key="a"), dict(key="b")]), records, expanded, seen)
+        self.assertEqual(expanded, {("/r", "b")})
+        packaged_pane.unfold_new_live_runs(dict(runs=[dict(key="a")]), records, expanded, seen)
+        self.assertEqual(expanded, set())
+
+    def test_recent_finished_keeps_six_hours(self):
+        now = datetime.now(timezone.utc)
+        rows = [dict(key=k) for k in ("new", "edge", "old", "unknown")]
+        records = dict(new=dict(finished=now - timedelta(hours=2)), edge=dict(finished=now - timedelta(hours=6)),
+                       old=dict(finished=now - timedelta(days=1)), unknown=dict(finished=None))
+        kept = packaged_pane.recent_finished(dict(finished=rows), records, now)
+        self.assertEqual([row["key"] for row in kept], ["new"])
+
     def test_finished_runs_only_appear_on_the_runs_page(self):
         for pane in (als_pane, packaged_pane):
             with self.subTest(module=pane.__name__):
@@ -1622,6 +1660,7 @@ class DashboardTests(unittest.TestCase):
         with patch.object(curses, "curs_set"), patch.object(curses, "mousemask"), \
              patch.object(curses, "has_colors", return_value=False), \
              patch.object(als_pane, "dashboard_snapshot", return_value=(pages, records, "")), \
+             patch.object(als_pane, "unfold_new_live_runs", new=keep_folded), \
              patch.object(als_pane, "tmux_sessions", return_value=({}, set())), \
              patch.object(als_pane, "run_cards", side_effect=fake_run_cards), \
              patch.object(als_pane, "run_card_rows", side_effect=fake_run_card_rows), \
@@ -3282,6 +3321,7 @@ class DashboardTests(unittest.TestCase):
                  patch.object(pane.curses, "has_colors", return_value=False), \
                  patch.object(pane.curses, "getmouse", mouse), \
                  patch.object(pane, "dashboard_snapshot", return_value=(pages, records, "")), \
+                 patch.object(pane, "unfold_new_live_runs", new=keep_folded), \
                  patch.object(pane, "tmux_sessions", return_value=({}, set())), \
                  patch.object(pane, "paint_window", return_value={}), \
                  patch.object(pane, "run_card_rows", return_value=([card], None)), \
@@ -3623,6 +3663,7 @@ class DashboardTests(unittest.TestCase):
             with patch.object(pane.curses, "curs_set"), patch.object(pane.curses, "mousemask"), \
                  patch.object(pane.curses, "has_colors", return_value=False), \
                  patch.object(pane, "dashboard_snapshot", return_value=(pages, records, "")), \
+                 patch.object(pane, "unfold_new_live_runs", new=keep_folded), \
                  patch.object(pane, "tmux_sessions", return_value=(sessions, set())), \
                  patch.object(pane, "paint_window", return_value={}), \
                  patch.object(pane, "run_card_rows", return_value=([card_row], None)), \
