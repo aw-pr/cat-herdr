@@ -3042,11 +3042,31 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     heading_y = int(subscription_usage is not None and height >= 5)
     first = heading_y + int(header)
     footer = bool(heading_y) or (height >= 3 and height - first > minimum)
-    reserved = int(footer)
+    selected_page = row_page(pages, page, selected, rows)
+
+    def footer_lines(footer_rows, can_preview, index=selected):
+        toggles = (page == "agents" and pages.get("repo_toggle")) or (page == "runs" and autometta_available)
+        record = records.get(rows[index]["key"], {}) if rows else {}
+        section = row_page(pages, page, index, rows) if rows else None
+        hints = footer_hints(
+            page, section, rows[index] if rows else {}, record, pages,
+            can_open=bool(rows) and bool(reopen_identity(record)),
+            viewer=section == "cards" and bool(card_viewer()), can_preview=can_preview,
+            preview_open=preview_open, autometta_available=autometta_available, no_tmux_hint=no_tmux_hint,
+            restore_hint=restore_hint, subscription_usage=subscription_usage, jump_numbers=jump_numbers,
+            tree=(repo_view or runs_tree) if toggles else None, wide=width >= 64)
+        return stacked_hints(width - 1, hints, footer_rows)
+
+    listing = footer and not message and not row_prompt and failure_scroll is None
+    # A footer too long for one row takes a second when the pane is tall enough to spare it. Any
+    # listed row's footer decides, so moving the selection never changes the list's height.
+    two_rows = (listing and height >= FOOTER_TWO_ROWS_HEIGHT and height - first - 1 > minimum
+                and any(len(footer_lines(2, bool((row.get("preview") or {}).get("windows")), index)) > 1
+                        for index, row in enumerate(rows or [{}])))
+    reserved = int(footer) + int(two_rows)
     alerts = pages["failures"] if page == "agents" else pages["alerts"]
     detail_budget = height - first - reserved - minimum
     details = bool(rows) and height >= 8 and detail_budget >= 3
-    selected_page = row_page(pages, page, selected, rows)
     selected_usage = Usage()
     if details and selected_page == "agents":
         selected_usage = session_usage(records.get(rows[selected]["key"], {}))
@@ -3434,18 +3454,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             keys = keys.replace("↑↓ ", "").replace("? Help  ", f"? Help  {compact}  ", 1)
         if page == "agents" and restore_hint and width >= 64:
             keys = f"{restore_hint}  {keys}"
-        if not message and failure_scroll is None:
-            toggles = (page == "agents" and pages.get("repo_toggle")) or (page == "runs" and autometta_available)
-            fuller = dashboard_footers(
-                page, selected_page if rows else None, rows[selected] if rows else {},
-                records.get(rows[selected]["key"], {}) if rows else {}, pages,
-                can_open=bool(rows) and bool(reopen_identity(records.get(rows[selected]["key"], {}))),
-                viewer=selected_page == "cards" and bool(card_viewer()), can_preview=can_preview,
-                preview_open=preview_open, autometta_available=autometta_available, no_tmux_hint=no_tmux_hint,
-                restore_hint=restore_hint, subscription_usage=subscription_usage, jump_numbers=jump_numbers,
-                tree=(repo_view or runs_tree) if toggles else None)
-            keys = fullest_footer(width - 1, *fuller, keys)
-        put(height - 1, 0, keys, ink if message else muted)
+        lines = (footer_lines(1 + int(two_rows), can_preview) if not message and failure_scroll is None else []) or [keys]
+        for y, line in enumerate(lines, height - len(lines)):
+            put(y, 0, line, ink if message else muted)
     if preview is not None:
         top = height - reserved - preview_height
         geometry = (top, height, width) if preview_height else None
@@ -3727,34 +3738,89 @@ def view_hints(page, autometta_available, tree=None):
     return hints
 
 
-def dashboard_footers(page, section, row, record, pages, *, can_open, viewer, can_preview, preview_open, autometta_available,
-                      no_tmux_hint, restore_hint, subscription_usage, jump_numbers, tree):
-    """Footers fuller than the compact one, fullest first: every key that acts on the selected row."""
+# Rank orders the footer's keys: the lowest-ranked shorten first, then go, as the pane narrows.
+FOOTER_TWO_ROWS_HEIGHT = 20
+
+
+def cells(text):
+    return sum(map(cell_width, text))
+
+
+def pack_hints(room, hints, rows=1):
+    """Lay out (text, rank, short[, short_rank]) hints in their order on at most `rows` lines of `room` cells.
+
+    Until the rest fit, the lowest-ranked step is taken: a hint takes its short form at its
+    short_rank (its rank by default) and is left out at its rank. A narrow footer so keeps
+    whole keys rather than cutting one in half."""
+    hints = [[text, rank, short, short_rank[0] if short_rank else rank]
+             for text, rank, short, *short_rank in hints if text]
+
+    def lines():
+        laid = []
+        for text, *_ in hints:
+            if laid and cells(laid[-1]) + 2 + cells(text) <= room:
+                laid[-1] += "  " + text
+            else:
+                laid.append(text)
+        return laid
+
+    while hints:
+        laid = lines()
+        if len(laid) <= rows and all(cells(line) <= room for line in laid):
+            return laid
+        steps = [(hint[3], 1, index) for index, hint in enumerate(hints) if hint[2] and hint[2] != hint[0]]
+        steps += [(hint[1], 0, index) for index, hint in enumerate(hints)]
+        _, shorten, index = max(steps)
+        if shorten:
+            hints[index][0] = hints[index][2]
+        else:
+            del hints[index]
+    return []
+
+
+def stacked_hints(room, hints, rows=1):
+    """The footer on at most `rows` lines, the last one as a single-row footer would show it.
+
+    Keys that did not fit there go on the line above, so the bottom line always holds the
+    most important ones."""
+    bottom = pack_hints(room, hints)
+    shown = set(bottom[0].split("  ")) if bottom else set()
+    left = [hint for hint in hints if hint[0] and hint[0] not in shown and not (hint[2] and hint[2] in shown)]
+    above = pack_hints(room, left) if rows > 1 and left else []
+    return above + bottom
+
+
+def footer_hints(page, section, row, record, pages, *, can_open, viewer, can_preview, preview_open, autometta_available,
+                 no_tmux_hint, restore_hint, subscription_usage, jump_numbers, tree, wide=True):
+    """Every key that acts on the selected row, as (text, rank, short) in footer order.
+
+    Below 64 columns the restore count is left out, as the compact footer always has."""
     if section in ("runs", "finished"):
         fold = run_expanded(pages, record)
-        row_keys = ["↵ fold" if fold else "↵ cards", "← fold" if fold else ""]
+        row_keys = [("↵ fold" if fold else "↵ cards", 0, ""), ("← fold" if fold else "", 1, "")]
     elif section == "cards":
-        row_keys = ["↵ open card", "v vim" if viewer else "", "← collapse"]
+        row_keys = [("↵ open card", 0, ""), ("v vim" if viewer else "", 2, ""), ("← collapse", 2, "")]
     elif section == "failures":
-        row_keys = ["↵ inspect failure"]
+        row_keys = [("↵ inspect failure", 0, "↵ inspect")]
     elif section == "repo_group":
-        row_keys = ["↵ expand" if row.get("folded") else "↵ fold", "← fold", "→ open"]
+        row_keys = [("↵ expand" if row.get("folded") else "↵ fold", 0, ""), ("← fold", 2, ""), ("→ open", 2, "")]
     elif section == "agents" and not row.get("tmux"):
-        row_keys = ["↵ tmux" if can_open else "no tmux pane"]
+        row_keys = [("↵ tmux" if can_open else "no tmux pane", 0, "")]
     elif section == "agents":
-        row_keys = ["↵ jump", ("← hide preview" if preview_open else "→ preview") if can_preview else "", "n:split"]
+        toggle = ("← hide preview" if preview_open else "→ preview") if can_preview else ""
+        row_keys = [("↵ jump", 0, ""), (toggle, 0, ""), ("n:split", 3, "")]
     else:
         row_keys = []
-    moves = ["↑↓ move"] if section else []
-    extras = ["s:saved" if page == "agents" and not restore_hint else "",
-              "U:usage" if subscription_usage is not None else "",
-              "1-9 node" if jump_numbers else "", "Esc back" if page != "agents" else ""]
-    lead = [restore_hint if page == "agents" else "", no_tmux_hint if page == "agents" else "", "? Help"]
-    core = [*lead, *moves, *row_keys, "m:manage"]
-    short_views = "r/a/o q" if autometta_available else "q"
-    return (hint_line(*core, *extras, *view_hints(page, autometta_available, tree), "q:quit"),
-            hint_line(*core, *extras, short_views),
-            hint_line(*core, short_views))
+    agents = page == "agents"
+    no_tmux = "u:hide" if "hide" in no_tmux_hint else "u:+" + no_tmux_hint.split()[-1] if no_tmux_hint else ""
+    views = [view for view in view_hints(page, autometta_available) if view]
+    return [(restore_hint if agents and wide else "", 0, ""), (no_tmux_hint if agents else "", 1, no_tmux),
+            ("? Help", 0, ""), ("↑↓ move" if section else "", 5, ""), *row_keys,
+            (("t:flat" if tree else "t:tree") if tree is not None else "", 1, ""),
+            ("m:manage", 3, ""), ("s:saved" if agents and not restore_hint else "", 3, ""),
+            ("U:usage" if subscription_usage is not None else "", 4, ""),
+            ("1-9 node" if jump_numbers else "", 5, ""), ("Esc back" if not agents else "", 1, "Esc"),
+            ("  ".join(views), 2, "/".join(view[0] for view in views), 6), ("q:quit", 1, "q", 6)]
 
 
 def run_expanded(pages, record):

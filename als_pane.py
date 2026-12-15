@@ -22,7 +22,7 @@ from als_runs import (active_runs, card_progress, failure_card, finished_runs, o
                       run_figures, stage_models)
 from src.cat_herdr import saved
 from src.cat_herdr.als_pane import SAVED_CHATS_HELP, saved_chats_page
-from src.cat_herdr.als_pane import (OPEN_PROMPT, dashboard_footers, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
+from src.cat_herdr.als_pane import (OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
                                     AgentRepoTree, RunRepoTree, agent_list, agent_row_fields,
                                     caller_client, card_cells, card_detail_lines, card_header_text, card_layout, chat_detail_fields,
                                     card_row_text, card_status, card_try, edge_card_columns, last_turn, list_jump_numbers,
@@ -1339,11 +1339,31 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     heading_y = int(subscription_usage is not None and height >= 5)
     first = heading_y + int(header)
     footer = bool(heading_y) or (height >= 3 and height - first > minimum)
-    reserved = int(footer)
+    selected_page = row_page(pages, page, selected, rows)
+
+    def footer_lines(footer_rows, can_preview, index=selected):
+        toggles = (page == "agents" and pages.get("repo_toggle")) or (page == "runs" and autometta_available)
+        record = records.get(rows[index]["key"], {}) if rows else {}
+        section = row_page(pages, page, index, rows) if rows else None
+        hints = footer_hints(
+            page, section, rows[index] if rows else {}, record, pages,
+            can_open=bool(rows) and bool(reopen_identity(record)),
+            viewer=section == "cards" and bool(card_viewer()), can_preview=can_preview,
+            preview_open=preview_open, autometta_available=autometta_available, no_tmux_hint=no_tmux_hint,
+            restore_hint=restore_hint, subscription_usage=subscription_usage, jump_numbers=jump_numbers,
+            tree=(repo_view or runs_tree) if toggles else None, wide=width >= 64)
+        return stacked_hints(width - 1, hints, footer_rows)
+
+    listing = footer and not message and not row_prompt and failure_scroll is None
+    # A footer too long for one row takes a second when the pane is tall enough to spare it. Any
+    # listed row's footer decides, so moving the selection never changes the list's height.
+    two_rows = (listing and height >= FOOTER_TWO_ROWS_HEIGHT and height - first - 1 > minimum
+                and any(len(footer_lines(2, bool((row.get("preview") or {}).get("windows")), index)) > 1
+                        for index, row in enumerate(rows or [{}])))
+    reserved = int(footer) + int(two_rows)
     alerts = pages["failures"] if page == "agents" else pages["alerts"]
     detail_budget = height - first - reserved - minimum
     details = bool(rows) and height >= 8 and detail_budget >= 3
-    selected_page = row_page(pages, page, selected, rows)
     selected_usage = Usage()
     if details and selected_page == "agents":
         selected_usage = session_usage(records.get(rows[selected]["key"], {}))
@@ -1731,18 +1751,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             keys = keys.replace("↑↓ ", "").replace("? Help  ", f"? Help  {compact}  ", 1)
         if page == "agents" and restore_hint and width >= 64:
             keys = f"{restore_hint}  {keys}"
-        if not message and failure_scroll is None:
-            toggles = (page == "agents" and pages.get("repo_toggle")) or (page == "runs" and autometta_available)
-            fuller = dashboard_footers(
-                page, selected_page if rows else None, rows[selected] if rows else {},
-                records.get(rows[selected]["key"], {}) if rows else {}, pages,
-                can_open=bool(rows) and bool(reopen_identity(records.get(rows[selected]["key"], {}))),
-                viewer=selected_page == "cards" and bool(card_viewer()), can_preview=can_preview,
-                preview_open=preview_open, autometta_available=autometta_available, no_tmux_hint=no_tmux_hint,
-                restore_hint=restore_hint, subscription_usage=subscription_usage, jump_numbers=jump_numbers,
-                tree=(repo_view or runs_tree) if toggles else None)
-            keys = fullest_footer(width - 1, *fuller, keys)
-        put(height - 1, 0, keys, ink if message else muted)
+        lines = (footer_lines(1 + int(two_rows), can_preview) if not message and failure_scroll is None else []) or [keys]
+        for y, line in enumerate(lines, height - len(lines)):
+            put(y, 0, line, ink if message else muted)
     if preview is not None:
         top = height - reserved - preview_height
         geometry = (top, height, width) if preview_height else None
