@@ -296,6 +296,19 @@ SAVED_CHATS_HELP = (
     )),
     SAVE_DETAIL_HELP,
 )
+LIVE_SEAT_HELP = ("", "A live worker, verifier, fixer or referee whose chat was found has a seat row "
+                      "under its card: its role, then the chat's age and status. Its detail shows the "
+                      "chat's model and latest reply.")
+SEAT_ACTIVITY_HELP = (
+    ("Read", (
+        ("", "The seat's chat, newest last: each reply, and one line per tool call with its file or "
+             "command. It rereads the transcript as the seat works and never sends anything to it."),
+        ("↑ k  ↓ j", "scroll a line"), COUNT_HELP,
+        ("PgUp PgDn", "scroll a page; Space also pages down"),
+        ("g  G", "jump to the top or the end; at the end new activity stays in view"),
+    )),
+    BACK_HELP,
+)
 AGENTS_HELP = (
     ("Everyday keys", (
         ("↑ k  ↓ j", "move the selection. The first ↓ or j on the top flat row previews it when it fits"),
@@ -320,7 +333,8 @@ AGENTS_HELP = (
         ("", "A chat opens in its tmux pane. A chat without one offers y/n beside the row to fork or resume it."),
         ("", "A run unfolds its cards. Right on a halt opens its detail; PgUp and PgDn scroll it."),
         ("v", "open a selected card in nvim or vim, read-only"),
-        ("", "The selected row shows its own hint: ↵ jump, ↵ tmux, ↵ cards, ↵ fold or ↵ open."),
+        ("", "A seat row opens its chat's recent activity, read-only; Esc returns to the row."),
+        ("", "The selected row shows its own hint: ↵ jump, ↵ tmux, ↵ cards, ↵ fold, ↵ open or ↵ activity."),
     )),
     REPO_TREE_HELP,
     SAVE_HELP,
@@ -337,6 +351,7 @@ AGENTS_HELP = (
              "its token estimate spent so far."),
         ("", "The fleet orchestrator heads the Autometta section. An unfolded run shows its repo's "
              "orchestrator; Left on it folds the run. A dimmed orchestrator is no longer listening."),
+        LIVE_SEAT_HELP,
     )),
     ("Observed model and effort", MODEL_HELP),
     ("Scrolling", (SCROLL_HELP,)),
@@ -371,7 +386,9 @@ RUNS_HELP = (
              "opens it or selects its first run. Left on a folded run selects its repo heading."),
         ("", "Use Up and Down to reach the run's cards or its orchestrator. A click toggles a run's cards. "
              "A click on a card selects it and shows its detail below the list."),
-        ("", "Look for ↵ cards, ↵ fold or ↵ open on the selected row."),
+        ("", "Look for ↵ cards, ↵ fold, ↵ open or ↵ activity on the selected row."),
+        LIVE_SEAT_HELP,
+        ("", "Enter on a seat row opens its chat's recent activity, read-only; Esc returns to the row."),
     )),
     ("Read a full card", (
         ("", "The full card includes the objective and acceptance criteria."),
@@ -392,7 +409,7 @@ RUNS_HELP = (
         ("", "Flat view numbers runs. Tree view numbers repo headings."),
     )),
 )
-HELP_TITLES = {"sessions": "Manage Sessions", "saves": "Saved chats"}
+HELP_TITLES = {"sessions": "Manage Sessions", "saves": "Saved chats", "seat": "Seat activity"}
 PAGE_HELP = {
     "saves": SAVED_CHATS_HELP,
     "agents": AGENTS_HELP,
@@ -434,6 +451,7 @@ PAGE_HELP = {
         )),
         BACK_HELP,
     ),
+    "seat": SEAT_ACTIVITY_HELP,
 }
 
 
@@ -762,7 +780,8 @@ def open_chat_in_tmux(identity, record, settings=Settings()):
         return "Could not open tmux session"
 
 
-def conversation_turn(stream, provider):
+def conversation_turn(stream, provider, prompted=True):
+    """The latest prompt and its reply; unprompted, a reply also counts before any prompt is seen."""
     prompt = reply = ""
     for entry in transcript_records(stream):
         kind = entry.get("type")
@@ -786,40 +805,135 @@ def conversation_turn(stream, provider):
             continue
         if role == "user":
             prompt, reply = content.strip(), ""
-        elif role == "assistant" and prompt:
+        elif role == "assistant" and (prompt or not prompted):
             reply = content.strip()
     return prompt, reply
 
 
 @lru_cache(maxsize=32)
-def read_last_turn(provider, path, modified, size):
+def read_last_turn(provider, path, modified, size, tail_only=False):
+    """With tail_only, a prompt above the last 64 KiB is never searched for, so the read stays bounded."""
     with path.open("rb") as stream:
         if size > 65536:
             stream.seek(size - 65536)
             stream.readline()
-            turn = conversation_turn(stream, provider)
-            if turn[0]:
+            turn = conversation_turn(stream, provider, prompted=not tail_only)
+            if turn[0] or tail_only:
                 return turn
             stream.seek(0)
-        return conversation_turn(stream, provider)
+        return conversation_turn(stream, provider, prompted=not tail_only)
 
 
-def last_turn(identity):
+def transcript_file(identity):
     provider, sid = identity
     if provider == "cc":
         root, pattern = Path.home() / ".claude/projects", f"*/{sid}.jsonl"
     else:
         root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
         pattern = f"**/rollout-*-{sid}.jsonl"
+    return log_path(root, pattern)
+
+
+def read_transcript(identity, reader, empty):
+    """reader(provider, path, mtime, size) on the chat's transcript, or empty when there is none."""
     try:
-        path = log_path(root, pattern)
+        path = transcript_file(identity)
         stat = path.stat()
-        return read_last_turn(provider, path, stat.st_mtime_ns, stat.st_size)
+        return reader(identity[0], path, stat.st_mtime_ns, stat.st_size)
     except FileNotFoundError:
         log_path.cache_clear()
     except (OSError, StopIteration):
         pass
-    return "", ""
+    return empty
+
+
+def last_turn(identity):
+    return read_transcript(identity, read_last_turn, ("", ""))
+
+
+def read_last_reply(provider, path, modified, size):
+    return read_last_turn(provider, path, modified, size, tail_only=True)[1]
+
+
+def last_reply(identity):
+    """A headless seat's latest reply: its only prompt sits at the top, beyond the bounded tail."""
+    return read_transcript(identity, read_last_reply, "")
+
+
+ACTIVITY_TAIL = 262144
+ACTIVITY_ITEMS = 200
+TOOL_ARGUMENTS = ("file_path", "notebook_path", "path", "command", "cmd", "pattern", "query", "url",
+                  "skill", "description", "prompt")
+PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.M)
+
+
+def tool_argument(arguments):
+    """A tool call's main argument, such as its file path or command, on one line."""
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except ValueError:
+            patched = PATCH_FILE.search(arguments)
+            return patched[1].strip() if patched else " ".join(arguments.split())
+    if not isinstance(arguments, dict):
+        return ""
+    for name in TOOL_ARGUMENTS:
+        value = arguments.get(name)
+        if isinstance(value, list) and value and all(isinstance(part, str) for part in value):
+            # A shell wrapper's script is the command that matters.
+            value = value[2] if len(value) == 3 and value[1] in ("-c", "-lc") else shlex.join(value)
+        if isinstance(value, str) and value.strip():
+            return " ".join(value.split())
+    return ""
+
+
+def activity_items(stream, provider):
+    """("text", reply) and ("tool", name, argument) for each assistant step, oldest first."""
+    items = []
+    for entry in transcript_records(stream):
+        if provider == "cc":
+            message = entry.get("message") if entry.get("type") == "assistant" else None
+            content = message.get("content") if isinstance(message, dict) else None
+            if isinstance(content, str):
+                content = [dict(type="text", text=content)]
+            for block in content if isinstance(content, list) else ():
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "text" and isinstance(block.get("text"), str) and block["text"].strip():
+                    items.append(("text", block["text"].strip()))
+                elif block.get("type") == "tool_use" and isinstance(block.get("name"), str):
+                    items.append(("tool", block["name"], tool_argument(block.get("input"))))
+            continue
+        payload = entry.get("payload") if entry.get("type") == "response_item" else None
+        kind = payload.get("type") if isinstance(payload, dict) else None
+        if kind == "message" and payload.get("role") == "assistant":
+            content = payload.get("content")
+            text = " ".join(block["text"] for block in content if isinstance(block, dict)
+                            and block.get("type") == "output_text" and isinstance(block.get("text"), str)) \
+                if isinstance(content, list) else ""
+            if text.strip():
+                items.append(("text", text.strip()))
+        elif kind in ("function_call", "custom_tool_call") and isinstance(payload.get("name"), str):
+            arguments = payload.get("arguments") if kind == "function_call" else payload.get("input")
+            items.append(("tool", payload["name"], tool_argument(arguments)))
+        elif kind == "local_shell_call":
+            action = payload.get("action") if isinstance(payload.get("action"), dict) else {}
+            items.append(("tool", "shell", tool_argument(action)))
+    return items
+
+
+@lru_cache(maxsize=8)
+def read_recent_activity(provider, path, modified, size):
+    """The latest assistant steps, from at most the last ACTIVITY_TAIL bytes of the transcript."""
+    with path.open("rb") as stream:
+        if size > ACTIVITY_TAIL:
+            stream.seek(size - ACTIVITY_TAIL)
+            stream.readline()
+        return tuple(activity_items(stream, provider)[-ACTIVITY_ITEMS:])
+
+
+def recent_activity(identity):
+    return read_transcript(identity, read_recent_activity, ())
 
 
 SGR = re.compile(r"\x1b\[[0-9;:]*m")
@@ -2171,19 +2285,20 @@ def dashboard_snapshot(known_managed, settings=Settings()):
             identifier = run["run_id"]
         else:
             identifier = run["stage"].partition("-")[0]
-            observed, live_spent = set(), []
+            observed, live_spent, seats = set(), [], []
             for row in agents:
                 if owns_agent(run, row, records[row["key"]]):
                     known_managed.add(row["key"])
                     observed.add(row["status"])
                     live_spent.append(session_usage(records[row["key"]]).uncached)
+                    seats.append(row["key"])
             state = next((state for state in STATES if state in observed), "working")
             if state != "working":
                 status = state
         name = f"{Path(run['repo']).name} · {identifier}"
         run_rows.append(dict(key=key, name=name, status=status, repo=run["repo"], section="runs",
                              waiting=waiting))
-        records[key] = dict(run, branch=run["run_id"],
+        records[key] = dict(run, branch=run["run_id"], chats=[] if waiting else seats,
                             figures=run_figures(run["repo"], run["run_id"], run["stage"] or None),
                             models=stage_models(run["repo"], run["run_id"], run["stage"], run["role"],
                                                 None if waiting or not live_spent or None in live_spent
@@ -2641,6 +2756,8 @@ def finished_details(record, width, limit):
 
 
 def selection_details(row, record, section, width, limit, show_name, palette, usage=Usage()):
+    if section == "seats":
+        return seat_detail_lines(row, record, width, limit, palette)
     if section == "finished":
         return finished_details(record, width, limit)
     if section == "cards":
@@ -3065,7 +3182,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     window = rows[selected].get("preview") if rows else None
 
     def in_run(j):
-        return j < len(rows) and (row_page(pages, page, j, rows) == "cards" or rows[j].get("run") is not None)
+        return j < len(rows) and (row_page(pages, page, j, rows) in ("cards", "seats")
+                                  or rows[j].get("run") is not None)
 
     def rules_after(i):
         """Place rules before cards of a run without an orchestrator and at run boundaries."""
@@ -3127,7 +3245,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     age_room = 8 if any(ages.values()) else 0
     status_rows = (rows[i] for i in layout if isinstance(i, int)
                    and rows[i].get("run") is None
-                   and row_page(pages, page, i, rows) not in ("failures", "cards", "repo_group"))
+                   and row_page(pages, page, i, rows) not in ("failures", "cards", "seats", "repo_group"))
     status_x = status_column(status_rows, chat_name_x + run_indent, width, age_room,
                              name_field="flat_name" if runs_tree else "name")
     marks = {}
@@ -3287,6 +3405,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 stamp = records.get(row["key"], {}).get("last_activity")
                 style = palette.get(ORCHESTRATOR_COLOUR, curses.A_UNDERLINE)
                 paint_orchestrator_row(put, y, card_x, row, list_age(stamp, now), room, shared_layout, style | emphasis)
+            elif section == "seats":
+                paint_seat_row(put, y, card_x, row, records.get(row["key"], {}), now, room, shared_layout,
+                               palette, emphasis, "↵ activity" if i == selected else "")
             elif row.get("run") is None and 0 <= y < height and room > 3:
                 card_room = room - int(y == height - 1)
                 card_columns = (edge_card_columns(shared_layout, card_room, row, row.get("live"))
@@ -3420,6 +3541,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             keys = ("↵ fold" if fold else "↵ cards") + ("  m:manage r/a q" if width >= 22 else " m r/a q")
         elif selected_page == "cards":
             keys = "↵ open card  " + ("v vim  " if card_viewer() else "") + "← collapse  q"
+        elif selected_page == "seats":
+            keys = "↵ activity  ← collapse  q"
         elif selected_page == "failures":
             keys = "Esc back · PgUp/PgDn scroll" if failure_scroll is not None else "↵ inspect failure"
         elif selected_page == "repo_group":
@@ -3790,6 +3913,8 @@ def footer_hints(page, section, row, record, pages, *, can_open, viewer, can_pre
         row_keys = [("↵ fold" if fold else "↵ cards", 0, ""), ("← fold" if fold else "", 1, "")]
     elif section == "cards":
         row_keys = [("↵ open card", 0, ""), ("v vim" if viewer else "", 2, ""), ("← collapse", 2, "")]
+    elif section == "seats":
+        row_keys = [("↵ activity", 0, ""), ("← collapse", 2, "")]
     elif section == "failures":
         row_keys = [("↵ inspect failure", 0, "↵ inspect")]
     elif section == "repo_group":
@@ -3860,8 +3985,140 @@ def card_tree(pages, records, run_row):
     target = (repo, run_id, run_row["name"])
     live = live_cards(pages, records, target)
     cards = run_card_rows(Path(repo), run_id)[0] if repo else []
-    return [dict(card, key=("card", (repo, run_id, card["id"])), section="cards", target=target,
-                 name=card["id"], status="", live=live.get(card["id"])) for card in cards]
+    rows = []
+    for card in cards:
+        key = ("card", (repo, run_id, card["id"]))
+        rows.append(dict(card, key=key, section="cards", target=target, name=card["id"], status="",
+                         live=live.get(card["id"])))
+        rows.extend(card_seats(pages, records, target, card["id"], key))
+    return rows
+
+
+SEAT_TITLES = {"worker": "Worker", "verifier": "Verifier", "fixer": "Fixer", "referee": "Referee"}
+
+
+def card_seats(pages, records, target, card_id, card_key):
+    """A row for each live dispatch on the card whose chat was matched, in dispatch order.
+
+    A seat's key holds its card's, so a seat that has gone can hand the selection to its card."""
+    chats = {row["key"]: row for row in pages.get("all_agents", pages["agents"])}
+    seats = []
+    for run in pages["runs"]:
+        record = records.get(run["key"], {})
+        if run.get("waiting") or record.get("stage") != card_id or run_ident(records, run) != tuple(target[:2]):
+            continue
+        matched = [key for key in record.get("chats", ()) if key in chats]
+        # Of several matched chats, prefer one whose transcript can be read.
+        chat_key = next((key for key in matched if reopen_identity(records.get(key, {}))), matched[0] if matched else None)
+        if chat_key is None:
+            continue
+        key = ("seat", card_key, run["key"])
+        records[key] = records.get(chat_key, {})
+        seats.append(dict(key=key, section="seats", target=target, card=card_id, role=record.get("role"),
+                          name=STATES.get(record.get("role"), UNKNOWN)[0], status=chats[chat_key]["status"]))
+    return seats
+
+
+def seat_card_key(key):
+    """The card a seat row hangs under, for a seat key; else None."""
+    return key[1] if isinstance(key, tuple) and len(key) == 3 and key[0] == "seat" else None
+
+
+def paint_seat_row(put, y, x, row, record, now, room, layout, palette, emphasis, hint=""):
+    """A live seat beneath its card: its role, then its chat's provider, age and status while they fit."""
+    label, _, colour = STATES.get(row["role"], UNKNOWN)
+    status, _, status_colour = STATES.get(row["status"], UNKNOWN)
+    source = record.get("source") or ""
+    segments = [("└ " + label, palette.get(colour, 0) | emphasis),
+                (PROVIDERS.get(source, source), palette.get(("provider", source), curses.A_DIM)),
+                (list_age(record.get("last_activity"), now), curses.A_DIM),
+                (status, palette.get(status_colour, 0)), (hint, curses.A_DIM)]
+    seat_x = (layout[0][1] if layout else CARD_INDENT) + 2
+    for text, style in segments:
+        if not text:
+            continue
+        width = sum(map(cell_width, text))
+        if seat_x + width > room:
+            break
+        put(y, x + seat_x, text, style)
+        seat_x += width + 2
+
+
+def seat_detail_lines(row, record, width, limit, palette):
+    """The selected seat: its role and card, its chat's model and state, then its latest reply."""
+    source = record.get("source") or ""
+    speaker = PROVIDERS.get(source, source)
+    title = f"{SEAT_TITLES.get(row['role'], row['name'])} · {row['card']}"
+    meta = " · ".join(filter(None, (speaker, session_model(record), age(record.get("last_activity")),
+                                    STATES.get(row["status"], UNKNOWN)[0])))
+    lines = [(line, curses.A_BOLD) for line in wrap_detail(title, width, 1)]
+    meta = [(line, curses.A_DIM) for line in wrap_detail(meta, width, words=True)]
+    identity = reopen_identity(record)
+    reply = tidy_turn(last_reply(identity)) if identity else ""
+    if not reply:
+        return [*lines, *meta, ("No reply yet · ↵ shows recent activity", curses.A_DIM)][:limit]
+    label = (speaker or "Reply", curses.A_BOLD)
+    if ("provider", source) in palette:
+        label += ((speaker, palette["provider", source] | curses.A_BOLD),)
+    # In a short pane the reply keeps a line before the model and state, then before its label.
+    heading = [*lines, *meta, label]
+    if limit - len(heading) < 1:
+        heading = [*lines, label]
+    if limit - len(heading) < 1:
+        heading = lines
+    return [*heading, *((line, 0) for line in turn_paragraphs(reply, width, limit - len(heading)))][:limit]
+
+
+def seat_activity_lines(items, width, palette, source):
+    """A seat's recent replies as wrapped paragraphs and each tool call on one line, newest last."""
+    width = max(1, width)
+    tool_ink = palette.get(("provider", source), curses.A_DIM)
+    lines = []
+    for item in items:
+        if item[0] == "tool":
+            _, name, argument = item
+            lines.append((fit(f"• {name}  {argument}".rstrip(), width), tool_ink))
+            continue
+        if lines:
+            lines.append(("", 0))
+        for paragraph in tidy_turn(item[1]).splitlines():
+            lines.extend((line, 0) for line in wrap_detail(paragraph, width, words=True) or [""])
+    return lines or [("No recent activity in this chat's transcript", curses.A_DIM)]
+
+
+def seat_view(row, record):
+    """What the activity page needs from a seat row, kept while the seat itself comes and goes."""
+    source = record.get("source") or ""
+    model = session_model(record)
+    title = " · ".join(filter(None, (f"{SEAT_TITLES.get(row['role'], row['name'])} · {row['card']}",
+                                     PROVIDERS.get(source, source), model)))
+    return dict(key=row["key"], title=title, source=source, identity=reopen_identity(record))
+
+
+def draw_seat_activity(screen, view, live, offset, palette, message):
+    """The seat's recent activity, read-only. Returns the offset shown and whether it is the end."""
+    height, width = screen.getmaxyx()
+    screen.erase()
+
+    def put(y, text, style=0):
+        if 0 <= y < height and width > 1:
+            screen.addstr(y, 0, fit(text, width - 1), style)
+
+    items = recent_activity(view["identity"]) if view["identity"] else ()
+    lines = seat_activity_lines(items, width - 1, palette, view["source"])
+    title = view["title"] + ("" if live else " · ended")
+    put(0, title, curses.A_BOLD | palette.get(curses.COLOR_CYAN, 0))
+    capacity = max(1, height - 2)
+    last = max(0, len(lines) - capacity)
+    offset = max(0, min(offset, last))
+    for y, (line, style) in enumerate(lines[offset:offset + capacity], 1):
+        put(y, line, style)
+    if height >= 2:
+        full = "Esc back · ↑↓ scroll · PgUp/PgDn page · g/G ends · read-only · q quit"
+        keys = message or fullest_footer(width - 9, full, "Esc back · ↑↓ PgUp/PgDn scroll · q quit")
+        put(height - 1, "? Help  " + keys, curses.A_DIM)
+    screen.refresh()
+    return offset, offset == last
 
 
 def run_tree(runs, records, tree_cards, orch_rows):
@@ -3884,7 +4141,7 @@ def run_tree(runs, records, tree_cards, orch_rows):
 
 def row_run(records, row, section):
     """(repo, run_id) of the run a list row is, or hangs under; None for any other row."""
-    if section == "cards":
+    if section in ("cards", "seats"):
         return tuple(row["target"][:2])
     return run_ident(records, row) if section in ("runs", "finished") else row.get("run")
 
@@ -4260,6 +4517,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
     failure_scroll = None
     card_view = None
     card_offset = 0
+    seat = None
+    seat_offset, seat_follow = 0, True
     count = 0
     count_origin = None
     count_until = 0.0
@@ -4326,7 +4585,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             refresh_at = time.monotonic() + 2
         pages["agents"] = agent_list(chats, show_without_tmux)
         hidden_count = len(chats) - len(pages["agents"])
-        if page == "card":
+        if page in ("card", "seat"):
             rows, keys, selected = [], [], 0
         else:
             if page in LIST_PAGES:
@@ -4355,6 +4614,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 rows = pages[page]
             keys = [row["key"] for row in rows]
             cursor = cursors.get(page)
+            if cursor not in keys and seat_card_key(cursor) in keys:
+                cursor = seat_card_key(cursor)
             if page == "agents" and repo_tree.active and cursor not in keys:
                 matches = [key for key in repo_tree.parents
                            if previous_identity and published_identity(records.get(key, {})) == previous_identity]
@@ -4399,6 +4660,15 @@ def run_dashboard(screen, settings, autosave, usage=None):
             height, width = screen.getmaxyx()
             lines = markdown_lines(card_view["text"], width - 1)
             card_offset = draw_card(screen, card_view["id"], card_view["state"], lines, card_offset, palette, status)
+            hits, tabs = {}, {}
+        elif page == "seat":
+            can_preview = False
+            if preview:
+                screen.clearok(True)
+                preview.clear()
+            live = any(row["key"] == seat["key"] for listed in tree_cards.values() for row in listed)
+            seat_offset, seat_follow = draw_seat_activity(screen, seat, live, 10 ** 9 if seat_follow else seat_offset,
+                                                          palette, status)
             hits, tabs = {}, {}
         else:
             empty_text = "No Autometta runs" if page == "runs" else empty
@@ -4471,7 +4741,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             selected = hits[y]
             cursors[page] = keys[selected]
             if page in LIST_PAGES and (rows[selected].get("run") is not None
-                                       or row_page(pages, page, selected, rows) == "cards"):
+                                       or row_page(pages, page, selected, rows) in ("cards", "seats")):
                 continue  # A click inside a card table only selects its row.
             if page == "alerts" and failure_scroll is not None and (page, keys[selected]) != failure_scroll["selection"]:
                 message = ""
@@ -4627,9 +4897,16 @@ def run_dashboard(screen, settings, autosave, usage=None):
             else:
                 preview_mode = "closed"
             message = ""
-        elif page == "card" and key in (curses.KEY_LEFT, ord("h")):
+        elif page in ("card", "seat") and key in (curses.KEY_LEFT, ord("h")):
             page = history.pop() if history else "agents"
             message = ""
+        elif page == "seat" and key in (curses.KEY_UP, ord("k"), curses.KEY_DOWN, ord("j")):
+            seat_offset += -repeat if key in (curses.KEY_UP, ord("k")) else repeat
+            seat_follow, message = False, ""
+        elif page == "seat" and key in PAGE_KEYS:
+            # draw_seat_activity clamps the offset and follows new activity from the end.
+            seat_offset = page_offset(key, seat_offset, max(1, screen.getmaxyx()[0] - 2), 10 ** 9)
+            seat_follow, message = False, ""
         elif page == "card" and key in (curses.KEY_UP, ord("k"), curses.KEY_DOWN, ord("j")):
             card_offset += -repeat if key in (curses.KEY_UP, ord("k")) else repeat
             message = ""
@@ -4669,6 +4946,11 @@ def run_dashboard(screen, settings, autosave, usage=None):
             card_offset = 0
             history.append(page)
             page, message = "card", ""
+        elif section == "seats" and key in (curses.KEY_ENTER, 10, 13):
+            seat = seat_view(rows[selected], records.get(keys[selected], {}))
+            seat_offset, seat_follow = 0, True
+            history.append(page)
+            page, message = "seat", ""
         elif section in ("failures", "alerts") and key in (curses.KEY_ENTER, 10, 13, curses.KEY_RIGHT, ord("l")):
             failure_scroll = dict(selection=(page, keys[selected]), offset=0)
             message = ""

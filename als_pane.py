@@ -23,7 +23,9 @@ from als_runs import (active_runs, card_progress, failure_card, finished_runs, o
 from src.cat_herdr import saved
 from src.cat_herdr.als_pane import SAVED_CHATS_HELP, saved_chats_page
 from src.cat_herdr.als_pane import (OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
-                                    AgentRepoTree, RunRepoTree, agent_list, agent_row_fields,
+                                    AgentRepoTree, RunRepoTree, SEAT_ACTIVITY_HELP, agent_list, agent_row_fields,
+                                    card_seats, draw_seat_activity, paint_seat_row, seat_card_key,
+                                    seat_detail_lines, seat_view,
                                     caller_client, card_cells, card_detail_lines, card_header_text, card_layout, chat_detail_fields,
                                     card_row_text, card_status, card_try, edge_card_columns, last_turn, list_jump_numbers,
                                     list_name, list_row_gutter, model_span, nested_attach, open_chat_in_tmux, popup_jump, run_row_models,
@@ -148,6 +150,7 @@ PAGE_HELP = {
         )),
         BACK_HELP,
     ),
+    "seat": SEAT_ACTIVITY_HELP,
 }
 
 
@@ -856,19 +859,20 @@ def dashboard_snapshot(known_managed, settings=Settings()):
             identifier = run["run_id"]
         else:
             identifier = run["stage"].partition("-")[0]
-            observed, live_spent = set(), []
+            observed, live_spent, seats = set(), [], []
             for row in agents:
                 if owns_agent(run, row, records[row["key"]]):
                     known_managed.add(row["key"])
                     observed.add(row["status"])
                     live_spent.append(session_usage(records[row["key"]]).uncached)
+                    seats.append(row["key"])
             state = next((state for state in STATES if state in observed), "working")
             if state != "working":
                 status = state
         name = f"{Path(run['repo']).name} · {identifier}"
         run_rows.append(dict(key=key, name=name, status=status, repo=run["repo"], section="runs",
                              waiting=waiting))
-        records[key] = dict(run, branch=run["run_id"],
+        records[key] = dict(run, branch=run["run_id"], chats=[] if waiting else seats,
                             figures=run_figures(run["repo"], run["run_id"], run["stage"] or None),
                             models=stage_models(run["repo"], run["run_id"], run["stage"], run["role"],
                                                 None if waiting or not live_spent or None in live_spent
@@ -1140,6 +1144,8 @@ def finished_details(record, width, limit):
 
 
 def selection_details(row, record, section, width, limit, show_name, palette, usage=Usage()):
+    if section == "seats":
+        return seat_detail_lines(row, record, width, limit, palette)
     if section == "finished":
         return finished_details(record, width, limit)
     if section == "cards":
@@ -1372,7 +1378,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     window = rows[selected].get("preview") if rows else None
 
     def in_run(j):
-        return j < len(rows) and (row_page(pages, page, j, rows) == "cards" or rows[j].get("run") is not None)
+        return j < len(rows) and (row_page(pages, page, j, rows) in ("cards", "seats")
+                                  or rows[j].get("run") is not None)
 
     def rules_after(i):
         """Place rules before cards of a run without an orchestrator and at run boundaries."""
@@ -1434,7 +1441,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     age_room = 8 if any(ages.values()) else 0
     status_rows = (rows[i] for i in layout if isinstance(i, int)
                    and rows[i].get("run") is None
-                   and row_page(pages, page, i, rows) not in ("failures", "cards", "repo_group"))
+                   and row_page(pages, page, i, rows) not in ("failures", "cards", "seats", "repo_group"))
     status_x = status_column(status_rows, chat_name_x + run_indent, width, age_room,
                              name_field="flat_name" if runs_tree else "name")
     marks = {}
@@ -1594,6 +1601,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 stamp = records.get(row["key"], {}).get("last_activity")
                 style = palette.get(ORCHESTRATOR_COLOUR, curses.A_UNDERLINE)
                 paint_orchestrator_row(put, y, card_x, row, list_age(stamp, now), room, shared_layout, style | emphasis)
+            elif section == "seats":
+                paint_seat_row(put, y, card_x, row, records.get(row["key"], {}), now, room, shared_layout,
+                               palette, emphasis, "↵ activity" if i == selected else "")
             elif row.get("run") is None and 0 <= y < height and room > 3:
                 card_room = room - int(y == height - 1)
                 card_columns = (edge_card_columns(shared_layout, card_room, row, row.get("live"))
@@ -1727,6 +1737,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             keys = ("↵ fold" if fold else "↵ cards") + ("  m:manage r/a q" if width >= 22 else " m r/a q")
         elif selected_page == "cards":
             keys = "↵ open card  " + ("v vim  " if card_viewer() else "") + "← collapse  q"
+        elif selected_page == "seats":
+            keys = "↵ activity  ← collapse  q"
         elif selected_page == "failures":
             keys = "Esc back · PgUp/PgDn scroll" if failure_scroll is not None else "↵ inspect failure"
         elif selected_page == "repo_group":
@@ -1822,8 +1834,13 @@ def card_tree(pages, records, run_row):
     target = (repo, run_id, run_row["name"])
     live = live_cards(pages, records, target)
     cards = run_card_rows(Path(repo), run_id)[0] if repo else []
-    return [dict(card, key=("card", (repo, run_id, card["id"])), section="cards", target=target,
-                 name=card["id"], status="", live=live.get(card["id"])) for card in cards]
+    rows = []
+    for card in cards:
+        key = ("card", (repo, run_id, card["id"]))
+        rows.append(dict(card, key=key, section="cards", target=target, name=card["id"], status="",
+                         live=live.get(card["id"])))
+        rows.extend(card_seats(pages, records, target, card["id"], key))
+    return rows
 
 
 def run_tree(runs, records, tree_cards, orch_rows):
@@ -1846,7 +1863,7 @@ def run_tree(runs, records, tree_cards, orch_rows):
 
 def row_run(records, row, section):
     """(repo, run_id) of the run a list row is, or hangs under; None for any other row."""
-    if section == "cards":
+    if section in ("cards", "seats"):
         return tuple(row["target"][:2])
     return run_ident(records, row) if section in ("runs", "finished") else row.get("run")
 
@@ -2087,6 +2104,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
     failure_scroll = None
     card_view = None
     card_offset = 0
+    seat = None
+    seat_offset, seat_follow = 0, True
     count = 0
     count_origin = None
     count_until = 0.0
@@ -2153,7 +2172,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             refresh_at = time.monotonic() + 2
         pages["agents"] = agent_list(chats, show_without_tmux)
         hidden_count = len(chats) - len(pages["agents"])
-        if page == "card":
+        if page in ("card", "seat"):
             rows, keys, selected = [], [], 0
         else:
             if page in LIST_PAGES:
@@ -2182,6 +2201,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 rows = pages[page]
             keys = [row["key"] for row in rows]
             cursor = cursors.get(page)
+            if cursor not in keys and seat_card_key(cursor) in keys:
+                cursor = seat_card_key(cursor)
             if page == "agents" and repo_tree.active and cursor not in keys:
                 matches = [key for key in repo_tree.parents
                            if previous_identity and published_identity(records.get(key, {})) == previous_identity]
@@ -2226,6 +2247,15 @@ def run_dashboard(screen, settings, autosave, usage=None):
             height, width = screen.getmaxyx()
             lines = markdown_lines(card_view["text"], width - 1)
             card_offset = draw_card(screen, card_view["id"], card_view["state"], lines, card_offset, palette, status)
+            hits, tabs = {}, {}
+        elif page == "seat":
+            can_preview = False
+            if preview:
+                screen.clearok(True)
+                preview.clear()
+            live = any(row["key"] == seat["key"] for listed in tree_cards.values() for row in listed)
+            seat_offset, seat_follow = draw_seat_activity(screen, seat, live, 10 ** 9 if seat_follow else seat_offset,
+                                                          palette, status)
             hits, tabs = {}, {}
         else:
             empty_text = "No Autometta runs" if page == "runs" else empty
@@ -2298,7 +2328,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             selected = hits[y]
             cursors[page] = keys[selected]
             if page in LIST_PAGES and (rows[selected].get("run") is not None
-                                       or row_page(pages, page, selected, rows) == "cards"):
+                                       or row_page(pages, page, selected, rows) in ("cards", "seats")):
                 continue  # A click inside a card table only selects its row.
             if page == "alerts" and failure_scroll is not None and (page, keys[selected]) != failure_scroll["selection"]:
                 message = ""
@@ -2454,9 +2484,16 @@ def run_dashboard(screen, settings, autosave, usage=None):
             else:
                 preview_mode = "closed"
             message = ""
-        elif page == "card" and key in (curses.KEY_LEFT, ord("h")):
+        elif page in ("card", "seat") and key in (curses.KEY_LEFT, ord("h")):
             page = history.pop() if history else "agents"
             message = ""
+        elif page == "seat" and key in (curses.KEY_UP, ord("k"), curses.KEY_DOWN, ord("j")):
+            seat_offset += -repeat if key in (curses.KEY_UP, ord("k")) else repeat
+            seat_follow, message = False, ""
+        elif page == "seat" and key in PAGE_KEYS:
+            # draw_seat_activity clamps the offset and follows new activity from the end.
+            seat_offset = page_offset(key, seat_offset, max(1, screen.getmaxyx()[0] - 2), 10 ** 9)
+            seat_follow, message = False, ""
         elif page == "card" and key in (curses.KEY_UP, ord("k"), curses.KEY_DOWN, ord("j")):
             card_offset += -repeat if key in (curses.KEY_UP, ord("k")) else repeat
             message = ""
@@ -2496,6 +2533,11 @@ def run_dashboard(screen, settings, autosave, usage=None):
             card_offset = 0
             history.append(page)
             page, message = "card", ""
+        elif section == "seats" and key in (curses.KEY_ENTER, 10, 13):
+            seat = seat_view(rows[selected], records.get(keys[selected], {}))
+            seat_offset, seat_follow = 0, True
+            history.append(page)
+            page, message = "seat", ""
         elif section in ("failures", "alerts") and key in (curses.KEY_ENTER, 10, 13, curses.KEY_RIGHT, ord("l")):
             failure_scroll = dict(selection=(page, keys[selected]), offset=0)
             message = ""

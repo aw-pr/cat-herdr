@@ -289,6 +289,10 @@ its Help leave them out.
   accounting. On narrow panes, model labels can shorten to their family and
   effort. Accounting columns give way before the seat models, and the active
   seat takes priority if only one fits.
+- Under a card, each live worker, verifier, fixer or referee whose chat
+  cat-herdr found has a seat row with the chat's age and status; selecting it
+  shows the latest reply, and Enter opens the chat's recent replies and tool
+  calls read-only until Esc returns to the row.
 - Flat Runs shows live runs followed by finished runs, newest first. The
   tree groups runs under alphabetical repo headings with counts, keeping that
   order within each repo and labelling each run by card name or count. Each
