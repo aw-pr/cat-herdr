@@ -159,6 +159,7 @@ BACK_TMUX_HELP = ("Go back", (BACK_HELP[1][0], DETACH_HELP, *BACK_HELP[1][1:]))
 TMUX_HELP = ("Tmux", (
     ("", "Inside tmux 3.2 or later, Enter opens the agent in a popup over Cat Herdr; prefix d closes it and "
          'returns here. To switch to the agent instead, set jump = "switch" under [tmux] in the settings file.'),
+    ("", 'Set jump = "split" under [tmux] to open live agents beside the dashboard with Enter or a click.'),
     ("prefix L", "last session, after switching within tmux"),
     ("prefix l", "last window"),
     ("prefix ;", "last pane"),
@@ -2240,7 +2241,7 @@ def tile_agent_sessions(screen, panes):
     return error
 
 
-def split_session(row, screen):
+def split_session(row, screen, *, jump_if_shared=False):
     pane = row.get("tmux")
     if not pane:
         return "No live tmux pane for this session"
@@ -2255,6 +2256,8 @@ def split_session(row, screen):
         if len(origin) != 2 or len(target) != 2:
             return "Tmux pane is no longer available"
         if origin[0] == target[0] or origin[1] == target[1]:
+            if jump_if_shared:
+                return focus_session(row, Settings(tmux_jump="switch"))
             return "Already in this session; Enter jumps"
     else:
         # A plain Ghostty shell needs an outer tmux session to hold both panes.
@@ -4081,7 +4084,9 @@ def paint_orchestrator_row(put, y, x, row, age, room, layout, style):
 def enter_hint(section, row, record, pages):
     """What Enter does on the selected row, shown dimmed beside it."""
     if section == "agents":
-        return "↵ jump" if row.get("tmux") else "↵ tmux" if reopen_identity(record) else ""
+        if row.get("tmux"):
+            return "↵ split" if pages.get("split_agents") else "↵ jump"
+        return "↵ tmux" if reopen_identity(record) else ""
     if section in ("runs", "finished"):
         return "↵ fold" if run_expanded(pages, record) else "↵ cards"
     return ""
@@ -4177,7 +4182,9 @@ def footer_hints(page, section, row, record, pages, *, can_open, viewer, can_pre
         row_keys = [("↵ tmux" if can_open else "no tmux pane", 0, "")]
     elif section == "agents":
         toggle = ("← hide preview" if preview_open else "→ preview") if can_preview else ""
-        row_keys = [("↵ jump", 0, ""), (toggle, 0, ""), ("n:split", 3, "")]
+        row_keys = [(enter_hint(section, row, record, pages), 0, ""), (toggle, 0, "")]
+        if not pages.get("split_agents"):
+            row_keys.append(("n:split", 3, ""))
     else:
         row_keys = []
     agents = page == "agents"
@@ -4931,6 +4938,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             elif page == "agents" and not rows and not empty_text:
                 empty_text = no_agents_hint(restorable)
             hint = "u:hide no tmux" if show_without_tmux else f"u:no tmux {hidden_count}"
+            pages["split_agents"] = settings.tmux_jump == "split"
             jump_numbers = list_jump_numbers(pages, page, rows)
             hits, tabs, can_preview = draw(screen, rows, selected, records, autosave_error or message, empty_text,
                                            palette, pages, page, preview, preview_open=preview_mode == "open",
@@ -5241,7 +5249,12 @@ def run_dashboard(screen, settings, autosave, usage=None):
             if not target:
                 message = "Selection is no longer active"
             elif section == "agents":
-                message = split_session(target, screen) if key == ord("n") else focus_session(target, settings)
+                if key == ord("n"):
+                    message = split_session(target, screen)
+                elif settings.tmux_jump == "split":
+                    message = split_session(target, screen, jump_if_shared=True)
+                else:
+                    message = focus_session(target, settings)
             preview.clear()
             screen.clearok(True)
             refresh_at = 0

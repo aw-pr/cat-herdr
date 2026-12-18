@@ -3932,6 +3932,28 @@ class PopupJumpTests(unittest.TestCase):
                 self.assertEqual(tmux.calls, [[*self.AGENTS, "attach-session", "-t", "%7"],
                                               ["tmux", "attach-session", "-t", "$2"]])
 
+    def test_split_preference_opens_live_agent_and_jumps_in_shared_session(self):
+        for pane in PANES:
+            screen = Mock()
+            screen.getmaxyx.return_value = (24, 100)
+            screen.getch.side_effect = [10, 10, ord("q")]
+            pages = dict(agents=[dict(self.ROW, status="working")], runs=[], alerts=[], failures=[])
+            settings = pane.Settings(autometta=False, tmux_jump="split")
+            with self.subTest(module=pane.__name__), patch.object(pane.curses, "curs_set"), \
+                 patch.object(pane.curses, "mousemask"), patch.object(pane.curses, "has_colors", return_value=False), \
+                 patch.object(pane, "dashboard_snapshot", return_value=(pages, {"alpha": dict(source="codex")}, "")), \
+                 patch.object(pane, "tmux_sessions", return_value=({}, set())), \
+                 patch.object(pane, "paint_window", return_value={}), \
+                 patch.object(pane, "output", side_effect=["$1 @1", "$2 @2", "$1 @1", "$1 @2"]), \
+                 patch.object(pane.subprocess, "run", return_value=Mock(returncode=0)) as launch, \
+                 patch.object(pane, "focus_session", return_value="") as focus:
+                pane.run(screen, settings)
+                launch.assert_called_once()
+                self.assertIn("split-window", launch.call_args.args[0])
+                self.assertEqual(launch.call_args.args[0][-1], "%7")
+                focus.assert_called_once_with(pages["agents"][0], pane.Settings(tmux_jump="switch"))
+                self.assertIn("↵ split", str(screen.addstr.call_args_list))
+
     def test_the_dashboard_hands_its_settings_to_each_jump(self):
         row = dict(self.ROW, status="working")
         loose = dict(key="loose", name="loose", status="idle")

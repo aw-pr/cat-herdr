@@ -54,7 +54,12 @@ jump = "switch"
   client to the chat instead. A chat in Cat Herdr's own tmux session is always
   switched to, because a popup of that session would show Cat Herdr inside
   itself, and so is every chat on a tmux older than 3.2, which has no popups.
-  Outside tmux the setting changes nothing: Cat Herdr attaches to the chat.
+  Outside tmux both of these modes attach directly to the chat.
+- Set `tmux.jump` to `"split"` to make Enter and clicks on live agents act like
+  `n`. Cat Herdr opens a pane beside the dashboard, creating a dashboard
+  session first if needed. In a shared session or window it jumps to the
+  original pane to avoid nesting the session inside itself. Manage Sessions
+  and reopening offline chats keep their usual behaviour.
 
 ## What a save holds
 

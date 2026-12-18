@@ -85,10 +85,10 @@ class ConfigTests(unittest.TestCase):
                     self.assertIn(field, result.stderr)
                 self.assertEqual(self.path.read_bytes(), contents.encode())
 
-    def test_the_tmux_jump_is_popup_unless_the_file_says_switch(self):
+    def test_the_tmux_jump_defaults_to_popup_and_respects_explicit_modes(self):
         self.assertEqual(config.Settings().tmux_jump, "popup")
         for contents, jump in (('[display]\npreview = "open"\n', "popup"), ('[tmux]\njump = "popup"\n', "popup"),
-                               ('[tmux]\njump = "switch"\n', "switch")):
+                               ('[tmux]\njump = "split"\n', "split"), ('[tmux]\njump = "switch"\n', "switch")):
             with self.subTest(contents=contents):
                 self.write_config(contents)
                 self.assertEqual(config.load_settings(self.path).tmux_jump, jump)

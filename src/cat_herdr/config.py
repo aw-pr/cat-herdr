@@ -152,8 +152,8 @@ def parse_settings(data):
     if preview not in ("hidden", "open"):
         raise ConfigError('display.preview must be "hidden" or "open"')
     jump = data.get("tmux", {}).get("jump", defaults.tmux_jump)
-    if jump not in ("popup", "switch"):
-        raise ConfigError('tmux.jump must be "popup" or "switch"')
+    if jump not in ("popup", "switch", "split"):
+        raise ConfigError('tmux.jump must be "popup", "switch" or "split"')
     integrations = data.get("integrations", {})
     for key, value in integrations.items():
         if not isinstance(value, bool):
