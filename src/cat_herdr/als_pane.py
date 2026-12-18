@@ -353,6 +353,7 @@ AGENTS_HELP = (
     ("Preview and sessions", (
         ("→ l  ← h", "show or hide the live tmux preview"),
         ("n", "open the chat in a new split beside the dashboard"),
+        ("N", "open live agents together in a new tmux session. Space toggles a row, a toggles all, Enter opens"),
         ("m", "open Manage Sessions, starting on the chat's session"),
         SUBSCRIPTION_HELP,
     )),
@@ -2125,6 +2126,120 @@ def manage_sessions(screen, palette, cctop=True, preselect=None, *, list_views=N
             selected = ids[max(0, min(index + step, len(ids) - 1))]
 
 
+AGENTS_PER_WINDOW = 6
+
+
+def choose_agents(screen, rows):
+    selected = set(range(len(rows)))
+    cursor = first = 0
+    screen.timeout(-1)
+    while True:
+        height, width = screen.getmaxyx()
+        room = max(1, width - 1)
+        capacity = max(1, height - 3)
+        first = max(0, min(first, cursor, len(rows) - capacity), cursor - capacity + 1)
+        screen.erase()
+        if width > 1 and height >= 4:
+            title = f"Open agents  {len(selected)}/{len(rows)} selected"
+            sessions = {(rows[i]["tmux"]["socket"], rows[i]["tmux"]["session"]) for i in selected}
+            if sessions:
+                windows = 1 + (len(sessions) - 1) // AGENTS_PER_WINDOW
+                tiles = "tile" if len(sessions) == 1 else "tiles"
+                title += f" · {len(sessions)} {tiles} · {windows} window" + ("s" if windows > 1 else "")
+            screen.addstr(0, 0, fit(title, room), curses.A_BOLD)
+            for i, row in enumerate(rows[first:first + capacity], first):
+                pane = row["tmux"]
+                provider = PROVIDERS.get(pane.get("source"), "")
+                mark = "[x]" if i in selected else "[ ]"
+                label = f"{mark} {provider:<8} {row['name']}"
+                if row["name"] != pane["session"]:
+                    label += " · " + pane["session"]
+                screen.addstr(1 + i - first, 0, fit(label, room), curses.A_REVERSE if i == cursor else 0)
+            toggle = "clear" if len(selected) == len(rows) else "all"
+            screen.addstr(height - 2, 0, fit(f"Space:toggle  a:{toggle}  ↑↓:move", room), curses.A_DIM)
+            action = "Enter:open" if selected else "Select agents"
+            screen.addstr(height - 1, 0, fit(f"{action}  Esc:cancel", room), curses.A_BOLD)
+        elif width > 1:
+            screen.addstr(0, 0, fit("Resize or Esc", room))
+        screen.refresh()
+        key = screen.getch()
+        if key in (27, ord("q"), ord("b")):
+            return []
+        if height < 4 or width < 2:
+            continue
+        if key in (curses.KEY_ENTER, 10, 13) and selected:
+            return [rows[i] for i in sorted(selected)]
+        if key == ord(" "):
+            selected ^= {cursor}
+        elif key == ord("a"):
+            selected = set() if len(selected) == len(rows) else set(range(len(rows)))
+        elif key in (ord("j"), curses.KEY_DOWN):
+            cursor = min(len(rows) - 1, cursor + 1)
+        elif key in (ord("k"), curses.KEY_UP):
+            cursor = max(0, cursor - 1)
+        elif key in LIST_JUMP_KEYS:
+            cursor = list_jump(key, cursor, range(first, min(first + capacity, len(rows))), len(rows))
+
+
+def open_agent_group(screen, agents, snapshot):
+    rows = [row for row in agents if row.get("tmux")]
+    if not rows:
+        return "No live tmux agents"
+    chosen = choose_agents(screen, rows)
+    if not chosen:
+        return ""
+    current = {row["key"]: row["tmux"] for row in snapshot()[0]["agents"] if row.get("tmux")}
+    sessions = {}
+    for row in chosen:
+        pane = current.get(row["key"])
+        if not pane or any(pane[k] != row["tmux"][k] for k in ("socket", "pane", "session")):
+            return "Agent list changed. Press N to review again"
+        # Clients of a session share its active window and pane.
+        sessions.setdefault((pane["socket"], pane["session"]), pane)
+    return tile_agent_sessions(screen, list(sessions.values()))
+
+
+def tile_agent_sessions(screen, panes):
+    caller = os.environ.get("TMUX_PANE")
+    tmux = own_tmux() if caller else ["tmux", "-S", panes[0]["socket"]]
+    if caller:
+        tty = caller_client(tmux, caller) if tmux else None
+        if not tty:
+            return "Attach to the dashboard to open agents"
+    height, width = screen.getmaxyx()
+    names = set(output(*tmux, "list-sessions", "-F", "#{session_name}").splitlines())
+    name = "ch-agents"
+    if name in names:
+        name = saved.numbered_name({"tmux_session": name}, names, {})
+    host = None
+
+    def run(*args):
+        return subprocess.run([*tmux, *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    try:
+        for i, pane in enumerate(panes):
+            client = nested_attach(["tmux", "-S", pane["socket"]], pane["pane"])
+            if i == 0:
+                host, first = run("new-session", "-dP", "-F", "#{session_id} #{window_id}",
+                                  "-s", name, "-x", str(width), "-y", str(height), *client).split()
+                target = first
+            elif i % AGENTS_PER_WINDOW == 0:
+                target = run("new-window", "-dP", "-F", "#{window_id}", "-t", host + ":", *client)
+            else:
+                run("split-window", "-d", "-t", target, *client)
+                run("select-layout", "-t", target, "tiled")
+        run("select-window", "-t", first)
+        if caller:
+            run("switch-client", "-c", tty, "-t", host)
+            return ""
+        error = attach_here(tmux, host)
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        error = "Could not open agent session. Check pane sizes and try again"
+    if error and host:
+        output(*tmux, "kill-session", "-t", host)
+    return error
+
+
 def split_session(row, screen):
     pane = row.get("tmux")
     if not pane:
@@ -3467,6 +3582,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             hint = "t:flat" if repo_view or runs_tree else "t:tree"
             put(heading_y, x, hint, muted)
             x += len(hint) + 2
+            if page == "agents" and x + 6 <= width:
+                put(heading_y, x, "N:open", muted)
+                x += 8
         if autometta_available:
             other = "runs" if page == "agents" else "agents"
             alert_tab = "a:alerts" if page == "agents" else f"a:alerts {len(alerts)}"
@@ -4943,6 +5061,11 @@ def run_dashboard(screen, settings, autosave, usage=None):
         elif key == ord("?"):
             show_help(screen, page, settings, autometta_available=autometta_available, list_views=list_views)
             preview.clear()
+            screen.clearok(True)
+            refresh_at = 0
+        elif page == "agents" and key == ord("N"):
+            preview.clear()
+            message = open_agent_group(screen, pages["agents"], take_snapshot)
             screen.clearok(True)
             refresh_at = 0
         elif key == ord("m"):

@@ -21,7 +21,7 @@ from als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pan
 from als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
                       run_figures, stage_models)
 from src.cat_herdr import saved
-from src.cat_herdr.als_pane import SAVED_CHATS_HELP, saved_chats_page
+from src.cat_herdr.als_pane import SAVED_CHATS_HELP, saved_chats_page, open_agent_group
 from src.cat_herdr.als_pane import (OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
                                     AgentRepoTree, RunRepoTree, SEAT_ACTIVITY_HELP, agent_list, agent_row_fields,
                                     card_seats, draw_seat_activity, paint_seat_row, seat_card_key,
@@ -1527,6 +1527,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             hint = "t:flat" if repo_view or runs_tree else "t:tree"
             put(heading_y, x, hint, muted)
             x += len(hint) + 2
+            if page == "agents" and x + 6 <= width:
+                put(heading_y, x, "N:open", muted)
+                x += 8
         if autometta_available:
             other = "runs" if page == "agents" else "agents"
             alert_tab = "a:alerts" if page == "agents" else f"a:alerts {len(alerts)}"
@@ -2394,6 +2397,11 @@ def run_dashboard(screen, settings, autosave, usage=None):
         elif key == ord("?"):
             show_help(screen, page, settings, autometta_available=autometta_available, list_views=list_views)
             preview.clear()
+            screen.clearok(True)
+            refresh_at = 0
+        elif page == "agents" and key == ord("N"):
+            preview.clear()
+            message = open_agent_group(screen, pages["agents"], take_snapshot)
             screen.clearok(True)
             refresh_at = 0
         elif key == ord("m"):
