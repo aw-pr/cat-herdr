@@ -110,7 +110,7 @@ The tables below list the same keys.
 | --- | --- |
 | `Enter` | Follow the row hint. `↵ split` opens a pane beside the dashboard, `↵ jump` opens the chat, and `↵ tmux` offers to reopen it. On a repo heading, toggle the group. |
 | `→` `l`, `←` `h` | Show or hide the live tmux preview. |
-| `n` | Open the chat in a new split beside the dashboard. |
+| `n` | Open the chat in a new split beside the dashboard. With `jump = "split"`, `n` opens the popup instead and the row hint shows `n popup`. |
 | `Shift+N` | Open the picker for tiled agent windows. Enter opens all live sessions. |
 | `m` | Manage tmux sessions, starting on the chat's session. |
 | `u` | Show or hide chats without a tmux pane. |
@@ -372,7 +372,7 @@ the dashboard. Prefix then `d` closes the popup, and the dashboard is on the
 page and row you left. A chat in the dashboard's own tmux session is switched to
 instead, as is every chat on an older tmux. Set `jump = "split"` under
 `[tmux]` to open live agents in a pane beside the dashboard with Enter or
-a click. A chat in the same tmux session still opens in its original pane.
+a click; `n` then opens the popup. A chat in the same tmux session still opens in its original pane.
 To switch every time, set `jump = "switch"`. See
 [the configuration guide](docs/ai-configuration.md).
 

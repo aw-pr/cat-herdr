@@ -3954,6 +3954,27 @@ class PopupJumpTests(unittest.TestCase):
                 focus.assert_called_once_with(pages["agents"][0], pane.Settings(tmux_jump="switch"))
                 self.assertIn("↵ split", str(screen.addstr.call_args_list))
 
+    def test_split_preference_moves_the_popup_to_n(self):
+        for pane in PANES:
+            screen = Mock()
+            screen.getmaxyx.return_value = (24, 100)
+            screen.getch.side_effect = [ord("n"), ord("q")]
+            pages = dict(agents=[dict(self.ROW, status="working")], runs=[], alerts=[], failures=[])
+            settings = pane.Settings(autometta=False, tmux_jump="split")
+            with self.subTest(module=pane.__name__), patch.object(pane.curses, "curs_set"), \
+                 patch.object(pane.curses, "mousemask"), patch.object(pane.curses, "has_colors", return_value=False), \
+                 patch.object(pane, "dashboard_snapshot", return_value=(pages, {"alpha": dict(source="codex")}, "")), \
+                 patch.object(pane, "tmux_sessions", return_value=({}, set())), \
+                 patch.object(pane, "paint_window", return_value={}), \
+                 patch.object(pane, "split_session") as split, \
+                 patch.object(pane, "focus_session", return_value="") as focus:
+                pane.run(screen, settings)
+                split.assert_not_called()
+                focus.assert_called_once_with(pages["agents"][0], settings)
+                painted = str(screen.addstr.call_args_list)
+                self.assertIn("n popup", painted)
+                self.assertIn("n:popup", painted)
+
     def test_the_dashboard_hands_its_settings_to_each_jump(self):
         row = dict(self.ROW, status="working")
         loose = dict(key="loose", name="loose", status="idle")

@@ -1662,7 +1662,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 note = finished_note(record, fields_edge - label_x - note_offset - 2)
                 if note:
                     occupied = note_offset + len(note)
-            hint = enter_hint(section, row, record, pages) if chosen else ""
+            hint = row_hint(section, row, record, pages) if chosen else ""
             if hint and label_x + occupied + len(hint) + 3 < fields_edge:
                 occupied += len(hint) + 2
             # Use spare cells only after choosing the existing status, figures and model fields.
@@ -1714,7 +1714,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         if run_suffix:
             put(y, suffix_x, run_suffix, muted if len(record["card_ids"]) > 1 else name_ink | (ink if chosen else 0))
         # Say what Enter does in the room after the row's own text, never over a figure.
-        hint = enter_hint(section, row, record, pages) if chosen and label_x is not None else ""
+        hint = row_hint(section, row, record, pages) if chosen and label_x is not None else ""
         hint_x = text_end + 2
         if hint and hint_x + len(hint) < right_edge - 1:
             put(y, hint_x, hint, muted)
@@ -1744,10 +1744,12 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             can_open = reopen_identity(records.get(rows[selected]["key"], {}))
             keys = ("↵ tmux" if can_open else "no tmux pane") + "  m:manage r/a q"
         else:
-            keys = "↵jump n r/a m q" if width < 22 else "↑↓ ↵jump n:split m:manage r/a q"
+            keys = (("↵split n r/a m q" if width < 22 else "↑↓ ↵split n:popup m:manage r/a q")
+                    if pages.get("split_agents") else
+                    ("↵jump n r/a m q" if width < 22 else "↑↓ ↵jump n:split m:manage r/a q"))
         if can_preview and not message:
             toggle = "← hide preview" if preview_open else "→ preview"
-            keys = f"{toggle}  ? Help  {keys if width >= 56 else '↵jump n m q'}"
+            keys = f"{toggle}  ? Help  {keys if width >= 56 else ('↵split n m q' if pages.get('split_agents') else '↵jump n m q')}"
         else:
             keys = "? Help  " + (message or keys)
         if not autometta_available:
@@ -1793,6 +1795,14 @@ def fmt_tokens(value):
 
 def fmt_percent(value):
     return f"{value}%" if value is not None else UNKNOWN_FIGURE
+
+
+def row_hint(section, row, record, pages):
+    """The hint beside the selected row: what Enter does, plus n when it opens the popup."""
+    hint = enter_hint(section, row, record, pages)
+    if section == "agents" and row.get("tmux") and pages.get("split_agents"):
+        return f"{hint}  n popup"
+    return hint
 
 
 def enter_hint(section, row, record, pages):
@@ -2566,7 +2576,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
                     pending_chat = keys[selected], identity
         elif section not in (None, "notices", "repo_group") and key in (curses.KEY_ENTER, 10, 13, ord("n")):
             if key == ord("n") and section != "agents":
-                message = "Select an agent to split"
+                message = "Select an agent to " + ("open" if settings.tmux_jump == "split" else "split")
                 continue
             current, _, _ = take_snapshot()
             chosen_key = rows[selected].get("chat") or keys[selected]
@@ -2574,10 +2584,9 @@ def run_dashboard(screen, settings, autosave, usage=None):
             if not target:
                 message = "Selection is no longer active"
             elif section == "agents":
-                if key == ord("n"):
-                    message = split_session(target, screen)
-                elif settings.tmux_jump == "split":
-                    message = split_session(target, screen, jump_if_shared=True)
+                # In split mode Enter and n swap: Enter splits, n opens the usual popup.
+                if (key == ord("n")) != (settings.tmux_jump == "split"):
+                    message = split_session(target, screen, jump_if_shared=key != ord("n"))
                 else:
                     message = focus_session(target, settings)
             preview.clear()

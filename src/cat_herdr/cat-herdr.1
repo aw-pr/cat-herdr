@@ -319,7 +319,7 @@ On a chat, jump to its tmux pane or confirm reopening it in a new pane.
 Inside tmux 3.2 or later the jump opens a popup; see TMUX.
 Set jump = "split" under [tmux] to open live agents in a new pane beside
 the dashboard with Enter or a click. Within the same session, Enter jumps
-to the original pane.
+to the original pane. In that mode n opens the popup instead.
 Toggle a repo heading or a run's cards, open the selected card, or show
 the detail for a selected halt or alert.
 .TP
@@ -337,7 +337,8 @@ Right opens a run's cards. On a repo heading, Left folds it and Right
 opens it or selects its first run if already open.
 .TP
 .B n
-Open a chat in a new split beside the dashboard.
+Open a chat in a new split beside the dashboard. With jump = "split"
+under [tmux], n opens the popup instead, the way Enter does by default.
 .TP
 .B N
 Press Shift+N to open the picker with every live tmux agent selected.
