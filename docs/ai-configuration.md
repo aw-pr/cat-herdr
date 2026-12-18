@@ -82,6 +82,10 @@ in it holds a tab or a line break. `windows` is absent when tmux cannot list its
 layout, a folder or a program name, and the chats are then saved as before. Plain restore and the
 Saved chats keys `r` and `Enter` on a chat reopen chats only.
 
+When a save holds one chat twice, with the same provider and session id, only the first opens. The later
+one has the state `dropped`, beside `open`, `running`, `no folder`, `no claude` and `no codex`, and
+`cat-herdr restore`, `restore -n` and the Saved chats row end it with `same chat as` and the first chat's name.
+
 ## Rebuilding a saved tmux session
 
 On Saved chats (`s` from Agents), the newest save starts selected. Expand a save to see each session,

@@ -263,6 +263,8 @@ SAVED_CHATS_HELP = (
         ("no folder", "the folder it ran in is gone, so it is not opened"),
         ("no claude", "claude is not on the PATH, so it is not opened"),
         ("no codex", "codex is not on the PATH, so it is not opened"),
+        ("dropped", "an earlier chat of the same save has the same provider and chat id, so only that one opens; "
+                    "the row ends with same chat as and its name"),
         ("", "States are worked out when the page opens and again before a restore. Nothing already "
              "in tmux is typed into, restarted or closed."),
     )),

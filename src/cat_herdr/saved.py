@@ -853,22 +853,58 @@ def looked_up(cache, key, find):
     return cache[key]
 
 
+DROPPED = "dropped"
+
+
 def openable(plan):
     return [chat for chat, state in plan["entries"] if state == "open"]
+
+
+def dropped_chats(entries):
+    """{id(dropped chat): kept chat}: the first chat of each provider and session id is kept, every later one dropped."""
+    kept, dropped = {}, {}
+    for chat, _ in entries:
+        first = kept.setdefault(chat_identity(chat), chat)
+        if first is not chat:
+            dropped[id(chat)] = first
+    return dropped
 
 
 def choose(plan, chats=None):
     """The plan narrowed to these saved chats, all of them when none are given.
 
-    A chat saved twice, with one provider and session id, is kept once, so a restore never opens it twice.
+    A chat saved twice, with one provider and session id, is opened once: dropping is decided over the
+    whole plan, so a dropped chat is never among the entries even when only it is asked for. `dropped`
+    holds (dropped chat, kept chat) for the dropped chats asked for, and `listed` holds (chat, state)
+    for every chat asked for, with the state dropped for those, in save order.
     """
     wanted = None if chats is None else {id(chat) for chat in chats}
-    seen, entries = set(), []
+    kept_by = dropped_chats(plan["entries"])
+    entries, dropped, listed = [], [], []
     for chat, state in plan["entries"]:
-        if (wanted is None or id(chat) in wanted) and chat_identity(chat) not in seen:
-            seen.add(chat_identity(chat))
+        if wanted is not None and id(chat) not in wanted:
+            continue
+        if id(chat) in kept_by:
+            dropped.append((chat, kept_by[id(chat)]))
+            listed.append((chat, DROPPED))
+        else:
             entries.append((chat, state))
-    return dict(plan, entries=entries)
+            listed.append((chat, state))
+    return dict(plan, entries=entries, dropped=dropped, listed=listed)
+
+
+def dropped_reason(kept):
+    return f" \u00b7 same chat as {kept['name']}"
+
+
+def listed_entries(plan):
+    """[(chat, state)] for the chats a restore reports, dropped ones included, in save order."""
+    return plan.get("listed", plan["entries"])
+
+
+def kept_chats(plan):
+    """{id(dropped chat): kept chat} for the dropped chats of a chosen plan."""
+    return {id(chat): kept for chat, kept in plan.get("dropped", ())}
 
 
 def named_chats(plan, names):
@@ -1042,6 +1078,8 @@ def new_session_names(plan, clashes, sessions):
 def restore_chats(plan, renames=None):
     """Open the chats in the open state, in file order; [(chat, state, opened)] for every saved chat.
 
+    A chat that choose dropped is never opened and is listed with the state dropped.
+
     A chat whose tmux session exists opens as a new window in it, and is listed in plan["clashed"],
     unless renames maps that session to another name, which the chat then opens under.
     """
@@ -1063,7 +1101,7 @@ def restore_chats(plan, renames=None):
         panes = {key: pane_id if pane_id in existing else "" for key, pane_id in panes.items()}
     if chats:
         release_restore_guard(plan)
-    return [(chat, state, bool(panes.get(id(chat)))) for chat, state in plan["entries"]]
+    return [(chat, state, bool(panes.get(id(chat)))) for chat, state in listed_entries(plan)]
 
 
 def release_restore_guard(plan):
@@ -1081,10 +1119,13 @@ def release_restore_guard(plan):
 
 def restore_message(results):
     opened = sum(opened for _, _, opened in results)
-    missed = sum(1 for _, state, opened in results if state != "running" and not opened)
+    missed = sum(1 for _, state, opened in results if state not in ("running", DROPPED) and not opened)
+    dropped = sum(1 for _, state, _ in results if state == DROPPED)
     message = f"Opened {chat_count(opened)}"
     if missed:
         message += f" · {missed} not opened · ? explains"
+    if dropped:
+        message += f" · {dropped} dropped"
     return message
 
 
@@ -1150,16 +1191,16 @@ def session_rows(plan, vias, owner):
             groups[name] = dict(kind="session", key=("session", owner, name), name=name, rows=[], plan=plan, chats=[])
         return groups[name]
 
-    shown = set()
+    kept_by = dropped_chats(plan["entries"])
     for number, (chat, state) in enumerate(plan["entries"]):
         group = session(chat["tmux_session"])
         group["chats"].append(chat)
-        identity = chat["tmux_session"], chat_identity(chat)
-        if identity in shown:
-            continue
-        shown.add(identity)
+        if id(chat) in kept_by:
+            state, text = DROPPED, entry_line(chat, DROPPED) + dropped_reason(kept_by[id(chat)])
+        else:
+            text = entry_line(chat, state, vias.get(id(chat), ""))
         group["rows"].append(dict(kind="chat", key=("chat", owner, number), state=state, plan=plan,
-                                  chats=[chat], text=entry_line(chat, state, vias.get(id(chat), ""))))
+                                  chats=[chat], text=text))
     windows = plan["data"].get("windows")
     for index, window in enumerate(windows if isinstance(windows, list) else []):
         if not isinstance(window, dict) or not isinstance(window.get("session"), str) or not window["session"]:
@@ -1197,7 +1238,7 @@ def saves_tree(rows, records, sessions=(), transcripts=None):
             days.append(dict(kind="day", key=("day", day.isoformat()), text=day_label(day, today), rows=[]))
         plan = restore_plan(rows, records, data, shared)
         plan["history_path"] = path
-        vias = launcher_vias(plan, launchers, sessions)
+        vias = launcher_vias(choose(plan), launchers, sessions)
         save = dict(kind="save", key=("save", path.name), text=save_line(entries, index, "%H:%M"), rows=[],
                     plan=plan, chats=[chat for chat, _ in plan["entries"]])
         save["rows"] = session_rows(plan, vias, path.name)
@@ -1211,7 +1252,7 @@ def saves_tree(rows, records, sessions=(), transcripts=None):
 def transcripts_row(rows, records, sessions, launchers, shared):
     plan = transcript_plan(rows, records, shared)
     row = dict(kind="transcripts", key=("transcripts",), text=TRANSCRIPTS_TEXT, lazy=True,
-               rows=session_rows(plan, launcher_vias(plan, launchers, sessions), "transcripts"),
+               rows=session_rows(plan, launcher_vias(choose(plan), launchers, sessions), "transcripts"),
                plan=plan, chats=[chat for chat, _ in plan["entries"]])
     return row
 
@@ -2136,13 +2177,14 @@ def restore_command(args, pane):
     plan = choose(plan, chats)
     if dry_run:
         sessions = session_names() if openable(plan) else set()
-        vias = launcher_vias(plan, sessions=sessions)
-        for chat, state in plan["entries"]:
+        vias, kept_by = launcher_vias(plan, sessions=sessions), kept_chats(plan)
+        for chat, state in listed_entries(plan):
             shown = launch_summary(chat)
             via = f" via {vias[id(chat)]}" if id(chat) in vias else ""
             if state == "open" and chat["tmux_session"] in sessions:
                 via += " exists"
-            print(f"{state + via:<9} {chat['provider']}{' ' + shown if shown else ''} {chat['name']} {chat['folder']}")
+            reason = dropped_reason(kept_by[id(chat)]) if id(chat) in kept_by else ""
+            print(f"{state + via:<9} {chat['provider']}{' ' + shown if shown else ''} {chat['name']} {chat['folder']}{reason}")
         return 0
     return print_restore(plan)
 
@@ -2153,10 +2195,12 @@ def print_restore(plan):
     for chat in plan["clashed"]:
         if id(chat) in opened_chats:
             print(f"warning: session {chat['tmux_session']} exists \u00b7 opened as a new window in it")
+    kept_by = kept_chats(plan)
     for chat, state, opened in results:
         word = "opened" if opened else "not opened" if state == "open" else state
         reason = plan.get("reasons", {}).get(id(chat))
-        print(f"{word:<10} {chat['provider']} {chat['name']} {chat['folder']}" + (f" · {reason}" if reason else ""))
+        ending = dropped_reason(kept_by[id(chat)]) if id(chat) in kept_by else f" · {reason}" if reason else ""
+        print(f"{word:<10} {chat['provider']} {chat['name']} {chat['folder']}{ending}")
     first = next((chat for chat, _, opened in results if opened), None)
     print(f"Opened {chat_count(sum(opened for _, _, opened in results))}")
     if first:

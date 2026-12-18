@@ -148,7 +148,8 @@ class SavedTreeTests(SavesCase):
         [day] = saved.saves_tree([], {})
         [save] = day["rows"]
         web, copy = save["rows"]
-        self.assertEqual([saved.restorable(row) for row in (day, save, web, copy, *web["rows"])], [0, 1, 1, 1, 1, 0])
+        self.assertEqual([saved.restorable(row) for row in (day, save, web, copy, *web["rows"])], [0, 1, 1, 0, 1, 0])
+        self.assertEqual(saved.nothing_to_open_message(copy), "Nothing to restore here")
 
     def test_restore_row_opens_only_its_chats_from_its_save(self):
         self.week()
@@ -171,7 +172,7 @@ class SavedTreeTests(SavesCase):
         one = self.chat(A, "web", "a", "one")
         self.entry("newest", "manual", [one, dict(one, tmux_session="copy", name="again")])
         [save] = saved.saves_tree([], {})[0]["rows"]
-        self.assertEqual(saved.restore_message(saved.restore_row(save, [], {})), "Opened 1 chat")
+        self.assertEqual(saved.restore_message(saved.restore_row(save, [], {})), "Opened 1 chat · 1 dropped")
         self.assertEqual(self.tmux.changes(), ["new-session", "set-option"])
 
     def test_a_restore_plans_again_and_skips_a_chat_that_has_started(self):
