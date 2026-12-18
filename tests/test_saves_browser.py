@@ -100,6 +100,54 @@ class SavesCase(unittest.TestCase):
         self.tmux.closes = set(closes)
 
 
+class SessionActionTests(unittest.TestCase):
+    def window(self, name, *folders):
+        return dict(session=name, window="main", panes=[
+            dict(folder=folder, command="untrusted", args=["from save"]) for folder in folders])
+
+    def test_names_win_over_folders_and_only_settings_supply_arguments(self):
+        command = ("/bin/tool", "two words", ";", "$HOME")
+        settings = saved.config.Settings(sessions=(("pre*", "skip"), ("preview-*", command),
+                                                   ("preview-work", "skip"), ("work", command)),
+                                         skip_folders=("/scratch",))
+        data = dict(windows=[self.window(name, "/scratch") for name in
+                             ("preview-work", "preview-other", "pre", "work", "Work")])
+        self.assertEqual(saved.session_actions(data, settings), {
+            "preview-work": ("skip", "preview-work", ()),
+            "preview-other": ("command", "preview-*", command),
+            "pre": ("skip", "pre*", ()),
+            "work": ("command", "work", command),
+            "Work": ("skip", "/scratch", ()),
+        })
+
+    def test_every_pane_in_every_window_must_be_covered(self):
+        settings = saved.config.Settings(skip_folders=("/a/tmp/", "/b"))
+        data = dict(windows=[self.window("both", "/a/tmp/inner", "/b"),
+                             self.window("mixed", "/b", "/other"), self.window("both", "/b/sub"),
+                             self.window("split", "/b"), self.window("split", "/other"),
+                             self.window("sibling", "/a/tmp2"), self.window("parent", "/a/tmp/../other"),
+                             self.window("empty"), self.window("missing", "/b", None)])
+        actions = saved.session_actions(data, settings)
+        self.assertEqual(actions.pop("both"), ("skip", "/a/tmp/", ()))
+        for name in ("mixed", "split", "sibling", "parent", "empty", "missing"):
+            self.assertEqual(actions[name], ("restore", "", ()))
+
+    def test_window_order_then_chat_only_sessions_and_chats_always_restore(self):
+        chats = [dict(provider="claude", session_id=ident, name=name, tmux_session=name, folder="/tmp")
+                 for ident, name in ((A, "logs"), (B, "work"), (C, "extra"), (D, "preview-chat"))]
+        data = dict(windows=[self.window(name, "/tmp") for name in ("work", "plain", "preview-chat", "work")],
+                    chats=chats)
+        settings = saved.config.Settings(sessions=(("work", ("/bin/tool",)), ("preview-*", "skip"), ("logs", "skip")),
+                                         skip_folders=("/tmp",))
+        for rules in (settings, saved.config.Settings()):
+            actions = saved.session_actions(data, rules)
+            self.assertEqual(list(actions), ["work", "plain", "preview-chat", "logs", "extra"])
+            self.assertEqual(actions.pop("plain").kind, "skip" if rules.skip_folders else "restore")
+            self.assertEqual(set(actions.values()), {saved.SessionAction("restore", "", ())})
+        self.assertEqual(list(saved.session_actions(dict(chats=chats), settings)),
+                         ["logs", "work", "extra", "preview-chat"])
+
+
 class SavedTreeTests(SavesCase):
     def rows(self, days):
         return [row for day in days for save in day["rows"] for session in save["rows"] for row in session["rows"]]

@@ -157,6 +157,8 @@ A save also records the windows of the tmux server, with or without a chat in th
 
 Press `s` on the Agents page to open Saved chats. The tree groups saves by day (`Today`, `Yesterday`, `2 days ago` to `6 days ago`, then the date). Each save shows its time, kind, number of chats and the chats added and removed since the save before. Expand a save to see its tmux sessions, including sessions without chats. Under each session, shell rows show the window, command and folder for each non-chat pane. These rows are informational and leave the chat counts unchanged.
 
+For sessions without chats, use `[restore.sessions]` to mark an exact name or a prefix such as `"preview-*"` as `skipped by settings` or `rebuilt by settings`. An exact name wins, then the longest matching prefix. With no name match, `restore.skip_folders` marks a session for skipping if every pane is in or under a listed folder. A rebuild command comes only from your settings, never from a save. These labels leave restore commands and the `R` key unchanged. See the [worked example](docs/ai-configuration.md#session-restore-rules).
+
 The newest day and its newest save start open with that save selected. Up and Down, or `k` and `j`, move. `H`, `M` and `L` jump to the top, middle and bottom of the screen. Right, `l` or `Enter` opens a row. Left or `h` closes it or goes to the row it sits under. `r` restores chats under the selection, and `Enter` on a chat does the same. When every chat under the row is already running the page says `1 chat is already running` or `All N chats are already running`, and when nothing else can open it says `Nothing to restore here`. `S` saves now. `?` is Help and `Esc`, `b` or `q` goes back to Agents.
 
 To rebuild a whole session, select its heading in a save and press **`R`**. Review the windows, chat resumes and shell folders. Press `Esc` to cancel or `y` to recheck that exact save and create the detached session with its saved splits. A missing or changed save stops the restore. The session name must be free and its chats stopped. For a configured launcher, use `r` on the individual chat. Other panes open shells, even if you configured programs for the command line.
@@ -319,7 +321,7 @@ its Help leave them out.
 | `cat-herdr restore --layout NAME [--from N] [-n\|--dry-run]` | Rebuild one detached session from the current or numbered save. Preview with `-n` or `--dry-run`. Use separately from chat names and disk picks. |
 | `cat-herdr restore --layout NAME --programs` | The same, and start the programs listed under `[restore.programs]` in your settings in the panes saved with exactly that program name. Takes `--from N`, `-n` and `--dry-run` too. Exits 1 and opens nothing when the settings are invalid or a listed executable is missing. |
 | `cat-herdr --session-state NAME` | The state of the named session's active pane. |
-| `cat-herdr config --check` | Validate your settings file, including that each program under `[restore.programs]` is an executable file. |
+| `cat-herdr config --check` | Validate your settings file and check executables under `[restore.programs]` and `[restore.sessions]`. |
 
 Stock tmux return keys apply inside the dashboard's own panes: prefix then
 `d` to detach (the agent keeps running), prefix then `L` for the last

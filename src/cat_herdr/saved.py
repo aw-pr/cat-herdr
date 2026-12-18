@@ -927,12 +927,15 @@ def launcher_words(value):
     return words
 
 
-def configured_launchers():
+def restore_settings():
     try:
-        settings = config.load_settings(config.config_path())
+        return config.load_settings(config.config_path()) or config.Settings()
     except config.ConfigError:
-        return ()
-    return settings.launchers if settings else ()
+        return config.Settings()
+
+
+def configured_launchers(settings=None):
+    return (settings or restore_settings()).launchers
 
 
 def chat_launcher(chat, launchers):
@@ -1182,7 +1185,67 @@ def day_label(day, today):
     return f"{age} days ago" if age < 7 else day.isoformat()
 
 
-def session_rows(plan, vias, owner):
+class SessionAction(NamedTuple):
+    kind: str
+    rule: str
+    argv: tuple
+
+
+def session_windows(data):
+    windows = data.get("windows")
+    for index, window in enumerate(windows if isinstance(windows, list) else []):
+        if isinstance(window, dict) and isinstance(window.get("session"), str) and window["session"]:
+            yield index, window
+
+
+def skipped_folder(windows, folders):
+    """Return the first pane's matching rule only when every pane is covered."""
+    first = ""
+    for window in windows:
+        panes = window.get("panes")
+        if not isinstance(panes, list) or not panes:
+            return ""
+        for pane in panes:
+            folder = pane.get("folder") if isinstance(pane, dict) else None
+            if not isinstance(folder, str) or not os.path.isabs(folder) or "\0" in folder:
+                return ""
+            path = Path(os.path.normpath(folder))
+            match = next((rule for rule, root in folders if path.is_relative_to(root)), "")
+            if not match:
+                return ""
+            first = first or match
+    return first
+
+
+def session_actions(data, settings):
+    """Classify sessions in save order. Only settings can supply command words."""
+    groups = {}
+    for _, window in session_windows(data):
+        groups.setdefault(window["session"], []).append(window)
+    with_chats = set()
+    for chat in data.get("chats", ()):
+        name = chat.get("tmux_session") if isinstance(chat, dict) else None
+        if isinstance(name, str) and name:
+            groups.setdefault(name, [])
+            with_chats.add(name)
+
+    rules = dict(settings.sessions)
+    prefixes = sorted((key for key in rules if key.endswith("*")), key=len, reverse=True)
+    folders = [(rule, Path(os.path.normpath(rule))) for rule in settings.skip_folders]
+    actions = dict.fromkeys(groups, SessionAction("restore", "", ()))
+    for name, windows in groups.items():
+        if name in with_chats:
+            continue
+        key = name if name in rules else next((p for p in prefixes if name.startswith(p[:-1])), None)
+        if key is not None:
+            value = rules[key]
+            actions[name] = SessionAction("skip", key, ()) if value == "skip" else SessionAction("command", key, value)
+        elif folders and (folder := skipped_folder(windows, folders)):
+            actions[name] = SessionAction("skip", folder, ())
+    return actions
+
+
+def session_rows(plan, vias, owner, settings=config.Settings()):
     """Keep chat order and append informational panes, including sessions with no chats."""
     groups = {}
 
@@ -1201,10 +1264,7 @@ def session_rows(plan, vias, owner):
             text = entry_line(chat, state, vias.get(id(chat), ""))
         group["rows"].append(dict(kind="chat", key=("chat", owner, number), state=state, plan=plan,
                                   chats=[chat], text=text))
-    windows = plan["data"].get("windows")
-    for index, window in enumerate(windows if isinstance(windows, list) else []):
-        if not isinstance(window, dict) or not isinstance(window.get("session"), str) or not window["session"]:
-            continue
+    for index, window in session_windows(plan["data"]):
         group = session(window["session"])
         if not isinstance(window.get("panes"), list) or not isinstance(window.get("window"), str):
             continue
@@ -1215,8 +1275,13 @@ def session_rows(plan, vias, owner):
             if isinstance(command, str) and isinstance(folder, str):
                 group["rows"].append(dict(kind="shell", key=("shell", owner, index, number), text="shell",
                                           fields=(window["window"], command, home_path(folder))))
+    actions = session_actions(plan["data"], settings) if settings.sessions or settings.skip_folders else {}
     for name, group in groups.items():
         group["text"] = f"{name}  {chat_count(len(group['chats']))}"
+        if name in actions and actions[name].kind == "skip":
+            group["text"] += " · skipped by settings"
+        elif name in actions and actions[name].kind == "command":
+            group["text"] += " · rebuilt by settings"
     return list(groups.values())
 
 
@@ -1230,7 +1295,8 @@ def saves_tree(rows, records, sessions=(), transcripts=None):
     transcripts only when it is true.
     """
     entries = history_entries()
-    today, shared, launchers = datetime.now().date(), {}, configured_launchers()
+    settings = restore_settings()
+    today, shared, launchers = datetime.now().date(), {}, configured_launchers(settings)
     days = []
     for index, (path, data) in enumerate(entries):
         day = saved_time(data).date()
@@ -1241,7 +1307,7 @@ def saves_tree(rows, records, sessions=(), transcripts=None):
         vias = launcher_vias(choose(plan), launchers, sessions)
         save = dict(kind="save", key=("save", path.name), text=save_line(entries, index, "%H:%M"), rows=[],
                     plan=plan, chats=[chat for chat, _ in plan["entries"]])
-        save["rows"] = session_rows(plan, vias, path.name)
+        save["rows"] = session_rows(plan, vias, path.name, settings)
         days[-1]["rows"].append(save)
     if transcripts is None:
         return days
@@ -1923,7 +1989,8 @@ def layout_settings(programs):
     """The settings a layout restore runs under; with programs, every recipe's executable must also be there."""
     try:
         path = config.config_path()
-        return (config.checked_settings(path) if programs else config.load_settings(path)) or config.Settings()
+        settings = config.checked_settings(path, check_sessions=False) if programs else config.load_settings(path)
+        return settings or config.Settings()
     except config.ConfigError as error:
         raise LayoutError(f"check configuration with cat-herdr config --check: {error}") from error
 

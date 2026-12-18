@@ -26,6 +26,8 @@ class Settings:
     launchers: tuple = ()
     tmux_jump: str = "popup"
     programs: tuple = ()
+    sessions: tuple = ()
+    skip_folders: tuple = ()
 
 
 class ConfigError(ValueError):
@@ -59,6 +61,16 @@ def parse_launchers(table):
     return tuple(launchers)
 
 
+def parse_argv(key, value):
+    if not isinstance(value, list) or not value or not all(isinstance(word, str) for word in value):
+        raise ConfigError(f"{key} must be a non-empty array of strings")
+    if any("\0" in word for word in value):
+        raise ConfigError(f"{key} must not hold a NUL character")
+    if not os.path.isabs(value[0]):
+        raise ConfigError(f"{key} must start with the absolute path of an executable")
+    return tuple(value)
+
+
 def parse_programs(table):
     """((name, argv), ...) from [restore.programs]; each argv is kept word for word and nothing is run or looked up."""
     if not isinstance(table, dict):
@@ -70,37 +82,62 @@ def parse_programs(table):
                               "and must not start with a dot")
         if isinstance(value, dict):
             raise ConfigError(f"restore.programs.{key} must be an array of strings; put a name that holds a dot in quotes")
-        if not isinstance(value, list) or not value or not all(isinstance(word, str) for word in value):
-            raise ConfigError(f"restore.programs.{key} must be a non-empty array of strings")
-        if any("\0" in word for word in value):
-            raise ConfigError(f"restore.programs.{key} must not hold a NUL character")
-        if not os.path.isabs(value[0]):
-            raise ConfigError(f"restore.programs.{key} must start with the absolute path of an executable")
-        programs.append((key, tuple(value)))
+        programs.append((key, parse_argv(f"restore.programs.{key}", value)))
     return tuple(programs)
+
+
+def parse_sessions(table):
+    if not isinstance(table, dict):
+        raise ConfigError("restore.sessions must be a TOML table")
+    sessions = []
+    for key, value in table.items():
+        name = key.removesuffix("*")
+        if (not 1 <= len(name) <= 64 or name.startswith((" ", "-")) or name.endswith(" ")
+                or any(not (char.isalnum() or char in "_ -") for char in name)):
+            raise ConfigError(f"restore.sessions.{key!r}: use 1 to 64 letters, digits, underscores, spaces or hyphens "
+                              "with no leading hyphen or outer spaces, optionally followed by *")
+        if isinstance(value, str) and value != "skip":
+            raise ConfigError(f'restore.sessions.{key} must be "skip" or an array of command words')
+        sessions.append((key, "skip" if value == "skip" else parse_argv(f"restore.sessions.{key}", value)))
+    return tuple(sessions)
+
+
+def parse_skip_folders(value):
+    if not isinstance(value, list) or not all(isinstance(path, str) and "\0" not in path and os.path.isabs(path)
+                                              for path in value):
+        raise ConfigError("restore.skip_folders must be an array of absolute paths without NUL characters")
+    return tuple(value)
+
+
+def check_executable(key, argv):
+    if not os.path.isfile(argv[0]) or not os.access(argv[0], os.X_OK):
+        raise ConfigError(f"{key}: {argv[0]} is not an executable file")
 
 
 def check_programs(settings):
     """Raise ConfigError for the first recipe whose executable is not a file this user may run."""
     for name, argv in settings.programs:
-        if not os.path.isfile(argv[0]) or not os.access(argv[0], os.X_OK):
-            raise ConfigError(f"restore.programs.{name}: {argv[0]} is not an executable file")
+        check_executable(f"restore.programs.{name}", argv)
 
 
-def checked_settings(path):
-    """load_settings, which also fails when an executable of [restore.programs] is missing."""
+def checked_settings(path, *, check_sessions=True):
+    """Check every executable, or only pane programs for an explicit layout restore."""
     settings = load_settings(path)
     if settings is not None:
         try:
             check_programs(settings)
+            if check_sessions:
+                for name, value in settings.sessions:
+                    if value != "skip":
+                        check_executable(f"restore.sessions.{name}", value)
         except ConfigError as error:
             raise ConfigError(f"{path}: {error}") from error
     return settings
 
 
 def parse_settings(data):
-    sections = {"display": {"preview"}, "integrations": INTEGRATION_KEYS, "restore": {"launchers", "programs"},
-                "tmux": {"jump"}}
+    sections = {"display": {"preview"}, "integrations": INTEGRATION_KEYS, "tmux": {"jump"},
+                "restore": {"launchers", "programs", "sessions", "skip_folders"}}
     for section, values in data.items():
         if section not in sections:
             raise ConfigError(f"unknown section or key {section!r}")
@@ -124,7 +161,10 @@ def parse_settings(data):
     restore = data.get("restore", {})
     launchers = parse_launchers(restore["launchers"]) if "launchers" in restore else ()
     programs = parse_programs(restore["programs"]) if "programs" in restore else ()
-    return Settings(preview=preview, launchers=launchers, tmux_jump=jump, programs=programs, **integrations)
+    sessions = parse_sessions(restore.get("sessions", {}))
+    skip_folders = parse_skip_folders(restore.get("skip_folders", []))
+    return Settings(preview=preview, launchers=launchers, tmux_jump=jump, programs=programs,
+                    sessions=sessions, skip_folders=skip_folders, **integrations)
 
 
 def _parse_toml(source):

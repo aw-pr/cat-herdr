@@ -149,6 +149,40 @@ string that is not an absolute path, and an executable that is missing or cannot
 restore without `--programs` also stops on an invalid settings file. If a program exits within a
 second of starting, the restore stops and leaves the windows it created in place.
 
+## Session restore rules
+
+Saved chats can mark sessions without chats as `skipped by settings` or `rebuilt by settings`.
+Both settings default to empty. The labels show what your rules select. They do not run commands
+or change any restore action, including `R` and `cat-herdr restore --layout NAME`.
+
+For example, to mark temporary previews for skipping and keep a rebuild command for one editor,
+add these entries to your settings. Use the absolute path of your own editor.
+
+```toml
+[restore]
+skip_folders = ["/tmp/previews", "/tmp/builds"]
+
+[restore.sessions]
+"preview-*" = "skip"
+"preview-work" = ["/usr/bin/nvim", "work notes.txt"]
+```
+
+- A session with a saved chat always keeps its usual row, even if its name or folders match.
+- The exact name `preview-work` wins over `"preview-*"`. It gets the rebuild label. For other names
+  the longest matching prefix wins, so `preview-site` gets the skip label.
+- Without a name match, every pane in every window must be in or below a listed folder for the skip
+  label to appear. One pane in `/tmp/previews/site` and another in `/tmp/builds` qualify together.
+  A pane in `/tmp/previews2` prevents that match. Use absolute paths for all folders.
+
+Use 1 to 64 letters, digits, underscores, spaces or hyphens for a name or prefix. Start with a letter,
+digit or underscore and leave off trailing spaces. Quote keys containing spaces or a final `*`.
+Only one `*` is allowed, after a nonempty prefix. Names match case exactly.
+
+Each value is `"skip"` or a nonempty array of strings starting with an absolute executable path.
+The rebuild command and all its arguments come only from settings, never from a save. Each argument
+is one string, so `work notes.txt` stays one word. There is no shell or variable expansion.
+`cat-herdr config --check` checks that each executable exists and can run without starting it.
+
 ## Reopening chats through your own launcher
 
 This is optional. Without a table, `cat-herdr restore` and the Saved chats page reopen a chat with the command it was running with: the same provider, session id, model, effort and flags. Cat Herdr adds no permission flags or other defaults of its own, so nothing here is needed unless you want to start chats another way.

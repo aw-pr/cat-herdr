@@ -279,6 +279,11 @@ SAVED_CHATS_HELP = (
     ("Whole sessions", (
         ("", "Shell rows show the window, command and folder for information only. They add no chats "
              "to the count. R works even on a session with only shells."),
+        ("", "For sessions without chats, [restore.sessions] marks a name as skipped or rebuilt by settings. "
+             "An exact name wins, then the longest prefix ending in *. A rebuild command comes only from "
+             "settings, never from a save."),
+        ("", "Without a name match, restore.skip_folders marks a session as skipped if every pane is in "
+             "a listed folder or below one. These labels do not change what R does."),
         ("", "R checks the same save again before creating a detached session. Chats resume once. "
              "Other panes open shells in their saved folders. Recorded programs never run here. "
              "The name must be free and the chats stopped. For a configured launcher, use r on the chat."),

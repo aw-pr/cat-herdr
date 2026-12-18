@@ -505,9 +505,21 @@ other pane gets a shell, and nothing recorded in a save is run or passed as an
 argument. The preview shows "run" and the executable for such a pane. Without
 .B \-\-programs
 the table has no effect, and neither plain restore nor the dashboard starts a
-program. With it, the settings must pass
-.B cat-herdr config \-\-check
-in full, or nothing opens.
+program. With it, every listed pane program must be executable or nothing opens.
+.PP
+Saved chats marks sessions without chats as "skipped by settings" or
+"rebuilt by settings" according to [restore.sessions]. Use an exact name
+or a quoted prefix ending in * with the value "skip" or an array of command
+words starting with an absolute executable path. The rebuild command comes
+only from settings, never from a save. An exact name wins, then the longest
+matching prefix.
+.PP
+With no name match, restore.skip_folders marks a session for skipping if
+every pane in every window is in or under one of the listed absolute
+folders. These labels leave restore actions unchanged, including
+.B R
+and
+.BR "cat-herdr restore \-\-layout NAME" .
 .SS Chat usage
 The selected Claude or Codex chat shows total tokens and any recorded
 percentage of context left. At 64 columns or wider the Agents list also
@@ -616,9 +628,9 @@ to validate
 .I $XDG_CONFIG_HOME/cat-herdr/config.toml
 (default
 .IR ~/.config/cat-herdr/config.toml ).
-The check also fails when a command under [restore.programs] is not an array of
-strings starting with an absolute path, or its executable is missing or cannot
-be run.
+The check also fails when a command under [restore.programs] or [restore.sessions]
+is not an array of strings starting with an absolute path, or its executable
+is missing or cannot be run.
 See the
 .UR https://github.com/aw-pr/cat-herdr/blob/main/docs/ai-configuration.md
 user configuration guide
