@@ -340,11 +340,16 @@ opens it or selects its first run if already open.
 Open a chat in a new split beside the dashboard.
 .TP
 .B N
-Open a picker with every live tmux agent selected.
+Press Shift+N to open the picker with every live tmux agent selected.
+The heading shows tile and window counts and the destination session.
 Use Space to toggle a row, a to clear or select all, Enter to open, or Esc to cancel.
 Inside tmux, the dashboard stays in its window and new numbered windows
 open in the current session, with up to six tiles each.
-Use prefix n and prefix p to move between windows, or prefix w to choose.
+For ten sessions, Agents 1/2 holds six tiles and Agents 2/2 holds four.
+Use the outer prefix then n or p to move between windows, or w to choose
+the dashboard. A reminder appears for five seconds after opening.
+If Hyper+A sends Ctrl+Alt+A as the outer prefix, use Hyper+A then n for
+the next window. Ctrl+B reaches the agent inside a tile with its default prefix.
 Outside tmux, Cat Herdr creates a new ch-agents session.
 Agents in the same session share one tile.
 .TP

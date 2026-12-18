@@ -108,17 +108,25 @@ The tables below list the same keys.
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Jump to the chat's tmux pane, reopen a chat without a pane, or toggle the selected repo heading. |
+| `Enter` | Follow the row hint. `↵ split` opens a pane beside the dashboard, `↵ jump` opens the chat, and `↵ tmux` offers to reopen it. On a repo heading, toggle the group. |
 | `→` `l`, `←` `h` | Show or hide the live tmux preview. |
 | `n` | Open the chat in a new split beside the dashboard. |
-| `N` | Open all or selected live agents in tiled tmux windows. |
+| `Shift+N` | Open the picker for tiled agent windows. Enter opens all live sessions. |
 | `m` | Manage tmux sessions, starting on the chat's session. |
 | `u` | Show or hide chats without a tmux pane. |
 | `t` | On Agents, group chats by repo in a tree, or return to the flat list. |
 
 **Open several agents together.** On Agents, press `Shift+N` then `Enter` for all live tmux agents. To pick a few, press `a` to clear the list, move with the arrows or `j` and `k`, and press Space to mark each one. Enter opens the selection. Esc cancels.
 
-Inside tmux, Cat Herdr leaves the dashboard window in place and adds numbered windows to the same session. Ten sessions open as six tiles in `Agents 1/2` and four in `Agents 2/2`. Use your tmux prefix then `n` or `p` to move between them, or prefix then `w` to choose any window. The session keeps its existing prefix and bindings.
+The picker shows how many tiles and windows will open and which tmux session will hold them. Inside tmux, Cat Herdr keeps the dashboard window and adds up to six tiles per new window. With ten sessions, `Agents 1/2` holds six and `Agents 2/2` holds four. A five-second reminder shows the outer session’s navigation keys.
+
+| After the outer tmux prefix | Action with standard bindings |
+|---|---|
+| `n` / `p` | Next / previous window. Use `n` to see sessions seven onward. |
+| `w` | Choose any window, including the dashboard. |
+| `l` (lowercase L) | Return to the last window. |
+
+For example, if your outer session uses `Ctrl+Alt+A` and you mapped `Hyper+A` to it, press `Hyper+A`, release it, then press `n`. With that setup, `Ctrl+B` reaches the agent inside the tile. If both layers use `Ctrl+B`, press it twice to send the prefix to the inner session.
 
 Each tile attaches to an existing tmux session. Agents in the same session share a tile. Deselect agents running directly in the dashboard’s own session to avoid nesting it inside itself. Chats without a live tmux pane stay out of the picker. Closing the tiled windows leaves the original sessions running. Outside tmux, Cat Herdr creates a new `ch-agents` session with a numbered suffix if needed.
 

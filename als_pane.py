@@ -21,7 +21,7 @@ from als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pan
 from als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
                       run_figures, stage_models)
 from src.cat_herdr import saved
-from src.cat_herdr.als_pane import SAVED_CHATS_HELP, saved_chats_page, open_agent_group
+from src.cat_herdr.als_pane import SAVED_CHATS_HELP, TMUX_HELP, saved_chats_page, open_agent_group
 from src.cat_herdr.als_pane import (OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
                                     AgentRepoTree, RunRepoTree, SEAT_ACTIVITY_HELP, agent_list, agent_row_fields,
                                     card_seats, draw_seat_activity, paint_seat_row, seat_card_key,
@@ -96,16 +96,6 @@ BACK_HELP = ("Go back", (("Esc b Del", "back one level"), ("?", "this help"), ("
 DETACH_HELP = ("prefix d", "detach an attached tmux view and return here; the agent keeps running. "
                            "The prefix is Ctrl-b by default.")
 BACK_TMUX_HELP = ("Go back", (BACK_HELP[1][0], DETACH_HELP, *BACK_HELP[1][1:]))
-TMUX_HELP = ("Tmux", (
-    ("", "Inside tmux 3.2 or later, Enter opens the agent in a popup over Cat Herdr; prefix d closes it and "
-         'returns here. To switch to the agent instead, set jump = "switch" under [tmux] in the settings file.'),
-    ("", 'Set jump = "split" under [tmux] to open live agents beside the dashboard with Enter or a click.'),
-    ("prefix L", "last session, after switching within tmux"),
-    ("prefix l", "last window"),
-    ("prefix ;", "last pane"),
-    ("C-b C-b d", "detach a nested view: send the outer prefix (Ctrl-b by default) first"),
-    ("", "Check your bindings with tmux list-keys -T prefix."),
-))
 COUNT_HELP = ("3j  3↓", "a count before a move repeats it, as in vim")
 JUMP_HELP = (("g  G", "first or last row; 5G goes to row five"),
              ("H M L", "top, middle or bottom row on screen"),
@@ -1531,8 +1521,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             put(heading_y, x, hint, muted)
             x += len(hint) + 2
             if page == "agents" and x + 6 <= width:
-                put(heading_y, x, "N:open", muted)
-                x += 8
+                group_hint = "Shift+N:tile" if width >= 72 else "N:tile"
+                put(heading_y, x, group_hint, muted)
+                x += len(group_hint) + 2
         if autometta_available:
             other = "runs" if page == "agents" else "agents"
             alert_tab = "a:alerts" if page == "agents" else f"a:alerts {len(alerts)}"

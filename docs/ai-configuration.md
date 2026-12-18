@@ -61,6 +61,21 @@ jump = "switch"
   original pane to avoid nesting the session inside itself. Manage Sessions
   and reopening offline chats keep their usual behaviour.
 
+## Tiled agent windows
+
+`Shift+N` on Agents opens the live session picker independently of
+`tmux.jump`. Press Enter to open all, or press `a` to clear the selection
+and Space to mark individual rows. Agents sharing a session share a tile.
+The dashboard keeps its window. Cat Herdr appends windows of up to six
+tiles to the current session. Outside tmux it starts a new session.
+
+The picker and the brief reminder after opening use the current session’s
+tmux prefix and assume standard window bindings. If your outer session
+uses `C-M-a` (Ctrl+Alt+A) and your keyboard maps Hyper+A to it, press
+Hyper+A then `n` for the next window, `p` for the previous one or `w` to
+choose the dashboard. Ctrl+B still reaches an inner agent using the
+default prefix. To check custom bindings, run `tmux list-keys -T prefix`.
+
 ## What a save holds
 
 There is nothing to set here. `cat-herdr save`, the `S` key on the Saved chats page and the automatic save write

@@ -157,13 +157,15 @@ DETACH_HELP = ("prefix d", "detach an attached tmux view and return here; the ag
                            "The prefix is Ctrl-b by default.")
 BACK_TMUX_HELP = ("Go back", (BACK_HELP[1][0], DETACH_HELP, *BACK_HELP[1][1:]))
 TMUX_HELP = ("Tmux", (
-    ("", "Inside tmux 3.2 or later, Enter opens the agent in a popup over Cat Herdr; prefix d closes it and "
+    ("", "By default in tmux 3.2 or later, Enter opens a popup. Prefix d closes it and "
          'returns here. To switch to the agent instead, set jump = "switch" under [tmux] in the settings file.'),
     ("", 'Set jump = "split" under [tmux] to open live agents beside the dashboard with Enter or a click.'),
+    ("prefix n / p", "next or previous window in the outer session"),
+    ("prefix w", "choose a window, including the dashboard"),
     ("prefix L", "last session, after switching within tmux"),
     ("prefix l", "last window"),
     ("prefix ;", "last pane"),
-    ("C-b C-b d", "detach a nested view: send the outer prefix (Ctrl-b by default) first"),
+    ("C-b C-b d", "detach a nested view when both tmux layers use Ctrl-b"),
     ("", "Check your bindings with tmux list-keys -T prefix."),
 ))
 SESSION_COLUMNS_HELP = ("Session rows", (
@@ -354,12 +356,15 @@ AGENTS_HELP = (
     ("Preview and sessions", (
         ("→ l  ← h", "show or hide the live tmux preview"),
         ("n", "open the chat in a new split beside the dashboard"),
-        ("N", "open live agents in tiled windows. Space toggles a row, a toggles all, Enter opens"),
+        ("Shift+N", "tile live agents. Enter opens all. To pick a few, clear with a, mark with Space, then Enter"),
+        ("", "Up to six sessions per window. Agents in the same session share a tile. Esc cancels."),
+        ("", "Use the outer tmux prefix then n or p for the next or previous window, or w to choose."),
+        ("", "If Hyper+A sends Ctrl+Alt+A for the outer session, Ctrl+B still controls the agent inside a tile."),
         ("m", "open Manage Sessions, starting on the chat's session"),
         SUBSCRIPTION_HELP,
     )),
     ("What Enter does", (
-        ("", "A chat opens in its tmux pane. A chat without one offers y/n beside the row to fork or resume it."),
+        ("", "↵ split opens a pane beside the dashboard. ↵ jump opens the original pane or a popup. A chat without a pane offers y/n to fork or resume it."),
         ("", "A run unfolds its cards. Right on a halt opens its detail; PgUp and PgDn scroll it."),
         ("v", "open a selected card in nvim or vim, read-only"),
         ("", "A seat row opens its chat's recent activity, read-only; Esc returns to the row."),
@@ -2130,14 +2135,30 @@ def manage_sessions(screen, palette, cctop=True, preselect=None, *, list_views=N
 AGENTS_PER_WINDOW = 6
 
 
+def agent_window_hint(prefix, multiple, room):
+    key = {"C-M-a": "Ctrl+Alt+A", "C-b": "Ctrl+B"}.get(prefix, prefix or "prefix")
+    label = key + " (Hyper+A if mapped)" if prefix == "C-M-a" else key
+    actions = "n next · p previous · w choose" if multiple else "w choose window · l last window"
+    compact = "n/p next/prev · w list" if multiple else "w list · l last"
+    for text in (f"{label} then {actions}", f"{key} then {compact}"):
+        if len(text) <= room:
+            return text
+    return f"{key} " + ("n/p · w" if multiple else "w")
+
+
 def choose_agents(screen, rows):
+    caller = os.environ.get("TMUX_PANE")
+    location = (output("tmux", "display-message", "-pt", caller, "#{prefix} #{session_name}").strip()
+                if caller else "")
+    prefix, _, session = location.partition(" ")
     selected = set(range(len(rows)))
     cursor = first = 0
     screen.timeout(-1)
     while True:
         height, width = screen.getmaxyx()
         room = max(1, width - 1)
-        capacity = max(1, height - 3)
+        show_keys = height >= 7 and bool(session)
+        capacity = max(1, height - 3 - int(show_keys))
         first = max(0, min(first, cursor, len(rows) - capacity), cursor - capacity + 1)
         screen.erase()
         if width > 1 and height >= 4:
@@ -2147,6 +2168,7 @@ def choose_agents(screen, rows):
                 windows = 1 + (len(sessions) - 1) // AGENTS_PER_WINDOW
                 tiles = "tile" if len(sessions) == 1 else "tiles"
                 title += f" · {len(sessions)} {tiles} · {windows} window" + ("s" if windows > 1 else "")
+            title += " · " + (session or ("current session" if caller else "new tmux session"))
             screen.addstr(0, 0, fit(title, room), curses.A_BOLD)
             for i, row in enumerate(rows[first:first + capacity], first):
                 pane = row["tmux"]
@@ -2159,8 +2181,10 @@ def choose_agents(screen, rows):
             toggle = "clear" if len(selected) == len(rows) else "all"
             screen.addstr(height - 2, 0, fit(f"Space:toggle  a:{toggle}  ↑↓:move", room), curses.A_DIM)
             action = "Enter:open" if selected else "Select agents"
-            hint = "  prefix n/p:next/previous window" if len(sessions) > AGENTS_PER_WINDOW else ""
-            screen.addstr(height - 1, 0, fit(f"{action}  Esc:cancel{hint}", room), curses.A_BOLD)
+            if show_keys:
+                hint = agent_window_hint(prefix, len(sessions) > AGENTS_PER_WINDOW, room)
+                screen.addstr(height - 3, 0, fit(hint, room), curses.A_DIM)
+            screen.addstr(height - 1, 0, fit(f"{action}  Esc:cancel", room), curses.A_BOLD)
         elif width > 1:
             screen.addstr(0, 0, fit("Resize or Esc", room))
         screen.refresh()
@@ -2217,7 +2241,8 @@ def tile_agent_sessions(screen, panes):
 
     try:
         if caller:
-            host, session = run("display-message", "-pt", caller, "#{session_id} #{session_name}").split(" ", 1)
+            host, prefix, session = run("display-message", "-pt", caller,
+                                        "#{session_id} #{prefix} #{session_name}").split(" ", 2)
             if any(p["session"] == session for p in panes):
                 return f"Already in {session}. Deselect its agents to avoid nesting it inside itself"
             # Append beyond the highest index so gaps never scatter a group across existing windows.
@@ -2244,6 +2269,8 @@ def tile_agent_sessions(screen, panes):
                 run("select-layout", "-t", target, "tiled")
         run("select-window", "-t", f"{host}:{windows[0]}")
         if caller:
+            hint = agent_window_hint(prefix, count > 1, screen.getmaxyx()[1] - 1)
+            output(*tmux, "display-message", "-c", tty, "-d", "5000", "-l", hint)
             return ""
         error = attach_here(tmux, host)
     except (OSError, subprocess.CalledProcessError, ValueError):
@@ -3601,8 +3628,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             put(heading_y, x, hint, muted)
             x += len(hint) + 2
             if page == "agents" and x + 6 <= width:
-                put(heading_y, x, "N:open", muted)
-                x += 8
+                group_hint = "Shift+N:tile" if width >= 72 else "N:tile"
+                put(heading_y, x, group_hint, muted)
+                x += len(group_hint) + 2
         if autometta_available:
             other = "runs" if page == "agents" else "agents"
             alert_tab = "a:alerts" if page == "agents" else f"a:alerts {len(alerts)}"

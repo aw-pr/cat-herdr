@@ -37,6 +37,16 @@ class AgentGroupTests(unittest.TestCase):
         _, launch, _ = self.play([ord("a"), 10, 32, curses.KEY_NPAGE, 32, ord("G"), 32, 10])
         launch.assert_called_once_with(self.screen, [self.rows[i]["tmux"] for i in (0, 3, 6)])
 
+    def test_picker_shows_destination_and_outer_prefix_for_overflow(self):
+        with patch.dict(os.environ, TMUX_PANE="%9"), patch.object(pane, "output", return_value="C-M-a view"):
+            self.play([27])
+        lines = [call.args[2] for call in self.screen.addstr.call_args_list]
+        self.assertIn("7 tiles · 2 windows · view", lines[0])
+        self.assertIn("Ctrl+Alt+A (Hyper+A if mapped) then n next · p previous · w choose", lines)
+        self.assertIn("Ctrl+B", pane.agent_window_hint("C-b", True, 36))
+        self.assertNotIn("Hyper", pane.agent_window_hint("C-b", True, 100))
+        self.assertIn("w", pane.agent_window_hint("C-a", False, 20))
+
     def test_cancel_or_changed_selection_never_launches(self):
         _, launch, snapshot = self.play([27])
         launch.assert_not_called()
