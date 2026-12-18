@@ -260,7 +260,7 @@ class SavedTreeTests(SavesCase):
             with self.subTest(names=names):
                 self.assertEqual(self.command(*names), (1, "", lines, []))
         usage = ("usage: cat-herdr restore [-n] [--from N] [name...] | --from-disk [--pick N,...]"
-                 " | --layout NAME [--from N] [-n|--dry-run] [--programs]\n")
+                 " | --layout NAME [--from N] [-n|--dry-run] [--programs] | --dismiss\n")
         for args in (("--bogus",), ("web", "-x"), ("--from",)):
             with self.subTest(args=args):
                 self.assertEqual(self.command(*args), (2, "", usage, []))
@@ -533,7 +533,9 @@ class SavedChatsPageTests(SavesCase):
         self.week()
         for pane in PANES:
             with self.subTest(pane=pane.__name__):
-                frames = self.play(pane, [ord("?"), curses.KEY_NPAGE, ord("s"), 27, 27, ord("s"), ord("?"), ord("s"), 27, 27])
+                # One row taller than usual, so the first screen of Help still ends with the states.
+                frames = self.play(pane, [ord("?"), curses.KEY_NPAGE, ord("s"), 27, 27, ord("s"), ord("?"), ord("s"), 27, 27],
+                                   size=(SIZE[0] + 1, SIZE[1]))
                 agents = " ".join((self.text(frames[1]) + self.text(frames[2])).split())
                 self.assertIn("s Open Saved chats", agents)
                 self.assertNotIn("R List", agents)

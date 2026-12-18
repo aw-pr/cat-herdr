@@ -228,8 +228,13 @@ SAVE_DETAIL_HELP = ("What a save holds", (
     ("", "Each tmux window's session, name and layout, and each pane's folder and program name. S saves these "
          "even with no chat running; the automatic save needs a chat. No scrollback, command line or "
          "environment is kept."),
-    ("", "After a reboot the earlier save is kept until you restore the waiting chats or make a new save. "
-         "cat-herdr saves lists every save; the file is in Cat Herdr's state directory."),
+    ("", "After a reboot the earlier save is kept until its chats are back and every saved tmux session "
+         "that holds a pane without a chat exists in tmux again, or until you dismiss it. Sessions your "
+         "settings skip are not waited for. Saved chats says what is still waiting. X there, or "
+         "cat-herdr restore --dismiss, lets automatic saves resume and restores nothing; S and "
+         "cat-herdr save replace the earlier save at once. It stays among the saves however old it is, "
+         "until a later restart of tmux leaves a newer one."),
+    ("", "cat-herdr saves lists every save; the file is in Cat Herdr's state directory."),
     ("", "A restored chat reopens with the model, effort and flags it was running with. Cat Herdr adds no "
          "permission flags or other defaults of its own. To use other flags, start chats through your own "
          "launcher and list it under [restore.launchers]; see the configuration guide."),
@@ -245,6 +250,7 @@ SAVED_CHATS_HELP = (
         ("D", "choose a destination for one chat"),
         ("R", "preview the selected session's layout. Press y to rebuild it or Esc to cancel"),
         ("S", "save the chats in tmux now, along with all windows"),
+        ("X", "dismiss a waiting restore, so automatic saves resume"),
         ("A", "open the archive of every chat kept in transcripts, however old"),
         ("Esc  b  q", "go back to Agents"),
     )),
@@ -1581,20 +1587,26 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
     tree = SavedChatsTree()
     sessions = set(sessions)
     message = error = ""
-    asking = choosing = layout = None
+    asking = choosing = layout = waiting = None
     layout_offset = 0
     if pane is None:
         pane = sys.modules[__name__]
 
     def refresh():
-        nonlocal chats, refresh_at, error
+        nonlocal chats, refresh_at, error, waiting
         if time.monotonic() >= refresh_at:
             chats = snapshot()
             error = autosave.refresh_when_due() or error
+            # Drawing runs no program: the line is judged again only when the save itself has changed.
+            if waiting and saved.load_save(saved.save_path()) != waiting.data:
+                waiting = saved.waiting_restore(*chats)
             refresh_at = time.monotonic() + 2
 
     def load(reveal):
-        tree.load(saved.saves_tree(*chats, sessions, tree.folds.get(("transcripts",), False)), reveal)
+        nonlocal waiting
+        shared = {}
+        tree.load(saved.saves_tree(*chats, sessions, tree.folds.get(("transcripts",), False), shared=shared), reveal)
+        waiting = saved.waiting_restore(*chats, shared)
 
     def place(row):
         try:
@@ -1615,7 +1627,8 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
         index = tree.index(shown)
         height, width = screen.getmaxyx()
         room = max(1, width - 1)
-        status_lines = wrap_detail(error or message, room, min(3, max(1, height - 4)), words=True)
+        status_text = error or message or (saved.waiting_line(waiting) if waiting else "")
+        status_lines = wrap_detail(status_text, room, min(3, max(1, height - 4)), words=True)
         capacity = max(1, height - 4 - max(0, len(status_lines) - 1))
         offset = tree.scroll(index, capacity, len(shown))
         screen.erase()
@@ -1725,6 +1738,14 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
         elif key == ord("S"):
             message = autosave.manual_save(*chats)
             load(True)
+        elif key == ord("X"):
+            try:
+                dismissed = saved.dismiss_restore(*chats)
+            except OSError as failure:
+                message = f"Could not dismiss the waiting restore: {failure}"
+            else:
+                message = "Dismissed · automatic saves resume" if dismissed else "No restore is waiting"
+            waiting = saved.waiting_restore(*chats)
         elif key == ord("A"):
             if archive_page(screen, chats, refresh, help_page, place):
                 return True

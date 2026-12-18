@@ -25,6 +25,8 @@ als \- list running agent sessions and what each one is doing
 .RB [ \-n | \-\-dry\-run ]
 .RB [ \-\-programs ]
 .br
+.B cat-herdr restore \-\-dismiss
+.br
 .B cat-herdr saves
 .SH DESCRIPTION
 .B als
@@ -303,8 +305,24 @@ A status feed is the surest. OpenCode and Pi chats are skipped. The file is
 in Cat Herdr's state directory.
 .PP
 The dashboard saves by itself when it starts, when it quits or is shut down, and
-every 15 minutes. After a reboot it keeps the earlier save until you restore the
-waiting chats or make a new save.
+every 15 minutes. After a reboot the earlier save is waiting: no automatic save
+replaces it until its chats are back and every saved tmux session that holds a
+pane without a chat exists in tmux again under its saved name, or until you
+dismiss it. A session that [restore.sessions] or restore.skip_folders marks for
+skipping is not waited for; when the settings cannot be read, every session is
+waited for. While a save waits, Saved chats
+.RB ( s
+on Agents) shows a line that starts with Restore waiting and gives the number of
+chats not running and the sessions not restored. Press
+.B X
+there, or run
+.BR "cat-herdr restore \-\-dismiss" ,
+to stop waiting and restore nothing; automatic saves then resume.
+.B S
+and
+.B cat-herdr save
+replace the earlier save at once. The earlier save stays among the saves however
+old it is, until a later restart of tmux leaves a newer one in its place.
 .PP
 Every save is also kept in a
 .I saves

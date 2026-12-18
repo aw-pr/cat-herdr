@@ -282,10 +282,22 @@ def write_history(data, kind):
         return
     write_private_json(history_path(data["saved_at"]), dict(data, kind=kind))
     cutoff = time.time() - HISTORY_SECONDS
-    newest = history_entries()[0][0]
-    for path, entry in history_entries():
-        if path != newest and saved_epoch(entry["saved_at"]) < cutoff:
+    entries = history_entries()
+    kept = {entries[0][0], next((path for path, entry in entries if from_another_server(entry, data)), None)}
+    for path, entry in entries:
+        if path not in kept and saved_epoch(entry["saved_at"]) < cutoff:
             path.unlink(missing_ok=True)
+
+
+def from_another_server(entry, data):
+    """Whether a history entry was saved on another tmux server than this save.
+
+    The newest such entry is the save a restart left behind. It has no age limit: a save that waited
+    longer than the history lasts would otherwise go the moment it is replaced. As in foreign_save, a
+    save that names no server is on another server than every entry that names one.
+    """
+    server = entry.get("tmux_server")
+    return isinstance(server, str) and bool(server) and server != data.get("tmux_server")
 
 
 def pane_order(row):
@@ -546,6 +558,9 @@ def save_tmux(rows, records, *, automatic_plan=None, found_ids=None):
     nothing without a chat: it uses the windows its plan carries, or, for a plan that says read_windows,
     reads them once it has a chat on a known server to write.
 
+    An automatic save also writes nothing while the save of another tmux server waits: while one of its
+    chats is not running, or one of the sessions that hold the guard is not among the windows read.
+
     found_ids is {pane key: (provider, session id, folder)}, kept by the caller between saves: a save writes
     there each id it finds from a chat mark or an open session file, under the key that names the pane's
     server, id and process, so a pane id used again is another pane. A plan that says cached_only runs no
@@ -632,8 +647,18 @@ def save_tmux(rows, records, *, automatic_plan=None, found_ids=None):
         if where[0]:
             pane_chats[where] = "" if where in pane_chats else chat_mark(entry)
 
-    if chats and automatic_plan is not None and waiting_chats(path, server, automatic_plan, live, marks):
-        return Save(path, [], not_saved, [], inventory)
+    if chats and automatic_plan is not None:
+        earlier = foreign_save(path, server)
+        if waiting_chats(earlier, automatic_plan, live, marks):
+            return Save(path, [], not_saved, [], inventory)
+        held = guard_sessions(earlier)
+        if held:
+            # The save would read the windows next anyway, so the guard costs no program of its own.
+            if reads_late and pane_chats:
+                inventory = read_inventory()
+            reads_late = False
+            if missing_sessions(held, inventory_sessions(inventory, server)):
+                return Save(path, [], not_saved, [], inventory)
     if cached_only and unknown and unknown_chat_is_saved(path, unknown, live):
         return Save(path, [], not_saved, [], inventory)
     if reads_late and pane_chats:
@@ -792,16 +817,117 @@ def chat_identity(chat):
     return chat["provider"], chat["session_id"]
 
 
-def waiting_chats(path, server, plan, live, marks):
+def foreign_save(path, server):
+    """The save when it was made on another tmux server than this one, else {}."""
     data = load_save(path)
     previous = data.get("tmux_server")
-    if not isinstance(previous, str) or not previous or previous == server:
+    return data if isinstance(previous, str) and previous and previous != server else {}
+
+
+def waiting_chats(data, plan, live, marks):
+    """True when a chat of this save of another tmux server is not running."""
+    if not data:
         return False
     if data["chats"] == plan.get("data", {}).get("chats"):
         return any(state != "running" for _, state in plan["entries"])
     # The save can change between the refresh and the quit trigger.
     known = live.union((marks or {}).values())
     return any(chat_mark(chat) not in known for chat in saved_entries(data))
+
+
+def guard_sessions(data):
+    """The saved sessions that hold the guard, in save order.
+
+    Each has a saved pane without a chat and is not skipped by the settings. Settings that cannot be
+    loaded skip nothing.
+    """
+    names = []
+    for _, window in session_windows(data):
+        panes = window.get("panes")
+        if window["session"] not in names and isinstance(panes, list) \
+                and any(isinstance(pane, dict) and "chat" not in pane for pane in panes):
+            names.append(window["session"])
+    if not names:
+        return []
+    actions = session_actions(data, restore_settings())
+    return [name for name in names if actions[name].kind != "skip"]
+
+
+def inventory_sessions(inventory, server):
+    """The session names in a tmux inventory of this server; None when there is none to go by."""
+    if not inventory or server not in ("", inventory["server"]):
+        return None
+    return {window["session"] for window in inventory["windows"]}
+
+
+def missing_sessions(held, sessions):
+    """The sessions holding the guard that are not among these tmux session names; all of them when the names are unknown."""
+    return list(held) if sessions is None else [name for name in held if name not in sessions]
+
+
+class Waiting(NamedTuple):
+    """What the save of another tmux server still waits for: chats not running and sessions not in tmux."""
+    data: dict
+    server: str
+    chats: int
+    sessions: list
+
+
+def waiting_restore(rows, records, shared=None):
+    """What the save still waits for, or None when no restore is waiting.
+
+    A save waits when it was made on another tmux server than the live one and one of its chats is not
+    running, as restore_plan judges, or a session that holds the guard is not in tmux. The tmux windows
+    are read, once, only when the rows do not name the server or a session holds the guard.
+    `shared` is the dict restore_plan takes.
+    """
+    shared = {} if shared is None else shared
+    if "current" not in shared:
+        shared["current"] = load_save(save_path())
+    data = shared["current"]
+    previous = data.get("tmux_server")
+    if not isinstance(previous, str) or not previous:
+        return None
+    server = next((name for name in (tmux_server(row["tmux"]) for row in rows if row.get("tmux")) if name), "")
+    if previous == server:
+        return None
+    held = guard_sessions(data)
+    inventory = read_inventory() if held or not server else None
+    server = server or (inventory["server"] if inventory else "")
+    if previous == server:
+        return None
+    chats = sum(state != "running" for _, state in restore_plan(rows, records, data, shared)["entries"])
+    sessions = missing_sessions(held, inventory_sessions(inventory, server))
+    return Waiting(data, server, chats, sessions) if chats or sessions else None
+
+
+def waiting_text(waiting):
+    """The chats not running, then the sessions not restored."""
+    parts = []
+    if waiting.chats:
+        parts.append(f"{chat_count(waiting.chats)} not running")
+    if waiting.sessions:
+        parts.append("sessions not restored: " + ", ".join(waiting.sessions))
+    return " \u00b7 ".join(parts)
+
+
+def waiting_line(waiting):
+    return f"Restore waiting \u00b7 {waiting_text(waiting)} \u00b7 X dismisses"
+
+
+def set_save_server(data, server):
+    """Rewrite the tmux server of the save, and nothing else, while the file still holds this save."""
+    path = save_path()
+    if load_save(path) == data:
+        write_save(path, dict(data, tmux_server=server))
+
+
+def dismiss_restore(rows, records):
+    """Let automatic saves replace a waiting save without restoring it; what it waited for, or None."""
+    waiting = waiting_restore(rows, records)
+    if waiting:
+        set_save_server(waiting.data, waiting.server)
+    return waiting
 
 
 def restore_plan(rows, records, data=None, shared=None):
@@ -826,6 +952,7 @@ def restore_plan(rows, records, data=None, shared=None):
             if row.get("tmux"):
                 provider, session_id, _ = row_chat(row, records.get(row["key"], {}))
                 shared["live"].add((provider, session_id))
+    plan["live"] = shared["live"]
     for chat in chats:
         running = chat_identity(chat) in shared["live"]
         if not running:
@@ -1107,17 +1234,36 @@ def restore_chats(plan, renames=None):
     return [(chat, state, bool(panes.get(id(chat)))) for chat, state in listed_entries(plan)]
 
 
-def release_restore_guard(plan):
+def live_server():
     done = run_tmux("display-message", "-p", "#{socket_path}:#{pid}")
-    server = done.stdout.strip() if done is not None and done.returncode == 0 else ""
+    return done.stdout.strip() if done is not None and done.returncode == 0 else ""
+
+
+def release_restore_guard(plan):
+    """After a chat restore, let automatic saves replace the save once nothing in it is waiting.
+
+    A save without windows is let go as soon as a chat restore has run. One with windows is let go when
+    each of its chats is running, by the ids the plan saw or by a chat mark, and no session that holds
+    the guard is missing.
+    """
+    server = live_server()
     data = plan["current"]
-    if server and data and server != data.get("tmux_server"):
-        path = save_path()
-        if load_save(path) == data:
-            try:
-                write_save(path, dict(data, tmux_server=server))
-            except OSError:
-                pass
+    if not server or not data or server == data.get("tmux_server"):
+        return
+    if data.get("windows"):
+        held = guard_sessions(data)
+        if held and missing_sessions(held, session_names()):
+            return
+        live = plan.get("live", ())
+        stopped = [chat for chat in saved_entries(data) if chat_identity(chat) not in live]
+        if stopped:
+            marked = set(pane_marks().values())
+            if any(chat_mark(chat) not in marked for chat in stopped):
+                return
+    try:
+        set_save_server(data, server)
+    except OSError:
+        pass
 
 
 def restore_message(results):
@@ -1285,18 +1431,19 @@ def session_rows(plan, vias, owner, settings=config.Settings()):
     return list(groups.values())
 
 
-def saves_tree(rows, records, sessions=(), transcripts=None):
+def saves_tree(rows, records, sessions=(), transcripts=None, shared=None):
     """The history as nested rows, newest first: days, saves, tmux sessions, chats and shell panes.
 
     A row is a dict of kind, key, text and rows, the rows under it. Save, session and chat rows
     also hold the plan of their save and the saved chats under them, which is what restore_row takes.
     `sessions` are the tmux session names the caller holds, for the launcher labels.
     With `transcripts` false or true, the last row is Recent transcripts, which lists the chats found in
-    transcripts only when it is true.
+    transcripts only when it is true. `shared` is the dict restore_plan takes.
     """
     entries = history_entries()
     settings = restore_settings()
-    today, shared, launchers = datetime.now().date(), {}, configured_launchers(settings)
+    shared = {} if shared is None else shared
+    today, launchers = datetime.now().date(), configured_launchers(settings)
     days = []
     for index, (path, data) in enumerate(entries):
         day = saved_time(data).date()
@@ -2207,12 +2354,29 @@ def restore_options(args):
     return dry_run, source, names, from_disk, pick
 
 
+def dismiss_command(pane):
+    rows, records, _ = pane.session_snapshot(pane.dashboard_settings().cctop)
+    try:
+        waiting = dismiss_restore(rows, records)
+    except OSError as error:
+        print(f"Could not dismiss the waiting restore: {error}", file=sys.stderr)
+        return 1
+    if not waiting:
+        print("No restore is waiting", file=sys.stderr)
+        return 1
+    print(f"Dismissed \u00b7 {waiting_text(waiting)}")
+    return 0
+
+
 def restore_command(args, pane):
-    options = restore_options(args)
-    if options is None:
+    dismiss = list(args) == ["--dismiss"]
+    options = None if "--dismiss" in args else restore_options(args)
+    if options is None and not dismiss:
         print("usage: cat-herdr restore [-n] [--from N] [name...] | --from-disk [--pick N,...]"
-              " | --layout NAME [--from N] [-n|--dry-run] [--programs]", file=sys.stderr)
+              " | --layout NAME [--from N] [-n|--dry-run] [--programs] | --dismiss", file=sys.stderr)
         return 2
+    if dismiss:
+        return dismiss_command(pane)
     dry_run, source = options[:2]
     entry = None
     if source is not None:

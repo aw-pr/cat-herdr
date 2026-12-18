@@ -308,6 +308,12 @@ class SaveWindowsTests(unittest.TestCase):
         # The server was replaced and its pane ids start again: %2 is now another chat's pane.
         moved, recycled = self.row("worker", A, pane="%9", server="78"), self.row("other", B, pane="%2", server="78")
         autosave.remember([moved[0], recycled[0]], {**moved[1], **recycled[1]})
+        # The earlier save holds sessions with shells, and the windows of the new server were never read.
+        earlier = self.file()
+        self.assertEqual(autosave.save(), (False, ""))
+        self.assertEqual(self.file(), earlier)
+        self.assertEqual(saved.dismiss_restore([moved[0], recycled[0]], {**moved[1], **recycled[1]}).sessions,
+                         ["notes", "work"])
         self.assertEqual(autosave.save(), (True, ""))
         self.assertEqual(sorted(chat["session_id"] for chat in self.file()["chats"]), [A, B])
         self.assertNotIn("windows", self.file())

@@ -153,7 +153,8 @@ second of starting, the restore stops and leaves the windows it created in place
 
 Saved chats can mark sessions without chats as `skipped by settings` or `rebuilt by settings`.
 Both settings default to empty. The labels show what your rules select. They do not run commands
-or change any restore action, including `R` and `cat-herdr restore --layout NAME`.
+or change any restore action, including `R` and `cat-herdr restore --layout NAME`. A skipped session
+is also left out of what a waiting save waits for after a reboot; see the section on that below.
 
 For example, to mark temporary previews for skipping and keep a rebuild command for one editor,
 add these entries to your settings. Use the absolute path of your own editor.
@@ -182,6 +183,25 @@ Each value is `"skip"` or a nonempty array of strings starting with an absolute 
 The rebuild command and all its arguments come only from settings, never from a save. Each argument
 is one string, so `work notes.txt` stays one word. There is no shell or variable expansion.
 `cat-herdr config --check` checks that each executable exists and can run without starting it.
+
+## The save that waits after a reboot
+
+After a reboot the earlier save is waiting. No automatic save replaces it until its chats are back
+and every saved session that holds a pane without a chat exists in tmux again under its saved name,
+or until you dismiss it. There is no time limit.
+
+- A session your rules mark `skipped by settings` is not waited for. A session with a rebuild
+  command is waited for, like any other. If the settings file cannot be read, every session is
+  waited for.
+- A session whose saved panes are all chats is covered by its chats alone, so a chat reopened under
+  another session name still counts.
+- While a save waits, Saved chats shows one line, for example
+  `Restore waiting · 2 chats not running · sessions not restored: work · X dismisses`.
+- Press `X` on Saved chats, or run `cat-herdr restore --dismiss`, to stop waiting and restore
+  nothing. Automatic saves then resume. The command prints `Dismissed` and what it gave up, or
+  `No restore is waiting` with exit status 1. It takes no other argument.
+- `S` and `cat-herdr save` replace the earlier save at once. The earlier save stays among the
+  saves however old it is, until a later restart of tmux leaves a newer one in its place.
 
 ## Reopening chats through your own launcher
 
