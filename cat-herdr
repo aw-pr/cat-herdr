@@ -9,6 +9,7 @@ USAGE
   cat-herdr restore --from-disk [--pick N,...]
   cat-herdr restore --layout NAME [--from N] [-n|--dry-run] [--programs]
   cat-herdr restore --dismiss
+  cat-herdr restore --all [--from N] [-n|--dry-run]
   cat-herdr saves
   cat-herdr --session-state <name> [claude|codex]
   cat-herdr hook-event PROVIDER
@@ -40,6 +41,12 @@ OPTIONS
   restore --dismiss
                 stop keeping the earlier save for a restore that is still waiting, and restore
                 nothing: automatic saves resume. Exits 1 when no restore is waiting.
+  restore --all [--from N] [-n|--dry-run]
+                restore a whole save: rebuild every saved tmux session that is not in tmux,
+                with its windows, splits and chats, and reopen the chats saved without a layout.
+                Starts the programs you list under [restore.programs] and follows
+                [restore.sessions] and skip_folders in config.toml. -n or --dry-run reviews
+                what would happen and changes nothing. Exits 1 when a session failed.
   saves         list the saves kept for 7 days, newest first
   --session-state <name> [claude|codex]
                 print the state of the named session's active pane

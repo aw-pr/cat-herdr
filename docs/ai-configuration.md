@@ -138,8 +138,9 @@ arguments, one string each. Use paths that exist on your machine.
   name is one of your keys, letter for letter. Any other name gets a shell, including one that only
   starts with a key or has more text after it. Nothing else in a save, such as arguments, is run or
   passed on.
-- Programs start only with `cat-herdr restore --layout NAME --programs`. Without `--programs` the
-  table changes nothing. Plain restore, the Saved chats page and the automatic save never start them.
+- Programs start only with `cat-herdr restore --layout NAME --programs` and with
+  `cat-herdr restore --all`. A layout restore without `--programs` ignores the table. Plain restore,
+  the Saved chats page and the automatic save never start them.
 
 `cat-herdr restore --layout NAME --programs -n` previews the session and shows `run` with the
 executable for each pane that would start a program. `cat-herdr config --check` rejects a value that
@@ -153,7 +154,9 @@ second of starting, the restore stops and leaves the windows it created in place
 
 Saved chats can mark sessions without chats as `skipped by settings` or `rebuilt by settings`.
 Both settings default to empty. The labels show what your rules select. They do not run commands
-or change any restore action, including `R` and `cat-herdr restore --layout NAME`. A skipped session
+or change `r`, `R`, `cat-herdr restore` or `cat-herdr restore --layout NAME`. Only
+`cat-herdr restore --all` follows them; see [Restoring a whole save](#restoring-a-whole-save).
+A skipped session
 is also left out of what a waiting save waits for after a reboot; see the section on that below.
 
 For example, to mark temporary previews for skipping and keep a rebuild command for one editor,
@@ -183,6 +186,82 @@ Each value is `"skip"` or a nonempty array of strings starting with an absolute 
 The rebuild command and all its arguments come only from settings, never from a save. Each argument
 is one string, so `work notes.txt` stays one word. There is no shell or variable expansion.
 `cat-herdr config --check` checks that each executable exists and can run without starting it.
+
+## Restoring a whole save
+
+`cat-herdr restore --all` brings back every session and chat of a save with one command. It is the
+one action that starts the programs under `[restore.programs]` and follows `[restore.sessions]` and
+`skip_folders` without being asked for each session. Review it first:
+
+```sh
+cat-herdr restore --all -n
+cat-herdr restore --all
+```
+
+`-n` or `--dry-run` prints the review and changes nothing. Without it the command acts at once. Add
+`--from N` for save N of `cat-herdr saves`. It takes no names, `--layout`, `--programs`, `--from-disk`
+or `--pick`.
+
+Each saved session gets one line in the review, in save order, and is handled by the first row that
+fits it:
+
+| Session | Review line | What happens |
+| --- | --- | --- |
+| already in tmux | `Session NAME · exists` | Left alone. Nothing is typed into it. |
+| skipped by your rules | `Session NAME · skipped by settings (RULE)` | Nothing. |
+| has a rebuild command | `Session NAME · command` and the command words | A new detached session with one window whose pane runs the command. |
+| has saved windows | `Session NAME` and the layout preview | Rebuilt as `--layout NAME --programs` rebuilds it. |
+| has chats but no saved windows, or a chat that reopens through a launcher | `Session NAME` and one line per chat | Its chats reopen as `cat-herdr restore` reopens them. |
+
+- **Sessions that exist.** A session that exists is left alone even when chats saved in it are not
+  running. Its line then ends `· 1 chat not running`. That is not a failure, and the save keeps
+  waiting until those chats run or you dismiss it. Reopen them with `cat-herdr restore NAME`.
+- **Rebuild commands.** The command runs word for word, with no shell, in the session's first saved
+  pane folder, or in your home folder when that folder is no longer a directory. It should keep
+  running or leave the session with a window: a session that is gone a second after it started is
+  reported as failed. Sessions are handled in save order, so a command that attaches to another
+  session should wait for it or create it.
+- **Rebuilt layouts.** Chats resume once in their saved panes. A pane whose saved program name is a
+  key under `[restore.programs]`, letter for letter, starts that command in its saved folder. Other
+  panes open shells. A pane that points at a dropped chat, at a chat that is already running, or a
+  second time at a chat already placed opens a shell in its saved folder.
+- **Launcher sessions.** If any chat of a session reopens through a configured launcher, all that
+  session's chats open as plain restore opens them and none of its saved windows is rebuilt. The
+  review line ends `· layout not rebuilt (launcher)` and shows `via` and the launcher key.
+- **Dropped chats.** A chat saved twice is opened once. The later copy is listed with its `dropped`
+  line in the review and in the output and is never opened.
+
+The settings are checked before anything is built. An invalid file or a missing executable prints
+`check configuration with cat-herdr config --check`, exits 1 and creates nothing. After that, a
+session that cannot be rebuilt is reported on a line with its name and the reason, such as
+`folder unavailable`, and the others still go ahead. If building a session's windows, starting its
+command or opening one of its chats fails after the session was created, that new session is removed
+again so that a later run can retry it. The chats that had opened in it are listed as `closed` and
+reopen on that later run. A session of that name that a launcher made is removed in the same way,
+whether or not the launcher then failed or timed out. A session that existed before is never removed
+or changed. A session of that name that appeared during the run, but not while one of its launchers
+was running and without a chat of this run in it, is left alone too: its line ends
+`· check NAME for partial work`.
+
+The last line is `Restored N sessions`, followed by `· M skipped` and `· K failed` when those are
+not zero. Sessions that already exist are in none of the counts. The exit status is 0 when nothing
+failed, including when there was nothing left to do, and 1 otherwise. When nothing of the save is
+waiting afterwards, automatic saves resume; a failed session keeps the save waiting.
+
+To have an editor come back with its files, keep a session file in the pane's folder and list the
+editor. In nvim, `:mksession` writes `Session.vim` to the current folder, and `nvim -S` reloads the
+`Session.vim` of the folder it starts in:
+
+```toml
+[restore.programs]
+nvim = ["/usr/bin/nvim", "-S"]
+
+[restore.sessions]
+"preview-*" = "skip"
+```
+
+With these settings, `cat-herdr restore --all` rebuilds a saved session `work`, starts nvim in each
+pane saved as `nvim`, resumes the chats of `work` in their panes and leaves `preview-site` out.
 
 ## The save that waits after a reboot
 

@@ -1103,8 +1103,21 @@ def last_line(text):
     return lines[-1] if lines else ""
 
 
-def launcher_open(chat, key, command, *, literal_destination=False):
-    """(pane id, "") when the user's launcher opened the chat's session, else ("", the reason)."""
+def named_sessions(name):
+    """The ids of the tmux sessions called name; None when tmux could not be read."""
+    try:
+        listed = layout_tmux("list-sessions", "-F", "#{session_id} #{session_name}", allow_absent=True)
+    except LayoutError:
+        return None
+    return {line.split(" ", 1)[0] for line in listed.splitlines() if line.split(" ", 1)[1:] == [name]}
+
+
+def launcher_open(chat, key, command, *, literal_destination=False, appeared=None):
+    """(pane id, "") when the user's launcher opened the chat's session, else ("", the reason).
+
+    A caller that passes `appeared` is given the ids of the sessions of the chat's name that came into
+    being while the launcher ran, whether or not it handed back a pane, so that it knows them as its own.
+    """
     name = chat["tmux_session"]
     try:
         words = launcher_words(command)
@@ -1113,25 +1126,33 @@ def launcher_open(chat, key, command, *, literal_destination=False):
     values = dict(base=name if literal_destination else launcher_base(name, key), name=name, session_id=chat["session_id"],
                   folder=chat["folder"], provider=chat["provider"], effort=restore_effort(chat))
     argv = [LAUNCHER_PLACEHOLDER.sub(lambda found: values[found.group(1)], word) for word in words]
+    before = named_sessions(name) if appeared is not None else None
+
+    def ended(pane_id, reason):
+        after = named_sessions(name) if before is not None else None
+        if after:
+            appeared.extend(sorted(after - before))
+        return pane_id, reason
+
     try:
         done = subprocess.run(argv, cwd=chat["folder"], capture_output=True, text=True, timeout=LAUNCHER_TIMEOUT)
     except subprocess.TimeoutExpired:
-        return "", "launcher timed out"
+        return ended("", "launcher timed out")
     except OSError as error:
         return "", f"launcher could not start: {error.strerror or error}"
     if done.returncode != 0:
-        return "", last_line(done.stderr) or f"launcher exited {done.returncode}"
+        return ended("", last_line(done.stderr) or f"launcher exited {done.returncode}")
     target = f"={name}:" if literal_destination else f"={name}"
     panes = tmux_lines("list-panes", "-t", target, "-F", "#{pane_id}")
     if not panes:
-        return "", "launcher left no tmux session"
-    return panes[0], ""
+        return ended("", "launcher left no tmux session")
+    return ended(panes[0], "")
 
 
-def open_chat(chat, sessions, launchers=(), reasons=None, *, placement=None):
+def open_chat(chat, sessions, launchers=(), reasons=None, *, placement=None, appeared=None):
     """Open one chat in tmux and mark its pane; the new pane's id, or "" when it did not open.
 
-    The reason a chat did not open is stored in reasons under id(chat).
+    The reason a chat did not open is stored in reasons under id(chat). `appeared` is handed to launcher_open.
     """
     name = chat["tmux_session"]
     if placement:
@@ -1141,7 +1162,8 @@ def open_chat(chat, sessions, launchers=(), reasons=None, *, placement=None):
         target = f"={name}" if name in sessions else ""
         found = chat_launcher(chat, launchers) if not target else None
     if found:
-        pane_id, reason = launcher_open(chat, *found, literal_destination=placement is not None)
+        pane_id, reason = launcher_open(chat, *found, literal_destination=placement is not None,
+                                         appeared=appeared)
         if reasons is not None and reason:
             reasons[id(chat)] = reason
     else:
@@ -1986,11 +2008,20 @@ def valid_resume_flags(chat):
             and launch == launch_flags(chat["provider"], [chat["provider"], *launch]))
 
 
-def layout_windows(name, data, recipes=None):
-    """The windows of one saved session, checked whole. recipes is {program name: argv} from the settings:
-    a pane without a chat whose saved program name is one of those keys, letter for letter, gets that argv."""
+def check_session_name(name):
     if not re.fullmatch(r"\w[\w -]*", name) or name != name.strip():
         raise LayoutError("unsafe tmux session name")
+
+
+def layout_windows(name, data, recipes=None, shells=None):
+    """The windows of one saved session, checked whole. recipes is {program name: argv} from the settings:
+    a pane without a chat whose saved program name is one of those keys, letter for letter, gets that argv.
+
+    shells is given only by a restore of everything: the marks of this session's chats that must not be
+    resumed here. A pane that refers to one of them, or again to a chat already placed, then opens a shell
+    in its saved folder, and a later copy of a chat of this session is passed over. Without it both are refused.
+    """
+    check_session_name(name)
     windows = data.get("windows")
     if not isinstance(windows, list) or not windows:
         raise LayoutError("no saved windows, choose a save with a tmux layout")
@@ -2002,12 +2033,15 @@ def layout_windows(name, data, recipes=None):
                 or chat["session_id"].startswith("-") or not chat["name"].isprintable():
             raise LayoutError("invalid saved chat identity")
         mark = chat_mark(chat)
+        if shells is not None and (mark in shells or mark in chats):
+            continue
         if mark in chats:
             raise LayoutError(f"duplicate saved chat {mark}")
         if not valid_resume_flags(chat):
             raise LayoutError(f"invalid saved launch flags for {mark}")
         chats[mark] = chat
 
+    placed = set()
     selected = []
     for window in windows:
         if not isinstance(window, dict) or not isinstance(window.get("session"), str):
@@ -2027,13 +2061,15 @@ def layout_windows(name, data, recipes=None):
             chat = None
             if "chat" in item:
                 ref = item["chat"]
-                if not isinstance(ref, str) or ref not in chats:
+                if isinstance(ref, str) and ref in chats:
+                    chat = chats.pop(ref)
+                    placed.add(ref)
+                elif shells is None or not isinstance(ref, str) or ref not in shells and ref not in placed:
                     raise LayoutError(f"unknown or repeated chat reference in {title}")
-                chat = chats.pop(ref)
             folder = chat["folder"] if chat else item.get("folder")
             if not layout_word(folder) or not os.path.isabs(folder):
                 raise LayoutError(f"invalid folder in {title}")
-            program = recipes.get(item["command"], ()) if recipes and not chat else ()
+            program = recipes.get(item["command"], ()) if recipes and "chat" not in item else ()
             actions.append(LayoutPane(folder, chat, program))
         selected.append(LayoutWindow(title, geometry, actions))
     if not selected:
@@ -2132,11 +2168,12 @@ def place_chat(chat, history_path, preview, rows, records):
     check_started_pane(pane, "Chat", chat_mark(selected))
 
 
-def layout_settings(programs):
-    """The settings a layout restore runs under; with programs, every recipe's executable must also be there."""
+def layout_settings(programs, sessions=False):
+    """The settings a layout restore runs under; with programs, every recipe's executable must also be there,
+    and with sessions every rebuild command's too."""
     try:
         path = config.config_path()
-        settings = config.checked_settings(path, check_sessions=False) if programs else config.load_settings(path)
+        settings = config.checked_settings(path, check_sessions=sessions) if programs else config.load_settings(path)
         return settings or config.Settings()
     except config.ConfigError as error:
         raise LayoutError(f"check configuration with cat-herdr config --check: {error}") from error
@@ -2150,7 +2187,8 @@ def layout_plan(name, data, pane, programs):
     return windows
 
 
-def check_layout(name, windows, pane, settings):
+def layout_chats(windows, settings):
+    """The chats these windows resume, once each folder is there, a program can start and no chat needs a launcher."""
     chats = []
     for window in windows:
         for folder, chat, program in window.panes:
@@ -2163,19 +2201,35 @@ def check_layout(name, windows, pane, settings):
                 if found:
                     raise LayoutError(f"{chat['name']} uses launcher {found[0]}, use single-chat restore instead")
                 chats.append(chat)
-    if chats:
-        rows, records, _ = pane.session_snapshot(pane.dashboard_settings().cctop)
+    return chats
+
+
+def live_marks(taken=None):
+    """(session names, {pane id: chat mark}) of live tmux, read together; none when no server runs.
+
+    A read that fails, or a line that cannot be told apart, is an error and never an empty tmux.
+    `taken` is a session name that must be free.
+    """
     template = "#{session_name}\t#{pane_id}\t#{" + MARK + "}"
     live = layout_tmux("list-panes", "-a", "-F", template, allow_absent=True)
-    marks = {}
+    sessions, marks = set(), {}
     for line in live.splitlines():
         fields = line.split("\t")
         if len(fields) != 3:
             raise LayoutError("cannot verify live tmux sessions and chat marks")
         session, pane_id, mark = fields
-        if session == name:
-            raise LayoutError(f"session {name} already exists, choose a different session or restore individual chats")
+        if session == taken:
+            raise LayoutError(f"session {taken} already exists, choose a different session or restore individual chats")
+        sessions.add(session)
         marks[pane_id] = mark.strip()
+    return sessions, marks
+
+
+def check_layout(name, windows, pane, settings):
+    chats = layout_chats(windows, settings)
+    if chats:
+        rows, records, _ = pane.session_snapshot(pane.dashboard_settings().cctop)
+    _, marks = live_marks(name)
     if chats:
         selected = dict(chats=chats)
         shared = dict(current=selected, marks=marks, marked=set(marks.values()))
@@ -2206,7 +2260,8 @@ def check_started_pane(pane, started, mark=""):
         raise LayoutError(f"{started} {reason}")
 
 
-def create_layout_pane(action, *words):
+def create_layout_pane(action, *words, created=None):
+    """Start one pane; (session id, window id, pane id). `created` is told the session id as soon as tmux has made the pane."""
     folder, chat, program = action
     if chat:
         command = open_command(chat)
@@ -2222,6 +2277,8 @@ def create_layout_pane(action, *words):
     if not re.fullmatch(r"\$[0-9]+ @[0-9]+ %[0-9]+", result):
         raise LayoutError(f"tmux {words[0]} did not return new pane coordinates")
     session, window, pane = result.split()
+    if created is not None:
+        created.append(session)
     if chat:
         layout_tmux("set-option", "-p", "-t", pane, MARK, chat_mark(chat))
     started = f"chat {chat_mark(chat)}" if chat else f"program {program[0]}" if program else ""
@@ -2230,12 +2287,14 @@ def create_layout_pane(action, *words):
     return session, window, pane
 
 
-def build_layout(name, windows):
+def build_layout(name, windows, created=None):
+    """Build the windows in a new session. `created` is told the id of that session once tmux has made it."""
     session = None
     for title, geometry, panes in windows:
         size = ["-x", str(geometry.width), "-y", str(geometry.height)]
         if session is None:
-            session, window, first = create_layout_pane(panes[0], "new-session", "-s", name, "-n", title, *size)
+            session, window, first = create_layout_pane(panes[0], "new-session", "-s", name, "-n", title, *size,
+                                                        created=created)
         else:
             owner, window, first = create_layout_pane(panes[0], "new-window", "-t", session + ":", "-n", title)
             if owner != session:
@@ -2311,6 +2370,318 @@ def restore_layout(name, data, dry_run, pane, programs=False):
     return 0
 
 
+RESTORED, SKIPPED, FAILED = "restored", "skipped", "failed"
+
+
+class AllStep(NamedTuple):
+    """One saved session in a restore of everything: its review lines and what the action would do.
+
+    kind is exists, skip, command, layout, chats or unfit. work is what that kind needs: (argv, folder),
+    the windows, ([(chat, state)] in save order, whether a launcher is used) or the reason it is unfit.
+    dropped holds (dropped chat, kept chat) for the session's dropped chats.
+    """
+    name: str
+    kind: str
+    lines: list
+    work: object = None
+    dropped: tuple = ()
+
+
+class AllResult(NamedTuple):
+    """What a restore of everything did with one saved session; the outcome is "" for one it left alone."""
+    name: str
+    outcome: str
+    lines: list
+
+
+class AllLive(NamedTuple):
+    sessions: set
+    entries: list
+    kept_by: dict
+
+
+def session_count(count):
+    return f"{count} session" if count == 1 else f"{count} sessions"
+
+
+def all_live(data, pane):
+    """Live tmux session names and the state of every saved chat, from one read of tmux and one snapshot."""
+    rows, records = [], {}
+    if saved_entries(data):
+        rows, records, _ = pane.session_snapshot(pane.dashboard_settings().cctop)
+    sessions, marks = live_marks()
+    shared = dict(current=data, marks=marks, marked=set(marks.values()))
+    entries = restore_plan(rows, records, data, shared)["entries"]
+    return AllLive(sessions, entries, dropped_chats(entries))
+
+
+def command_folder(windows):
+    """The first saved pane folder of a session, or the home folder when that is not a directory to start in."""
+    panes = windows[0].get("panes") if windows else None
+    first = panes[0] if isinstance(panes, list) and panes else None
+    folder = first.get("folder") if isinstance(first, dict) else None
+    if layout_word(folder) and os.path.isabs(folder) and os.path.isdir(folder) and os.access(folder, os.X_OK):
+        return folder
+    return str(Path.home())
+
+
+def all_step(name, action, data, settings, live):
+    """Plan one saved session against live tmux; None for a name that holds nothing to restore.
+
+    A session in tmux is left alone whatever the settings say. A chat that is running or dropped is never
+    resumed: in a rebuilt layout its pane opens a shell.
+    """
+    chats = [(chat, state) for chat, state in live.entries if chat["tmux_session"] == name]
+    kept = [(chat, state) for chat, state in chats if id(chat) not in live.kept_by]
+    dropped = tuple((chat, live.kept_by[id(chat)]) for chat, _ in chats if id(chat) in live.kept_by)
+    dropped_lines = ["  " + preview_line(chat, DROPPED, dropped_reason(first)) for chat, first in dropped]
+    windows = [window for _, window in session_windows(data) if window["session"] == name]
+    title = f"Session {name}"
+    if name in live.sessions:
+        stopped = sum(state != "running" for _, state in kept)
+        waiting = f" \u00b7 {chat_count(stopped)} not running" if stopped else ""
+        return AllStep(name, "exists", [f"{title} \u00b7 exists{waiting}", *dropped_lines], dropped=dropped)
+    if action.kind == "skip":
+        return AllStep(name, "skip", [f"{title} \u00b7 skipped by settings ({action.rule})"])
+    try:
+        if action.kind == "command":
+            check_session_name(name)
+            if not os.path.isabs(sys.executable or ""):
+                raise LayoutError("cannot start programs: the path of this Python is unknown")
+            return AllStep(name, "command", [f"{title} \u00b7 command {' '.join(action.argv)}"],
+                           (action.argv, command_folder(windows)))
+        by_launcher = any(chat_launcher(chat, settings.launchers) for chat, state in kept if state != "running")
+        if windows and not by_launcher:
+            placed = {chat_mark(chat) for chat, _ in kept}
+            shells = {chat_mark(chat) for chat, state in kept if state == "running"} \
+                | {chat_mark(chat) for chat, _ in dropped} - placed
+            layout = layout_windows(name, data, dict(settings.programs), shells)
+            states = {id(chat): state for chat, state in kept}
+            for chat in layout_chats(layout, settings):
+                if states.get(id(chat)) != "open":
+                    raise LayoutError(f"cannot resume {chat_mark(chat)}: {states.get(id(chat), 'not saved')}")
+            return AllStep(name, "layout", [title, *layout_preview(layout), *dropped_lines], layout, dropped)
+    except LayoutError as error:
+        return AllStep(name, "unfit", [f"{title} \u00b7 cannot be rebuilt \u00b7 {error}", *dropped_lines], str(error), dropped)
+    if not chats:
+        return None
+    vias = launcher_vias(dict(entries=kept), settings.launchers, live.sessions)
+    lines = [title + (" \u00b7 layout not rebuilt (launcher)" if by_launcher else "")]
+    entries = []
+    for chat, state in chats:
+        if id(chat) in live.kept_by:
+            state, ending = DROPPED, dropped_reason(live.kept_by[id(chat)])
+            shown = state
+        else:
+            shown, ending = state + (f" via {vias[id(chat)]}" if id(chat) in vias else ""), ""
+        entries.append((chat, state))
+        lines.append("  " + preview_line(chat, shown, ending))
+    return AllStep(name, "chats", lines, (entries, by_launcher), dropped)
+
+
+def review_all(data, pane):
+    """The review of a restore of everything: an AllStep for each saved session, in save order. Nothing is changed.
+
+    LayoutError when the settings are unfit or live tmux cannot be read.
+    """
+    settings = layout_settings(True, sessions=True)
+    live = all_live(data, pane)
+    steps = [all_step(name, action, data, settings, live) for name, action in session_actions(data, settings).items()]
+    return [step for step in steps if step]
+
+
+def session_alive(session):
+    try:
+        done = run_tmux("has-session", "-t", session, timeout=INVENTORY_TIMEOUT)
+    except subprocess.SubprocessError:
+        return False
+    return done is not None and done.returncode == 0
+
+
+def remove_created(created):
+    """Kill the sessions this call made, by the ids tmux gave them; True when none is left."""
+    left = False
+    for session in created:
+        try:
+            run_tmux("kill-session", "-t", session, timeout=INVENTORY_TIMEOUT)
+        except subprocess.SubprocessError:
+            pass
+        left = left or session_alive(session)
+    return not left
+
+
+def build_command(name, argv, folder, created):
+    """A detached session whose one pane runs a command from the settings, word for word and without a shell.
+
+    The command may hand the pane over or build more windows and end, so what counts is that the session is
+    still there a moment later.
+    """
+    result = layout_tmux("new-session", "-d", "-P", "-F", "#{session_id}", "-s", name,
+                         "-c", folder.replace("#", "##"), *program_command(argv))
+    if not re.fullmatch(r"\$[0-9]+", result):
+        raise LayoutError("tmux new-session did not return a new session")
+    created.append(result)
+    time.sleep(1)
+    if not session_alive(result):
+        raise LayoutError(f"command {argv[0]} exited during restore")
+
+
+def open_session_chats(chats, launchers):
+    """Open the chats of one session that is not in tmux, as a chat restore does.
+
+    ({id(chat): opened}, reasons, the ids of the sessions this call made, whether that list is sure).
+    The first makes the session, through its launcher when it has one, and the others open as windows of it.
+    tmux refuses a session name that has been taken meanwhile, so a session of another's making gains nothing.
+    A session counts as made here when it is new since the first chat was opened, bears the saved name and
+    either holds a pane this call opened or came into being while a launcher of this call ran. Any other
+    new session of that name may be anyone's, so the list is then not sure.
+    """
+    name = chats[0]["tmux_session"] if chats else ""
+    try:
+        before = set(layout_tmux("list-sessions", "-F", "#{session_id}", allow_absent=True).splitlines())
+    except LayoutError:
+        before = None
+    sessions, panes, reasons, appeared = set(), {}, {}, []
+    for chat in chats:
+        panes[id(chat)] = open_chat(chat, sessions, launchers, reasons, appeared=appeared)
+    if any(panes.values()):
+        time.sleep(1)
+    found = [line.split(" ", 2) for line in tmux_lines("list-panes", "-a", "-F", "#{pane_id} #{session_id} #{session_name}")]
+    found = [parts for parts in found if len(parts) == 3]
+    existing = {pane_id for pane_id, _, _ in found}
+    panes = {key: pane_id if pane_id in existing else "" for key, pane_id in panes.items()}
+    opened = {key: bool(pane_id) for key, pane_id in panes.items()}
+    if before is None:
+        return opened, reasons, [], False
+    ours = set(panes.values())
+    new = {session for _, session, owner in found if session not in before and owner == name}
+    made = list(dict.fromkeys(session for pane_id, session, _ in found
+                              if session in new and (pane_id in ours or session in appeared)))
+    return opened, reasons, made, new == set(made)
+
+
+def open_all_chats(step, settings):
+    """Open the chats of a session without a layout. When one does not open, the session this call made is removed."""
+    entries, by_launcher = step.work
+    kept_by = {id(chat): first for chat, first in step.dropped}
+    openable = [chat for chat, state in entries if state == "open"]
+    opened, reasons, made, sure = open_session_chats(openable, settings.launchers)
+    missed = sum(not opened[id(chat)] for chat in openable)
+    removed = bool(missed) and remove_created(made)
+    lines = []
+    for chat, state in entries:
+        word = ("closed" if removed else "opened") if opened.get(id(chat)) else "not opened" if state == "open" else state
+        reason = reasons.get(id(chat))
+        ending = dropped_reason(kept_by[id(chat)]) if id(chat) in kept_by else f" \u00b7 {reason}" if reason else ""
+        lines.append("  " + result_line(chat, word, ending))
+    title = f"Session {step.name}"
+    stuck = sum(state not in ("open", "running", DROPPED) for _, state in entries)
+    if missed:
+        left = "" if removed and sure else f" \u00b7 check {step.name} for partial work"
+        return AllResult(step.name, FAILED, [f"{title} \u00b7 failed \u00b7 {chat_count(missed)} not opened{left}", *lines])
+    if openable:
+        return AllResult(step.name, RESTORED, [step.lines[0], *lines])
+    if stuck:
+        return AllResult(step.name, FAILED, [f"{title} \u00b7 failed \u00b7 {chat_count(stuck)} cannot open", *lines])
+    return AllResult(step.name, "", [title, *lines])
+
+
+def run_all_step(step, settings):
+    """Carry out one planned session. A session this call made and could not finish is removed again."""
+    name, title = step.name, f"Session {step.name}"
+    dropped = ["  " + result_line(chat, DROPPED, dropped_reason(first)) for chat, first in step.dropped]
+    if step.kind == "exists":
+        return AllResult(name, "", [step.lines[0], *dropped])
+    if step.kind == "skip":
+        return AllResult(name, SKIPPED, step.lines)
+    if step.kind == "unfit":
+        return AllResult(name, FAILED, [f"{title} \u00b7 failed \u00b7 {step.work}", *dropped])
+    if step.kind == "chats":
+        return open_all_chats(step, settings)
+    created = []
+    try:
+        if step.kind == "command":
+            build_command(name, *step.work, created)
+            done = step.lines[0]
+        else:
+            build_layout(name, step.work, created)
+            done = f"{title} \u00b7 restored {window_count(len(step.work))}"
+    except (LayoutError, OSError, ValueError, RecursionError) as error:
+        reason = str(error) if remove_created(created) else f"{error} \u00b7 check {name} for partial work"
+        return AllResult(name, FAILED, [f"{title} \u00b7 failed \u00b7 {reason}", *dropped])
+    return AllResult(name, RESTORED, [done, *dropped])
+
+
+def release_when_restored(pane):
+    """Let automatic saves replace the save of another tmux server once no chat and no session of it waits."""
+    rows, records, _ = pane.session_snapshot(pane.dashboard_settings().cctop)
+    shared = {}
+    if waiting_restore(rows, records, shared):
+        return
+    data, server = shared["current"], live_server()
+    previous = data.get("tmux_server")
+    if server and isinstance(previous, str) and previous and previous != server:
+        try:
+            set_save_server(data, server)
+        except OSError:
+            pass
+
+
+def restore_all(data, pane, report=None):
+    """Restore every session of a save that is not in tmux; an AllResult for each saved session, in save order.
+
+    The settings are checked before anything is built (LayoutError). Each session is planned again from
+    live tmux just before its turn, so one that has appeared since a review is left alone. `report` is
+    called with each result as soon as it is known. The save is let go when nothing failed and nothing waits.
+    """
+    settings = layout_settings(True, sessions=True)
+    results = []
+    for name, action in session_actions(data, settings).items():
+        try:
+            step = all_step(name, action, data, settings, all_live(data, pane))
+            result = run_all_step(step, settings) if step else None
+        except LayoutError as error:
+            result = AllResult(name, FAILED, [f"Session {name} \u00b7 failed \u00b7 {error}"])
+        if result:
+            results.append(result)
+            if report:
+                report(result)
+    if not any(result.outcome == FAILED for result in results):
+        release_when_restored(pane)
+    return results
+
+
+def all_summary(results):
+    counts = {outcome: sum(result.outcome == outcome for result in results) for outcome in (RESTORED, SKIPPED, FAILED)}
+    text = f"Restored {session_count(counts[RESTORED])}"
+    for outcome in (SKIPPED, FAILED):
+        if counts[outcome]:
+            text += f" \u00b7 {counts[outcome]} {outcome}"
+    return text
+
+
+def restore_all_command(data, dry_run, pane):
+    def show(item):
+        print("\n".join(item.lines), flush=True)
+
+    try:
+        if dry_run:
+            listed = review_all(data, pane)
+            for step in listed:
+                show(step)
+        else:
+            listed = restore_all(data, pane, show)
+    except LayoutError as error:
+        print(f"Cannot restore: {error}", file=sys.stderr)
+        return 1
+    if not listed:
+        print("No saved sessions", file=sys.stderr)
+    if dry_run:
+        return 0
+    print(all_summary(listed))
+    return 1 if any(result.outcome == FAILED for result in listed) else 0
+
+
 class LayoutRequest(NamedTuple):
     dry_run: bool
     source: str | None
@@ -2318,13 +2689,19 @@ class LayoutRequest(NamedTuple):
     programs: bool = False
 
 
+class AllRequest(NamedTuple):
+    dry_run: bool
+    source: str | None
+
+
 def restore_options(args):
-    """LayoutRequest, (dry_run, from_text, names, from_disk, pick) or None for invalid arguments.
+    """LayoutRequest, AllRequest, (dry_run, from_text, names, from_disk, pick) or None for invalid arguments.
 
     pick is the list of --pick numbers, None when there is no --pick. --programs is valid only with --layout.
+    --all takes only --from and -n.
     """
     dry_run, source, names, rest = False, None, [], list(args)
-    from_disk, pick, layout, programs = False, None, None, False
+    from_disk, pick, layout, programs, everything = False, None, None, False, False
     while rest:
         word = rest.pop(0)
         if word in ("-n", "--dry-run"):
@@ -2335,6 +2712,8 @@ def restore_options(args):
             layout = rest.pop(0)
         elif word == "--programs":
             programs = True
+        elif word == "--all" and not everything:
+            everything = True
         elif word == "--from-disk" and not from_disk:
             from_disk = True
         elif word == "--pick" and rest and pick is None:
@@ -2345,6 +2724,9 @@ def restore_options(args):
             return None
         else:
             names.append(word)
+    if everything:
+        alone = not names and layout is None and not programs and not from_disk and pick is None
+        return AllRequest(dry_run, source) if alone else None
     if pick is not None and not from_disk or from_disk and (source is not None or names):
         return None
     if layout is not None:
@@ -2373,7 +2755,8 @@ def restore_command(args, pane):
     options = None if "--dismiss" in args else restore_options(args)
     if options is None and not dismiss:
         print("usage: cat-herdr restore [-n] [--from N] [name...] | --from-disk [--pick N,...]"
-              " | --layout NAME [--from N] [-n|--dry-run] [--programs] | --dismiss", file=sys.stderr)
+              " | --layout NAME [--from N] [-n|--dry-run] [--programs] | --dismiss"
+              " | --all [--from N] [-n|--dry-run]", file=sys.stderr)
         return 2
     if dismiss:
         return dismiss_command(pane)
@@ -2392,6 +2775,8 @@ def restore_command(args, pane):
     if isinstance(options, LayoutRequest):
         return restore_layout(options.name, entry if entry is not None else load_save(save_path()), dry_run, pane,
                               options.programs)
+    if isinstance(options, AllRequest):
+        return restore_all_command(entry if entry is not None else load_save(save_path()), dry_run, pane)
     names, from_disk, pick = options[2:]
     rows, records, _ = pane.session_snapshot(pane.dashboard_settings().cctop)
     if from_disk:
@@ -2410,14 +2795,23 @@ def restore_command(args, pane):
         sessions = session_names() if openable(plan) else set()
         vias, kept_by = launcher_vias(plan, sessions=sessions), kept_chats(plan)
         for chat, state in listed_entries(plan):
-            shown = launch_summary(chat)
             via = f" via {vias[id(chat)]}" if id(chat) in vias else ""
             if state == "open" and chat["tmux_session"] in sessions:
                 via += " exists"
-            reason = dropped_reason(kept_by[id(chat)]) if id(chat) in kept_by else ""
-            print(f"{state + via:<9} {chat['provider']}{' ' + shown if shown else ''} {chat['name']} {chat['folder']}{reason}")
+            print(preview_line(chat, state + via, dropped_reason(kept_by[id(chat)]) if id(chat) in kept_by else ""))
         return 0
     return print_restore(plan)
+
+
+def preview_line(chat, state, ending=""):
+    """One chat of a restore preview: what would happen to it, its provider and launch flags, name and folder."""
+    shown = launch_summary(chat)
+    return f"{state:<9} {chat['provider']}{' ' + shown if shown else ''} {chat['name']} {chat['folder']}{ending}"
+
+
+def result_line(chat, word, ending=""):
+    """One chat of a restore's output: what happened to it, its provider, name and folder."""
+    return f"{word:<10} {chat['provider']} {chat['name']} {chat['folder']}{ending}"
 
 
 def print_restore(plan):
@@ -2430,8 +2824,8 @@ def print_restore(plan):
     for chat, state, opened in results:
         word = "opened" if opened else "not opened" if state == "open" else state
         reason = plan.get("reasons", {}).get(id(chat))
-        ending = dropped_reason(kept_by[id(chat)]) if id(chat) in kept_by else f" · {reason}" if reason else ""
-        print(f"{word:<10} {chat['provider']} {chat['name']} {chat['folder']}{ending}")
+        print(result_line(chat, word, dropped_reason(kept_by[id(chat)]) if id(chat) in kept_by else
+                          f" · {reason}" if reason else ""))
     first = next((chat for chat, _, opened in results if opened), None)
     print(f"Opened {chat_count(sum(opened for _, _, opened in results))}")
     if first:

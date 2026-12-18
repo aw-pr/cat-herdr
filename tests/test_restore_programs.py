@@ -62,7 +62,8 @@ class ProgramRestoreTests(unittest.TestCase):
             self.assertIsNone(saved.restore_options(args), args)
         with contextlib.redirect_stderr(io.StringIO()) as refused:
             self.assertEqual(saved.restore_command(["--programs"], self.pane), 2)
-        self.assertTrue(refused.getvalue().endswith(" | --layout NAME [--from N] [-n|--dry-run] [--programs] | --dismiss\n"))
+        self.assertTrue(refused.getvalue().endswith(" | --layout NAME [--from N] [-n|--dry-run] [--programs] | --dismiss"
+                                                    " | --all [--from N] [-n|--dry-run]\n"))
         self.assertEqual(saved.restore_options(["--layout", "work", "--programs"]),
                          saved.LayoutRequest(False, None, "work", True))
         self.assertEqual(saved.restore_options(["--programs", "-n", "--layout", "work", "--from", "2"]),
@@ -194,7 +195,8 @@ class ProgramRestoreTests(unittest.TestCase):
             self.assertIn("[restore.programs]", run("--help").stdout)
             refused = run("restore", "--programs")
             self.assertEqual(refused.returncode, 2)
-            self.assertTrue(refused.stderr.rstrip().endswith("--layout NAME [--from N] [-n|--dry-run] [--programs] | --dismiss"))
+            self.assertTrue(refused.stderr.rstrip().endswith("--layout NAME [--from N] [-n|--dry-run] [--programs] | --dismiss"
+                                                             " | --all [--from N] [-n|--dry-run]"))
             self.assertEqual(run("config", "--check").returncode, 0)
             preview = run("restore", "--layout", "work", "--programs", "--dry-run")
             self.assertEqual(preview.returncode, 0, preview.stderr)

@@ -23,6 +23,10 @@ cat-herdr \- list running agent sessions and what each one is doing
 .br
 .B cat-herdr restore \-\-dismiss
 .br
+.B cat-herdr restore \-\-all
+.RB [ \-\-from\ N ]
+.RB [ \-n | \-\-dry\-run ]
+.br
 .B cat-herdr saves
 .br
 .B cat-herdr \-\-version
@@ -232,6 +236,9 @@ With
 also start the programs listed under [restore.programs] in the settings file,
 each in the panes saved with exactly that program name. It is valid only with
 .BR \-\-layout .
+A restore of a whole save with
+.B \-\-all
+starts them without it.
 .TP
 .B cat-herdr restore \-\-dismiss
 Stop keeping the earlier save for a restore that is still waiting after a
@@ -239,6 +246,24 @@ reboot, and restore nothing. Automatic saves resume. Prints Dismissed and what
 was given up: the number of chats not running and the sessions not restored.
 Exits 1 with "No restore is waiting" when nothing is waiting. It takes no other
 argument.
+.TP
+.BR "cat-herdr restore" " \-\-all [\-\-from N] [\-n|\-\-dry\-run]"
+Restore a whole save: every saved tmux session that is not in tmux, from the
+current save or save N. A session that exists is left alone. A session that
+[restore.sessions] or restore.skip_folders skips is left out, and one with a
+rebuild command gets a detached session whose pane runs that command. Any
+other session with saved windows is rebuilt with its chats, and with the
+programs listed under [restore.programs]. Chats saved without windows, or
+with a configured launcher, reopen as
+.B cat-herdr restore
+reopens them. With
+.B \-n
+or
+.B \-\-dry\-run
+print the review and change nothing. It takes no names and no other option.
+The last line is "Restored N sessions", with the numbers skipped and failed
+when not zero. Exits 1 when a session failed, or when the settings are
+invalid or name a missing executable, in which case nothing is built.
 .TP
 .B cat-herdr saves
 List the saves kept for 7 days, newest first. With
@@ -580,8 +605,11 @@ reads it, nothing is looked up on the PATH and no words are replaced. Every
 other pane gets a shell, and nothing recorded in a save is run or passed as an
 argument. The preview shows "run" and the executable for such a pane. Without
 .B \-\-programs
-the table has no effect, and neither plain restore nor the dashboard starts a
-program. With it, every listed pane program must be executable or nothing opens.
+a layout restore ignores the table, and neither plain restore nor the
+dashboard starts a program.
+.B cat-herdr restore \-\-all
+is the only other command that uses it. With either, every listed program
+must be executable or nothing opens.
 .PP
 Saved chats marks sessions without chats as "skipped by settings" or
 "rebuilt by settings" according to [restore.sessions]. Use an exact name
@@ -592,10 +620,47 @@ matching prefix.
 .PP
 With no name match, restore.skip_folders marks a session for skipping if
 every pane in every window is in or under one of the listed absolute
-folders. These labels leave restore actions unchanged, including
+folders. These labels leave chat restore unchanged, and also
 .B R
 and
 .BR "cat-herdr restore \-\-layout NAME" .
+.PP
+.B cat-herdr restore \-\-all
+restores a whole save and is the one command that follows these rules and
+starts the programs under [restore.programs] for every session. Each saved
+session is handled in save order. One that is already in tmux is left alone;
+its line says "exists", and adds "1 chat not running" when a chat saved
+in it has stopped, which keeps the save waiting. A skipped session is left
+out. A rebuild command runs word for word, with no shell, as the one pane of
+a new detached session, in the session's first saved pane folder or in the
+home folder when that is not a directory; a session that is gone a second
+later counts as failed. Any other session with saved windows is rebuilt as
+.B \-\-layout NAME \-\-programs
+rebuilds it. A session with chats and no saved windows, or with a chat that
+reopens through a configured launcher, has its chats reopened as plain
+restore reopens them; a launcher session's windows are not rebuilt and its
+line ends "layout not rebuilt (launcher)".
+.PP
+A chat saved twice is opened once and its later copy is listed as dropped. A
+pane that points at a dropped chat, at a chat that is already running, or
+again at a chat already placed opens a shell in its saved folder. The settings
+are checked before anything is built. After that a session that cannot be
+rebuilt is reported with its reason and the others go ahead; a session whose
+build fails after it was created, or one of whose chats does not open, is
+removed again so that a later run can retry it, and a session that existed
+before is never changed. Sessions that already exist are in none of the
+counts of the last line. When nothing of the save is waiting afterwards,
+automatic saves resume.
+.PP
+For example, to bring an editor back with its files, keep a Session.vim in
+the pane's folder and list the editor:
+.PP
+.nf
+[restore.programs]
+nvim = ["/usr/bin/nvim", "\-S"]
+.fi
+.PP
+nvim \-S reloads the Session.vim of the folder it starts in.
 .SS Chat usage
 The selected Claude or Codex chat shows total tokens and any recorded
 percentage of context left. At 64 columns or wider the Agents list also
