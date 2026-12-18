@@ -69,8 +69,8 @@ window:
   "window": "build",
   "layout": "<the window layout exactly as tmux gives it>",
   "panes": [
-    {"folder": "/home/you/project", "command": "zsh"},
-    {"folder": "/home/you/project", "command": "codex", "chat": "codex:<session id>"}
+    {"folder": "/work/project", "command": "zsh"},
+    {"folder": "/work/project", "command": "codex", "chat": "codex:<session id>"}
   ]
 }
 ```
@@ -400,7 +400,11 @@ and consume no billable turn. For Claude, follow the Subscription usage
 section of the Provider Hooks guide to forward the status-line feed.
 Claude subscription readings arrive after Claude Code reports its account
 windows. Until then Cat Herdr shows “awaiting Claude reading”. API-key sessions
-can still supply per-chat context through the same feed.
+can still supply per-chat context through the same feed. When the last Claude
+reading is over five minutes old, Cat Herdr checks the local Claude CLI’s
+`/usage` report in the background. It accepts the all-models weekly figure
+even when the subscription has no session window. A newer status-line
+reading takes priority.
 
 The header shows the age of a reading from 90 seconds and dims the age after
 five minutes. Usage remains visible until its window resets. A reading without

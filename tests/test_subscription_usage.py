@@ -186,6 +186,31 @@ class SubscriptionTests(unittest.TestCase):
         self.assertFalse(quota.claude_path().exists())
         self.assertEqual(session_usage({"source": "cc", "harness_session_id": sid}).remaining, 54)
 
+    def test_stale_claude_feed_refreshes_from_weekly_only_subscription(self):
+        self.opt_in()
+        old = quota.time.time() - 600
+        with patch.object(quota.time, "time", return_value=old):
+            self.feed({"rate_limits": {"five_hour": {"used_percentage": 95},
+                                      "seven_day": {"used_percentage": 51}}})
+        result = ("You are currently using your subscription to power your Claude Code usage\n"
+                  "Current week (all models): 3% used · day 5 of 7 · resets Dec 21 at 12am (Europe/London)\n"
+                  "Current week (Fable): 7% used")
+        path = self.bin / "claude"
+        path.write_text(f"#!{sys.executable}\nimport sys, os\n"
+                        "assert sys.argv[1:3] == ['-p', '/usage'] and 'ANTHROPIC_API_KEY' not in os.environ\n"
+                        "assert os.environ.get('USER') == 'fixture-user'\n"
+                        f"print({json.dumps({'result': result})!r})\n")
+        path.chmod(0o700)
+        collector = quota.SubscriptionUsage()
+        self.addCleanup(collector.close)
+        with patch.dict(os.environ, USER="fixture-user", ANTHROPIC_API_KEY="fixture"):
+            collector.poll()
+            self.wait_until(lambda: not collector.refreshing)
+        self.assertEqual([(w.minutes, w.percent) for w in quota.read_claude()], [(10080, 3)])
+        self.assertEqual(quota.claude_usage(result, 1797611027)["seven_day"]["resets_at"], 1797811200)
+        self.assertEqual(quota.claude_usage("Current week (all models): 51% used", old), {})
+        self.assertEqual(quota.claude_usage(result.replace("3%", "101%"), old), {})
+
     def test_claude_fresh_stale_zero_missing_reset_and_private_schema(self):
         self.opt_in()
         now = int(time.time())

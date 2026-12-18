@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .native import db_path
 
@@ -22,7 +23,7 @@ REFRESH_EVERY = 60
 PROBE_TIMEOUT = 10
 MAX_REPLY_BYTES = 256 * 1024
 CLAUDE_WINDOWS = {"five_hour": 300, "seven_day": 10080}
-CLAUDE_SOURCE = "Claude Code status line"
+CLAUDE_SOURCE = "Claude Code status line or /usage"
 CODEX_SOURCE = "Codex CLI app-server"
 BUCKET_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,47}")
 LOCALE_KEYS = ("LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_TIME",
@@ -232,6 +233,75 @@ def reap(process):
     process.wait()
 
 
+def claude_reset(text, now):
+    match = re.fullmatch(r"([A-Z][a-z]{2}) (\d{1,2}) at (\d{1,2})(?::(\d{2}))?(am|pm) \(([^()\s]+)\)", text)
+    if not match:
+        return None
+    month, day, hour, minute, period, zone = match.groups()
+    try:
+        tz = ZoneInfo(zone)
+        number = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split().index(month) + 1
+        if not 1 <= int(hour) <= 12:
+            return None
+        hour = int(hour) % 12 + (12 if period == "pm" else 0)
+        year = datetime.fromtimestamp(now, tz).year
+        for y in (year, year + 1):
+            reset = datetime(y, number, int(day), hour, int(minute or 0), tzinfo=tz).timestamp()
+            if now < reset <= now + 8 * 86400:
+                return reset
+    except (ValueError, ZoneInfoNotFoundError):
+        return None
+
+
+def claude_usage(result, now):
+    if not isinstance(result, str) or "using your subscription to power your Claude Code usage" not in result:
+        return {}
+    limits = {}
+    for line in result.splitlines():
+        match = re.fullmatch(r"Current (session|week \(all models\)): (\d+(?:\.\d+)?)% used(?: · .*)?", line.strip())
+        if not match:
+            continue
+        label = "five_hour" if match[1] == "session" else "seven_day"
+        reset = claude_reset(line.partition(" · resets ")[2].strip(), now)
+        percent = float(match[2])
+        if percent <= 100:
+            limits[label] = dict(used_percentage=percent, resets_at=reset)
+    return limits
+
+
+def refresh_claude(executable, env, previous, stop):
+    # Without USER the macOS CLI returns per-turn costs instead of subscription windows.
+    if os.environ.get("USER"):
+        env = dict(env, USER=os.environ["USER"])
+    try:
+        with tempfile.TemporaryDirectory(prefix="cat-herdr-claude-", dir="/tmp") as cwd:
+            with subprocess.Popen(
+                [executable, "-p", "/usage", "--output-format", "json", "--setting-sources", "project",
+                 "--strict-mcp-config"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
+            ) as process:
+                try:
+                    with selectors.DefaultSelector() as selector:
+                        selector.register(process.stdout, selectors.EVENT_READ)
+                        deadline = time.monotonic() + PROBE_TIMEOUT
+                        data = bytearray()
+                        while not stop.is_set() and time.monotonic() < deadline and len(data) <= MAX_REPLY_BYTES:
+                            if not selector.select(0.1):
+                                continue
+                            chunk = os.read(process.stdout.fileno(), 8192)
+                            if not chunk:
+                                if process.wait(timeout=0.25) == 0:
+                                    limits = claude_usage(mapping(json.loads(data)).get("result"), time.time())
+                                    if "seven_day" in limits and read_claude() == previous:
+                                        save_claude(limits)
+                                return
+                            data.extend(chunk)
+                finally:
+                    reap(process)
+    except (OSError, subprocess.TimeoutExpired, ValueError, RecursionError):
+        return
+
+
 class SubscriptionUsage:
     def __init__(self):
         self.claude = Provider("awaiting Claude reading")
@@ -242,6 +312,7 @@ class SubscriptionUsage:
         self._refresh_at = 0
         self._route = None
         self._claude_cli = False
+        self._claude_worker = None
 
     def _account_changed(self, account):
         # Keep only a transient fingerprint of the account metadata the CLI reports.
@@ -306,7 +377,12 @@ class SubscriptionUsage:
             return
         self._refresh_at = now + REFRESH_EVERY
         env = child_environment()
-        self._claude_cli = provider_cli("claude", env) is not None
+        self._claude_cli = provider_cli("claude", env)
+        previous = read_claude()
+        if self._claude_cli and previous and all(item.stale(time.time()) for item in previous):
+            self._claude_worker = threading.Thread(target=refresh_claude,
+                                                  args=(self._claude_cli, env, previous, self._stop), daemon=True)
+            self._claude_worker.start()
         executable = provider_cli("codex", env)
         route = executable, env.get("HOME"), env.get("CODEX_HOME"), env.get("XDG_CONFIG_HOME")
         if route != self._route:
@@ -328,12 +404,13 @@ class SubscriptionUsage:
 
     @property
     def refreshing(self):
-        return self._worker is not None and self._worker.is_alive()
+        return any(worker and worker.is_alive() for worker in (self._worker, self._claude_worker))
 
     def close(self):
         self._stop.set()
-        if self._worker is not None:
-            self._worker.join(timeout=0.25)
+        for worker in (self._worker, self._claude_worker):
+            if worker:
+                worker.join(timeout=0.25)
 
     def detail(self, now=None):
         now = time.time() if now is None else now
