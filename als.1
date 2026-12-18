@@ -58,9 +58,11 @@ on the Agents page to open Saved chats, where
 .B S
 saves chats and windows,
 .B r
-reopens chats and
+reopens chats,
 .B R
-previews a saved session's layout.
+previews a saved session's layout and
+.B a
+reviews a restore of the whole save.
 The main view colours session names by attachment. Manage colours names by
 agent status and shows the provider or pane command, name, activity age,
 model and effort, status, tokens, context left and attachment where available.
@@ -464,6 +466,33 @@ For a chat with a configured launcher, use
 on the chat. Other panes open shells in their saved folders even when
 [restore.programs] lists the recorded command.
 .PP
+To restore a whole save, select it, or any session, chat or shell row under
+it, and press
+.BR a .
+The page lists exactly what
+.B cat-herdr restore \-\-all \-n
+prints for that save and changes nothing; Up, Down, PgUp, PgDn, g and G
+scroll it. Press
+.BR Esc ", " b " or " q
+to cancel or
+.B y
+to check the save and settings again and restore every session of it that
+is not in tmux, as
+.B cat-herdr restore \-\-all
+does. Unlike
+.B r
+and
+.BR R ,
+this starts the programs listed under [restore.programs]. A missing or
+changed save stops it, and when the review would now read differently
+nothing is built and the page says the settings changed and asks you to
+press a to review again. A settings error shows the config \-\-check message in place of the
+review. The page then shows the count of sessions restored, skipped and
+failed, with "? explains" when one failed. On a day row or Recent
+transcripts,
+.B a
+asks for a save.
+.PP
 A restored chat reopens with the model, effort and flags it was running with.
 Cat Herdr adds no permission flags or other defaults of its own. To use other
 flags, start your chats through your own launcher, have it mark the tmux pane with
@@ -547,10 +576,17 @@ reads it, nothing is looked up on the PATH and no words are replaced. Every
 other pane gets a shell, and nothing recorded in a save is run or passed as an
 argument. The preview shows "run" and the executable for such a pane. Without
 .B \-\-programs
-a layout restore ignores the table, and neither plain restore nor the
-dashboard starts a program.
+a layout restore ignores the table, and neither plain restore nor
+.B r
+or
+.B R
+on Saved chats starts a program.
 .B cat-herdr restore \-\-all
-is the only other command that uses it. With either, every listed program
+is the only other command that uses it, and
+.B a
+then
+.B y
+on Saved chats runs it for one save. With either, every listed program
 must be executable or nothing opens.
 .PP
 Saved chats marks sessions without chats as "skipped by settings" or
@@ -569,7 +605,9 @@ and
 .PP
 .B cat-herdr restore \-\-all
 restores a whole save and is the one command that follows these rules and
-starts the programs under [restore.programs] for every session. Each saved
+starts the programs under [restore.programs] for every session; the
+.B a
+key on Saved chats does the same after its review. Each saved
 session is handled in save order. One that is already in tmux is left alone;
 its line says "exists", and adds "1 chat not running" when a chat saved
 in it has stopped, which keeps the save waiting. A skipped session is left

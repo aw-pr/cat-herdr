@@ -534,9 +534,9 @@ class SavedChatsPageTests(SavesCase):
         self.week()
         for pane in PANES:
             with self.subTest(pane=pane.__name__):
-                # One row taller than usual, so the first screen of Help still ends with the states.
+                # Two rows taller than usual, so the first screen of Help still ends with the states.
                 frames = self.play(pane, [ord("?"), curses.KEY_NPAGE, ord("s"), 27, 27, ord("s"), ord("?"), ord("s"), 27, 27],
-                                   size=(SIZE[0] + 1, SIZE[1]))
+                                   size=(SIZE[0] + 2, SIZE[1]))
                 agents = " ".join((self.text(frames[1]) + self.text(frames[2])).split())
                 self.assertIn("s Open Saved chats", agents)
                 self.assertNotIn("R List", agents)
@@ -545,7 +545,7 @@ class SavedChatsPageTests(SavesCase):
                 page_help = " ".join(self.text(frames[7]).split())
                 for words in ("r restore the selected chat, tmux session or save", "S save the chats in tmux now",
                               "Esc b q go back to Agents", "no folder the folder it ran in is gone", "no codex codex is not",
-                              "running already open in tmux", "new window"):
+                              "running already open in tmux", "new window", "a review a restore of the whole save"):
                     self.assertIn(words, page_help)
                 self.assertEqual(frames[8][0].split("  ")[0], "Hook Setup")
                 self.assertEqual(frames[9][0].split("  ")[0], "Saved chats Help")

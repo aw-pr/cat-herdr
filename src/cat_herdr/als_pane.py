@@ -249,6 +249,7 @@ SAVED_CHATS_HELP = (
         ("r", "restore the selected chat, tmux session or save (chats only). Press y to confirm"),
         ("D", "choose a destination for one chat"),
         ("R", "preview the selected session's layout. Press y to rebuild it or Esc to cancel"),
+        ("a", "review a restore of the whole save, programs included; see Restore a whole save"),
         ("S", "save the chats in tmux now, along with all windows"),
         ("X", "dismiss a waiting restore, so automatic saves resume"),
         ("A", "open the archive of every chat kept in transcripts, however old"),
@@ -289,10 +290,23 @@ SAVED_CHATS_HELP = (
              "An exact name wins, then the longest prefix ending in *. A rebuild command comes only from "
              "settings, never from a save."),
         ("", "Without a name match, restore.skip_folders marks a session as skipped if every pane is in "
-             "a listed folder or below one. These labels do not change what R does."),
+             "a listed folder or below one. These labels do not change what r or R does; a follows them."),
         ("", "R checks the same save again before creating a detached session. Chats resume once. "
              "Other panes open shells in their saved folders. Recorded programs never run here. "
              "The name must be free and the chats stopped. For a configured launcher, use r on the chat."),
+    )),
+    ("Restore a whole save", (
+        ("a", "on a save or any session, chat or shell under it, list what cat-herdr restore --all -n "
+              "lists for that save. The review changes nothing; ↑↓, PgUp, PgDn, g and G scroll it."),
+        ("y", "check the save and settings again, then restore every session of it that is not in tmux. "
+              "Layouts are rebuilt with their chats, sessions follow [restore.sessions] and skip_folders, "
+              "and the programs listed under [restore.programs] start in their saved folders. r and R never "
+              "start them. When the review would now read differently nothing is built; press a again."),
+        ("", "The line after it counts the sessions restored, skipped and failed. A session fails when its "
+             "folder is gone, a chat in it cannot resume, a program or rebuild command will not start, or "
+             "tmux refuses it. A session made for it is removed again. Press a again to review what is left; "
+             "a session that cannot be rebuilt says why. The save waits until every session is back or "
+             "X dismisses it."),
     )),
     ("The archive", (
         ("", "A lists every interactive Claude Code and Codex chat kept in transcripts, of any age and "
@@ -1336,11 +1350,15 @@ def row_with_fields(label, fields, room):
 
 
 SAVED_CHATS_EMPTY = "No saves yet · S saves the chats in tmux"
-SAVED_CHATS_KEYS = "r restore · S save · R layout · ? Help · Esc back"
-SAVED_CHATS_ARCHIVE_KEYS = "r restore · S save · R layout · A archive · ? Help · Esc back"
-SAVED_CHATS_DESTINATION_KEYS = "r restore · S save · R layout · A archive · D destination · ? Help · Esc back"
+SAVED_CHATS_KEYS = "r restore · a all · S save · R layout · ? Help · Esc back"
+SAVED_CHATS_ARCHIVE_KEYS = "r restore · a all · S save · R layout · A archive · ? Help · Esc back"
+SAVED_CHATS_DESTINATION_KEYS = "r restore · a all · S save · R layout · A archive · D destination · ? Help · Esc back"
 SAVED_CHATS_WIDE_KEYS = SAVED_CHATS_DESTINATION_KEYS + " · ↑↓ move · →← open, close"
 LAYOUT_PROMPT = "Restore layout? y yes · Esc no"
+RESTORE_ALL_PROMPT = "Restore all? y yes · Esc no"
+RESTORE_ALL_SELECT = "Select a save to restore all of it"
+RESTORE_ALL_CHANGED = "Settings changed · press a to review again"
+RESTORE_ALL_FAILURES = (saved.LayoutError, OSError, ValueError, subprocess.SubprocessError, RecursionError)
 ARCHIVE_TITLE = "Saved chats · Archive"
 ARCHIVE_KEYS = "/ filter · D destination · ? Help · Esc back"
 ARCHIVE_WIDE_KEYS = ARCHIVE_KEYS + " · ↑↓ move"
@@ -1577,6 +1595,44 @@ def paint_layout_preview(screen, row, lines, offset, capacity, room):
     screen.addstr(capacity + 3, 0, fit(hint, room), curses.A_DIM)
 
 
+def holding_save(days, row):
+    """(day row, save row) of the save a tree row is part of; None for a day, Recent transcripts or no row."""
+    if not row or row["kind"] in ("day", "transcripts"):
+        return None
+    owner = row["key"][1]
+    return next(((day, save) for day in days if day["kind"] == "day" for save in day["rows"]
+                 if save["key"] == ("save", owner)), None)
+
+
+def restore_all_review(day, save, pane):
+    """The review of restoring a whole save from Saved chats: what restore --all -n prints for it.
+
+    LayoutError when the save has gone or changed, the settings are unfit or live tmux cannot be read.
+    """
+    plan = save["plan"]
+    saved.check_selected_save(plan["history_path"], plan["data"])
+    return dict(title=f"Restore all · {day['text']} {save['text']}", plan=plan,
+                lines=saved.review_lines(saved.review_all(plan["data"], pane)))
+
+
+def paint_restore_all(screen, review, offset, capacity, room):
+    screen.addstr(0, 0, fit(review["title"], room), curses.A_BOLD)
+    screen.addstr(1, 0, fit(RESTORE_ALL_PROMPT, room), curses.A_BOLD)
+    lines = review["lines"]
+    for y, line in enumerate(lines[offset:offset + capacity], 2):
+        screen.addstr(y, 0, fit(line, room))
+    hint = "Nothing changes until y"
+    if len(lines) > capacity:
+        hint += f" · ↑↓ scroll {offset + 1}–{offset + capacity}/{len(lines)}"
+    screen.addstr(capacity + 2, 0, fit(hint, room), curses.A_DIM)
+
+
+def restore_all_message(results):
+    """The summary of a restore of a whole save, and where to read why a session failed."""
+    failed = any(result.outcome == saved.FAILED for result in results)
+    return saved.all_summary(results) + (" · ? explains" if failed else "")
+
+
 def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, help_page, *, pane=None):
     """The Saved chats page, open until a back key. Returns True when the dashboard is to quit.
 
@@ -1587,8 +1643,8 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
     tree = SavedChatsTree()
     sessions = set(sessions)
     message = error = ""
-    asking = choosing = layout = waiting = None
-    layout_offset = 0
+    asking = choosing = layout = waiting = everything = None
+    layout_offset = everything_offset = 0
     if pane is None:
         pane = sys.modules[__name__]
 
@@ -1632,7 +1688,16 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
         capacity = max(1, height - 4 - max(0, len(status_lines) - 1))
         offset = tree.scroll(index, capacity, len(shown))
         screen.erase()
-        if layout:
+        if everything:
+            review_capacity = max(1, height - 3)
+            last = max(0, len(everything["lines"]) - review_capacity)
+            everything_offset = min(last, max(0, everything_offset))
+            can_confirm = room >= len(RESTORE_ALL_PROMPT) and height >= 5
+            if can_confirm:
+                paint_restore_all(screen, everything, everything_offset, review_capacity, room)
+            elif width > 1 and height > 1:
+                screen.addstr(0, 0, fit("Enlarge window · Esc cancel", room), curses.A_BOLD)
+        elif layout:
             row, lines = layout
             last = max(0, len(lines) - capacity)
             layout_offset = min(last, max(0, layout_offset))
@@ -1683,6 +1748,35 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
         error = message = ""
         if key == 3:
             return True
+        if everything:
+            if key == ord("y") and can_confirm:
+                review, everything = everything, None
+                data = review["plan"]["data"]
+                try:
+                    saved.check_selected_save(review["plan"]["history_path"], data)
+                    current = saved.review_lines(saved.review_all(data, pane))
+                    if current == review["lines"]:
+                        if width > 1 and height > 1:
+                            screen.addstr(height - 1, 0, fit("Restoring…", room).ljust(room), curses.A_BOLD)
+                            screen.refresh()
+                        results = saved.restore_all(data, pane)
+                except RESTORE_ALL_FAILURES as failure:
+                    message = f"Cannot restore: {failure}"
+                else:
+                    if current != review["lines"]:
+                        message = RESTORE_ALL_CHANGED
+                    else:
+                        message = restore_all_message(results)
+                        sessions.update(result.name for result in results if result.outcome == saved.RESTORED)
+                        chats = snapshot()
+                        load(False)
+            elif key in (*BACK_KEYS, ord("q")):
+                everything, message = None, "Restore cancelled"
+            elif key in (curses.KEY_UP, ord("k"), curses.KEY_DOWN, ord("j")):
+                everything_offset += -1 if key in (curses.KEY_UP, ord("k")) else 1
+            elif key in PAGE_KEYS:
+                everything_offset = page_offset(key, everything_offset, review_capacity, last)
+            continue
         if layout:
             if key == ord("y") and can_confirm:
                 layout = None
@@ -1757,6 +1851,20 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
                 message, _ = place(row)
                 if message is None:
                     return True
+        elif key == ord("a"):
+            found = holding_save(tree.days, row)
+            if not found:
+                message = RESTORE_ALL_SELECT
+            else:
+                try:
+                    review = restore_all_review(*found, pane)
+                except RESTORE_ALL_FAILURES as failure:
+                    message = f"Cannot restore: {failure}"
+                else:
+                    if review["lines"]:
+                        everything, everything_offset = review, 0
+                    else:
+                        message = "No saved sessions"
         elif key == ord("R"):
             if not row or row["kind"] != "session":
                 message = "Select a saved tmux session to restore its layout"

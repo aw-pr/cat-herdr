@@ -94,8 +94,9 @@ It has no action of its own and adds nothing to the chat count.
 
 Select a session heading and press `R` to preview its layout. Press `Esc` to cancel or `y` to recheck
 the same history file and rebuild that session detached. If the save disappears or changes, reopen
-Saved chats to review the available saves. A new save cannot redirect the restore. The dashboard
-always opens shells for non-chat panes, even with entries in `[restore.programs]`.
+Saved chats to review the available saves. A new save cannot redirect the restore. `R` and `r`
+always open shells for non-chat panes, even with entries in `[restore.programs]`. To restore a whole
+save, with its programs, press `a` instead; see [Restoring a whole save](#restoring-a-whole-save).
 
 Use `cat-herdr restore --layout NAME [--from N] [-n|--dry-run]` with one exact saved session name.
 For example, `cat-herdr restore --layout work --from 2 -n` previews the windows, shell folders and chats in
@@ -138,9 +139,10 @@ arguments, one string each. Use paths that exist on your machine.
   name is one of your keys, letter for letter. Any other name gets a shell, including one that only
   starts with a key or has more text after it. Nothing else in a save, such as arguments, is run or
   passed on.
-- Programs start only with `cat-herdr restore --layout NAME --programs` and with
-  `cat-herdr restore --all`. A layout restore without `--programs` ignores the table. Plain restore,
-  the Saved chats page and the automatic save never start them.
+- Programs start only with `cat-herdr restore --layout NAME --programs`, with
+  `cat-herdr restore --all` and with `y` after `a` on Saved chats. A layout restore without
+  `--programs` ignores the table. Plain restore, `r` and `R` on Saved chats and the automatic save
+  never start them.
 
 `cat-herdr restore --layout NAME --programs -n` previews the session and shows `run` with the
 executable for each pane that would start a program. `cat-herdr config --check` rejects a value that
@@ -155,7 +157,8 @@ second of starting, the restore stops and leaves the windows it created in place
 Saved chats can mark sessions without chats as `skipped by settings` or `rebuilt by settings`.
 Both settings default to empty. The labels show what your rules select. They do not run commands
 or change `r`, `R`, `cat-herdr restore` or `cat-herdr restore --layout NAME`. Only
-`cat-herdr restore --all` follows them; see [Restoring a whole save](#restoring-a-whole-save).
+`cat-herdr restore --all` and the `a` key on Saved chats follow them; see
+[Restoring a whole save](#restoring-a-whole-save).
 A skipped session
 is also left out of what a waiting save waits for after a reboot; see the section on that below.
 
@@ -201,6 +204,18 @@ cat-herdr restore --all
 `-n` or `--dry-run` prints the review and changes nothing. Without it the command acts at once. Add
 `--from N` for save N of `cat-herdr saves`. It takes no names, `--layout`, `--programs`, `--from-disk`
 or `--pick`.
+
+On Saved chats, beside `r` and `R`, the `a` key does the same for the save that holds the selected
+row: the save itself or any session, chat or shell row under it. It opens a page titled
+`Restore all ·` and the save's time, listing exactly the lines `cat-herdr restore --all -n` prints
+for that save, and changes nothing. Up, Down, `PgUp`, `PgDn`, `g` and `G` scroll it. `Esc`, `b` or
+`q` cancels. `y` checks the save and the settings again and then restores it, starting the programs
+under `[restore.programs]`; `r` and `R` never start them. A missing or changed save stops it, and when
+the review would now read differently nothing is built and the page says
+`Settings changed · press a to review again`. A settings error shows the `config --check` message in
+place of the review. Afterwards the page shows the summary line described below, followed by
+`· ? explains` when a session failed. On a day row or `Recent transcripts`, `a` asks you to select a
+save.
 
 Each saved session gets one line in the review, in save order, and is handled by the first row that
 fits it:

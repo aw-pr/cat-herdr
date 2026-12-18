@@ -2324,11 +2324,17 @@ def layout_preview(windows):
             yield f"    {action}  {folder}"
 
 
+def check_selected_save(history_path, data):
+    """LayoutError unless the dated save picked in Saved chats is still there and unchanged."""
+    if load_save(history_path) != data:
+        raise LayoutError("Selected save missing or changed. Reopen Saved chats.")
+
+
 def run_layout(name, data, dry_run, pane, programs=False, *, history_path=None):
     """Validate and optionally build the selected layout. A browser selection pins one dated copy."""
     def check_source():
-        if history_path is not None and load_save(history_path) != data:
-            raise LayoutError("Selected save missing or changed. Reopen Saved chats.")
+        if history_path is not None:
+            check_selected_save(history_path, data)
 
     building = False
     try:
@@ -2488,6 +2494,11 @@ def review_all(data, pane):
     live = all_live(data, pane)
     steps = [all_step(name, action, data, settings, live) for name, action in session_actions(data, settings).items()]
     return [step for step in steps if step]
+
+
+def review_lines(steps):
+    """The lines cat-herdr restore --all -n prints for these steps."""
+    return [line for step in steps for line in step.lines]
 
 
 def session_alive(session):
@@ -2667,8 +2678,8 @@ def restore_all_command(data, dry_run, pane):
     try:
         if dry_run:
             listed = review_all(data, pane)
-            for step in listed:
-                show(step)
+            if listed:
+                print("\n".join(review_lines(listed)), flush=True)
         else:
             listed = restore_all(data, pane, show)
     except LayoutError as error:
