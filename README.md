@@ -111,14 +111,16 @@ The tables below list the same keys.
 | `Enter` | Jump to the chat's tmux pane, reopen a chat without a pane, or toggle the selected repo heading. |
 | `→` `l`, `←` `h` | Show or hide the live tmux preview. |
 | `n` | Open the chat in a new split beside the dashboard. |
-| `N` | Open all or selected live agents in a new tiled tmux session. |
+| `N` | Open all or selected live agents in tiled tmux windows. |
 | `m` | Manage tmux sessions, starting on the chat's session. |
 | `u` | Show or hide chats without a tmux pane. |
 | `t` | On Agents, group chats by repo in a tree, or return to the flat list. |
 
 **Open several agents together.** On Agents, press `Shift+N` then `Enter` for all live tmux agents. To pick a few, press `a` to clear the list, move with the arrows or `j` and `k`, and press Space to mark each one. Enter opens the selection. Esc cancels.
 
-The new `ch-agents` session shows up to six tiles per window and adds windows as needed. If that name is taken, Cat Herdr uses `ch-agents-2`, then `ch-agents-3`, and so on. Each tile attaches to an existing tmux session, so agents that already share a session share a tile. Closing the group leaves the original sessions running. Chats without a live tmux pane stay out of the picker.
+Inside tmux, Cat Herdr leaves the dashboard window in place and adds numbered windows to the same session. Ten sessions open as six tiles in `Agents 1/2` and four in `Agents 2/2`. Use your tmux prefix then `n` or `p` to move between them, or prefix then `w` to choose any window. The session keeps its existing prefix and bindings.
+
+Each tile attaches to an existing tmux session. Agents in the same session share a tile. Deselect agents running directly in the dashboard’s own session to avoid nesting it inside itself. Chats without a live tmux pane stay out of the picker. Closing the tiled windows leaves the original sessions running. Outside tmux, Cat Herdr creates a new `ch-agents` session with a numbered suffix if needed.
 
 Shortcut labels belong to headings. On flat Agents, `[1]` on the Agents heading
 selects the first listed chat; live run headings are numbered after it. Tree

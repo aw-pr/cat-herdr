@@ -50,7 +50,7 @@ class AgentGroupTests(unittest.TestCase):
         _, launch, _ = self.play([10])
         self.assertEqual(len(launch.call_args.args[1]), 6)
 
-    def test_live_clients_overflow_and_name_collision(self):
+    def live_server(self):
         home = self.enterContext(tempfile.TemporaryDirectory(dir="/tmp"))
         socket = home + "/socket"
         self.enterContext(patch.dict(os.environ, dict(HOME=home, TERM="xterm-256color",
@@ -67,6 +67,42 @@ class AgentGroupTests(unittest.TestCase):
             source["socket"] = socket
             source["pane"] = tm("new-session", "-dP", "-F", "#{pane_id}", "-s", source["session"],
                                 "/bin/sleep", "60")
+        return tm, socket
+
+    def test_overflow_stays_in_view_and_failure_preserves_existing_windows(self):
+        tm, socket = self.live_server()
+        caller = tm("new-session", "-dP", "-F", "#{pane_id}", "-s", "view", "/bin/sleep", "60")
+        tm("set-option", "-t", "view", "prefix", "C-M-a")
+        tm("new-window", "-d", "-t", "view:3", "-n", "keep", "/bin/sleep", "60")
+        panes = [r["tmux"] for r in self.rows]
+        self.enterContext(patch.dict(os.environ, TMUX=socket + ",1,0", TMUX_PANE=caller))
+        self.enterContext(patch.object(pane, "caller_client", return_value="/dev/test"))
+
+        def windows():
+            return tm("list-windows", "-t", "view", "-F",
+                      "#{window_index} #{window_name} #{window_panes}").splitlines()
+
+        before = windows()
+        self.assertIn("Already in view", pane.tile_agent_sessions(self.screen, [dict(panes[0], session="view")]))
+        launch = subprocess.run
+
+        def fail_split(argv, **kwargs):
+            if "split-window" in argv:
+                raise subprocess.CalledProcessError(1, argv)
+            return launch(argv, **kwargs)
+
+        with patch.object(subprocess, "run", side_effect=fail_split):
+            self.assertIn("Could not open", pane.tile_agent_sessions(self.screen, panes))
+        self.assertEqual(windows(), before)
+        self.assertEqual(pane.tile_agent_sessions(self.screen, panes), "")
+        self.assertEqual(windows(), before + ["4 Agents 1/2 6", "5 Agents 2/2 1"])
+        self.assertEqual(tm("display-message", "-pt", "view", "#{prefix} #{window_name}"), "C-M-a Agents 1/2")
+        tm("next-window", "-t", "view")
+        self.assertEqual(tm("display-message", "-pt", "view", "#{window_name}"), "Agents 2/2")
+        self.assertNotIn("ch-agents-2", tm("list-sessions", "-F", "#{session_name}").splitlines())
+
+    def test_live_clients_overflow_and_name_collision(self):
+        tm, _ = self.live_server()
         with patch.object(pane, "attach_here", return_value="") as attach:
             self.assertEqual(pane.tile_agent_sessions(self.screen, [r["tmux"] for r in self.rows]), "")
         host = attach.call_args.args[1]

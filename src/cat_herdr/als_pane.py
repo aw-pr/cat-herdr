@@ -354,7 +354,7 @@ AGENTS_HELP = (
     ("Preview and sessions", (
         ("→ l  ← h", "show or hide the live tmux preview"),
         ("n", "open the chat in a new split beside the dashboard"),
-        ("N", "open live agents together in a new tmux session. Space toggles a row, a toggles all, Enter opens"),
+        ("N", "open live agents in tiled windows. Space toggles a row, a toggles all, Enter opens"),
         ("m", "open Manage Sessions, starting on the chat's session"),
         SUBSCRIPTION_HELP,
     )),
@@ -2159,7 +2159,8 @@ def choose_agents(screen, rows):
             toggle = "clear" if len(selected) == len(rows) else "all"
             screen.addstr(height - 2, 0, fit(f"Space:toggle  a:{toggle}  ↑↓:move", room), curses.A_DIM)
             action = "Enter:open" if selected else "Select agents"
-            screen.addstr(height - 1, 0, fit(f"{action}  Esc:cancel", room), curses.A_BOLD)
+            hint = "  prefix n/p:next/previous window" if len(sessions) > AGENTS_PER_WINDOW else ""
+            screen.addstr(height - 1, 0, fit(f"{action}  Esc:cancel{hint}", room), curses.A_BOLD)
         elif width > 1:
             screen.addstr(0, 0, fit("Resize or Esc", room))
         screen.refresh()
@@ -2207,36 +2208,50 @@ def tile_agent_sessions(screen, panes):
         tty = caller_client(tmux, caller) if tmux else None
         if not tty:
             return "Attach to the dashboard to open agents"
-    height, width = screen.getmaxyx()
-    names = set(output(*tmux, "list-sessions", "-F", "#{session_name}").splitlines())
-    name = "ch-agents"
-    if name in names:
-        name = saved.numbered_name({"tmux_session": name}, names, {})
+    windows = []
     host = None
+    count = 1 + (len(panes) - 1) // AGENTS_PER_WINDOW
 
     def run(*args):
         return subprocess.run([*tmux, *args], capture_output=True, text=True, check=True).stdout.strip()
 
     try:
+        if caller:
+            host, session = run("display-message", "-pt", caller, "#{session_id} #{session_name}").split(" ", 1)
+            if any(p["session"] == session for p in panes):
+                return f"Already in {session}. Deselect its agents to avoid nesting it inside itself"
+            # Append beyond the highest index so gaps never scatter a group across existing windows.
+            indices = run("list-windows", "-t", host, "-F", "#{window_index}")
+            start = max(map(int, indices.splitlines())) + 1
         for i, pane in enumerate(panes):
             client = nested_attach(["tmux", "-S", pane["socket"]], pane["pane"])
-            if i == 0:
-                host, first = run("new-session", "-dP", "-F", "#{session_id} #{window_id}",
-                                  "-s", name, "-x", str(width), "-y", str(height), *client).split()
-                target = first
-            elif i % AGENTS_PER_WINDOW == 0:
-                target = run("new-window", "-dP", "-F", "#{window_id}", "-t", host + ":", *client)
+            if i % AGENTS_PER_WINDOW == 0:
+                title = f"Agents {len(windows) + 1}/{count}"
+                if not host:
+                    height, width = screen.getmaxyx()
+                    names = set(run("list-sessions", "-F", "#{session_name}").splitlines())
+                    name = "ch-agents"
+                    if name in names:
+                        name = saved.numbered_name({"tmux_session": name}, names, {})
+                    host, target = run("new-session", "-dP", "-F", "#{session_id} #{window_id}",
+                                       "-s", name, "-n", title, "-x", str(width), "-y", str(height), *client).split()
+                else:
+                    destination = f"{host}:{start + len(windows)}" if caller else host + ":"
+                    target = run("new-window", "-dP", "-F", "#{window_id}", "-t", destination, "-n", title, *client)
+                windows.append(target)
             else:
                 run("split-window", "-d", "-t", target, *client)
                 run("select-layout", "-t", target, "tiled")
-        run("select-window", "-t", first)
+        run("select-window", "-t", f"{host}:{windows[0]}")
         if caller:
-            run("switch-client", "-c", tty, "-t", host)
             return ""
         error = attach_here(tmux, host)
     except (OSError, subprocess.CalledProcessError, ValueError):
-        error = "Could not open agent session. Check pane sizes and try again"
-    if error and host:
+        error = "Could not open agent windows. Check pane sizes and try again"
+    if error and caller:
+        for window in reversed(windows):
+            output(*tmux, "kill-window", "-t", window)
+    elif error and host:
         output(*tmux, "kill-session", "-t", host)
     return error
 

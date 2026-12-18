@@ -342,7 +342,10 @@ Open a chat in a new split beside the dashboard.
 .B N
 Open a picker with every live tmux agent selected.
 Use Space to toggle a row, a to clear or select all, Enter to open, or Esc to cancel.
-The new ch-agents session shows up to six live sessions per tiled window.
+Inside tmux, the dashboard stays in its window and new numbered windows
+open in the current session, with up to six tiles each.
+Use prefix n and prefix p to move between windows, or prefix w to choose.
+Outside tmux, Cat Herdr creates a new ch-agents session.
 Agents in the same session share one tile.
 .TP
 .B m
