@@ -24,7 +24,8 @@ MARK = "@cat-herdr-chat"
 LAUNCHER_MARK = "@cat-herdr-launcher"
 LAUNCHER_MARK_VALUE = re.compile(r"[A-Za-z0-9_]{1,16}")
 PROGRAMS = {"claude": "claude", "codex": "codex"}
-ROLLOUT_NAME = re.compile(r"-([0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})\.jsonl$")
+THREAD_ID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
+ROLLOUT_NAME = re.compile(r"-(" + THREAD_ID.pattern + r")\.jsonl$")
 LAUNCH_FLAGS = {
     "claude": dict(
         valued=("--model", "--effort", "--permission-mode", "--add-dir"),
@@ -138,11 +139,14 @@ def claude_registry(pane):
 
 
 def resume_id(args):
-    """The session id after `resume` on a Codex command line, "" when there is none."""
+    """The thread id after `resume` on a Codex command line, "" when there is none.
+
+    Options and their values may come before the id, so only a word shaped like a thread id counts.
+    """
     words = [word for word in args if isinstance(word, str)] if isinstance(args, (list, tuple)) else []
     if "resume" not in words:
         return ""
-    return next((found for word in words[words.index("resume") + 1:] if (found := native.identifier(word))), "")
+    return next((word for word in words[words.index("resume") + 1:] if THREAD_ID.fullmatch(word)), "")
 
 
 def tmux_server(pane):
