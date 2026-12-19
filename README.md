@@ -115,6 +115,7 @@ The tables below list the same keys.
 | `m` | Manage tmux sessions, starting on the chat's session. |
 | `u` | Show or hide chats without a tmux pane. |
 | `t` | On Agents, group chats by repo in a tree, or return to the flat list. |
+| `-` `+` | Fold every repo heading and run, or unfold every heading and live run. Finished runs stay folded. |
 
 **Open several agents together.** On Agents, press `Shift+N` then `Enter` for all live tmux agents. To pick a few, press `a` to clear the list, move with the arrows or `j` and `k`, and press Space to mark each one. Enter opens the selection. Esc cancels.
 
@@ -318,6 +319,7 @@ its Help leave them out.
 | --- | --- |
 | `r` | Open Runs for live and finished runs. Press `r` in Runs to return to Agents. |
 | `t` on Runs | Switch between the flat list and the repo tree. |
+| `-` `+` on Runs | Fold every repo heading and run, or unfold every heading and live run. |
 | `a` | Open Alerts for outstanding escalations. Press `a` in Alerts to return to Agents. |
 | `o` | Open Notices from Autometta. Press `o` in Notices to return to Agents. |
 | `Enter` on a run | Toggle its cards beneath it. `←` or `h` folds the cards onto the run. In the tree, `→` or `l` opens the cards, and `←` on a folded run returns to its repo heading. |

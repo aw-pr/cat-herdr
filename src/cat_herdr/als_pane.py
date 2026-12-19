@@ -190,6 +190,7 @@ NUMBERED_JUMP_HELP = ("Move by more than one row", (
 NODE_HELP = ("Node shortcuts", (
     ("1–9  0", "jump to a heading; a run opens its cards. Press its number again to fold. 0 selects node ten."),
     ("10g", "select node ten. Use a count and lowercase g for any node"),
+    ("-  +", "fold every repo heading and run, or unfold every heading and live run. Finished runs stay folded"),
 ))
 VIEW_HELP = (("a", "open Alerts", True), ("o", "open Notices", True))
 SUBSCRIPTION_HELP = ("U", "open subscription usage details when enabled in Settings")
@@ -4297,6 +4298,29 @@ def unfold_new_live_runs(pages, records, expanded, seen_live):
     return live
 
 
+def fold_all(tree, expanded, pages, records, row, section, *, opening):
+    """Open or close every repo heading and run at once.
+
+    Opening unfolds the live runs only: a finished run's cards are read when it is opened, and
+    there can be hundreds of them. Returns the row to select when closing hides the selected one."""
+    if opening:
+        tree.closed.clear()
+        expanded.update(ident for ident in (run_ident(records, run) for run in pages["runs"]) if ident[0])
+        return None
+    expanded.clear()
+    if tree.active:
+        tree.closed.update(tree.first)
+    if row is None or section == "repo_group":
+        return None
+    if tree.active and row["key"] in tree.parents:
+        return tree.parents[row["key"]]
+    ident = row_run(records, row, section)
+    if ident is None or section in ("runs", "finished"):
+        return None
+    return next((run["key"] for run in pages["runs"] + pages.get("finished", [])
+                 if run_ident(records, run) == ident), None)
+
+
 def run_expanded(pages, record):
     ident = record.get("repo"), record.get("run_id")
     return any(card["target"][:2] == ident for card in pages.get("tree", ()))
@@ -5282,6 +5306,13 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 if ident:
                     runs_repo_tree.closed.discard(runs_repo_tree.heading(ident[0]))
             message = ""
+        elif page in LIST_PAGES and key in (ord("-"), ord("+"), ord("=")):
+            landing = fold_all(current_repo_tree, expanded, pages, records, rows[selected] if rows else None,
+                               section, opening=key != ord("-"))
+            if landing is not None:
+                cursors[page] = landing
+            message = ""
+            refresh_at = 0
         elif page == "agents" and key == ord("u"):
             show_without_tmux = not show_without_tmux
             message = ""

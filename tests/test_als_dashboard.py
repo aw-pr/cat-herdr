@@ -3658,6 +3658,45 @@ class DashboardTests(unittest.TestCase):
                 self.assertIn("done", selected[16])
                 self.assertIn("done", selected[19])
 
+    def test_minus_folds_everything_and_plus_unfolds_headings_and_live_runs(self):
+        keys = [ord(key) for key in "rtj-+tjj-+=-" "r" "+-g"]
+        for pane in (als_pane, packaged_pane):
+            with self.subTest(module=pane.__name__):
+                with tempfile.TemporaryDirectory() as state, patch.dict(os.environ, {"XDG_STATE_HOME": state}):
+                    frames, _, _ = replay_runs(pane, keys)
+
+                def shows(frame, text):
+                    return any(text in line for line in frame.values())
+
+                tree_shut, tree_open = frames[4], frames[5]
+                self.assertTrue(shows(tree_shut, "▸ [1] archive") and shows(tree_shut, "▸ [2] project"))
+                self.assertFalse(shows(tree_shut, "2 cards"))
+                # The selected finished run is hidden, so its heading takes the selection.
+                self.assertIn("▸ [2] project", chosen(tree_shut))
+                self.assertTrue(shows(tree_open, "▾ [1] archive") and shows(tree_open, "▾ [2] project"))
+                self.assertIn("▾ [2] project", chosen(tree_open))
+                # Only the live run's cards open: finished runs stay folded.
+                self.assertTrue(shows(tree_open, "01-a") and shows(tree_open, "02-b"))
+                self.assertEqual(sum("0" in line and "-" in line and ("01-a" in line or "02-b" in line)
+                                     for line in tree_open.values()), 2)
+
+                on_card, flat_shut, flat_open = frames[8], frames[9], frames[10]
+                self.assertIn("02-b", chosen(on_card))
+                self.assertFalse(shows(flat_shut, "01-a"))
+                self.assertIn("[1] project", chosen(flat_shut))
+                self.assertTrue(shows(flat_open, "01-a"))
+                self.assertIn("[1] project", chosen(flat_open))
+                self.assertTrue(shows(frames[11], "01-a"))
+                self.assertFalse(shows(frames[12], "01-a"))
+
+                agents_open, agents_shut = frames[14], frames[15]
+                self.assertTrue(agents_open[0].startswith("AGENTS"))
+                self.assertTrue(shows(agents_open, "01-a"))
+                self.assertFalse(shows(agents_shut, "01-a"))
+                for page in ("agents", "runs"):
+                    rows = pane.help_rows(pane.PAGE_HELP[page], 80, True)
+                    self.assertIn("-  +", [row[0][1] for row in rows if len(row) == 2])
+
     def test_runs_help_describes_the_tree_and_no_cards_page_or_dashboard(self):
         for pane in (als_pane, packaged_pane):
             with self.subTest(module=pane.__name__):

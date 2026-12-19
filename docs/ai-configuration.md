@@ -407,6 +407,8 @@ first, then finished runs newest first. Each run shows its card name or count.
 | --- | --- |
 | `t` | Return to the flat list. |
 | `Enter` | Toggle the selected repo or run, or open the selected card. |
+| `-` | Fold every repo and run. The selection moves to the heading of the row it was on. |
+| `+` or `=` | Unfold every repo and every live run. Finished runs stay folded. |
 | Left | Fold the selected repo or run. On a folded run, select its repo heading. |
 | Right | Open the selected repo or run. On an open repo, select its first run. |
 | `1`–`9`, `0` | Jump to a numbered repo heading. |
