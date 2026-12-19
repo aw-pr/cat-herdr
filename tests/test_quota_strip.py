@@ -57,6 +57,14 @@ class QuotaStrip(unittest.TestCase):
         pace = 1 << 26
         self.assertIn((" 1d 6h", pace | FILL), self.header(palette=dict(PALETTE, pace=pace)))
 
+    def test_a_gap_smaller_than_a_cell_still_shows_one_cell(self):
+        self.write("codex.json", reading(("primary", "Weekly", 2 * DAY + 2 * HOUR, 65)))
+        self.assertEqual(self.header()[3:6], [(" 65% 2d", BLUE | FILL), (" ", GREEN | FILL | DIM), ("2h  ", 0)])
+        self.write("codex.json", reading(("primary", "Weekly", 2 * DAY + 8 * HOUR, 70)))
+        self.assertEqual(self.header()[3:6], [(" 70% 2d", ORANGE | FILL), (" ", RED | FILL | BOLD), ("8h  ", 0)])
+        self.write("codex.json", reading(("primary", "Weekly", 2 * DAY + 8 * HOUR, 67.5)))
+        self.assertEqual(self.header()[3:5], [(" 68% 2d ", BLUE | FILL), ("8h  ", 0)])
+
     def test_weekly_window_ahead_of_the_week_fills_the_gap_in_red(self):
         self.write("codex.json", reading(("primary", "Weekly", 6 * DAY, 50)))
         self.assertEqual(self.header(), [

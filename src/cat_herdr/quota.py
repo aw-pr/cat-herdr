@@ -15,6 +15,7 @@ MAX_WINDOWS = 6
 STALE_AFTER = 15 * 60
 WEEK = 7 * 86400
 BAR_CELLS = 12
+PACE_VISIBLE = 0.02
 UNPRINTABLE = re.compile(r"[^\x20-\x7e]")
 
 
@@ -119,6 +120,9 @@ def bar_spans(window, palette, now, dim=0):
         else:
             gap = palette.get("pace", palette.get(curses.COLOR_GREEN, 0) | curses.A_DIM) | curses.A_REVERSE
         filled, gap_end = min(filled, paced), max(filled, paced)
+        # A gap too small for a whole cell still gets one, so being slightly ahead or behind shows.
+        if filled == gap_end and filled and abs(used - elapsed) >= PACE_VISIBLE:
+            filled -= 1
     text = f"{shown}% {time_left(window.reset - now)}".center(BAR_CELLS)[:BAR_CELLS]
     spans = [("▕", dim)]
     for start, end, style in ((0, filled, fill), (filled, gap_end, gap), (gap_end, BAR_CELLS, 0)):
