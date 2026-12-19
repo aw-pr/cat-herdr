@@ -200,7 +200,8 @@ CARD_COLUMNS_HELP = ("Card columns", (
     ("tokens", "total tokens so far, cache included, across every attempt"),
     ("est", "uncached tokens spent against the estimate: the median spend of earlier worker and "
             "verifier runs in this repo. Over 100% is over estimate."),
-    ("", "As the pane narrows, model names can shorten to their family and effort. "
+    ("", "As the pane narrows, the words try and est go first, so the figures stay. "
+         "Then model names can shorten to their family and effort. "
          "Accounting columns give way before the seats. When only one seat fits, the active seat takes priority. "
          "A shared seat column marks worker values W and verifier values V."),
     ("", "The selected card's detail shows the full models, attempts, tokens, percentage of estimate and objective."),
@@ -3499,9 +3500,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             starts.append(2 + run_indent)
         return starts
 
-    # One column header and its dotted rule serve every unfolded run's cards.
-    furniture = 2 * bool(pages.get("tree")) + sum(len(rules_after(i)) for i in range(len(rows)))
-    # When the live runs themselves cannot fit with them, the run detail, headers and
+    furniture = sum(len(rules_after(i)) for i in range(len(rows)))
+    # When the live runs themselves cannot fit with them, the run detail and
     # rules give way; other sections may scroll, so moving between rows never toggles them.
     needed = sum((group[1] if group is live_runs else 1) + bool(group[0]) for group in groups if group[1])
     everything = sum(count + bool(label) for label, count in groups if count)
@@ -3509,7 +3509,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     previewable = bool(window and window["windows"] and width > 1)
 
     def list_room(cap):
-        """Lines the list takes under a cap, and whether its rules and card header give way."""
+        """Lines the list takes under a cap, and whether its rules give way."""
         bare = cap - furniture < needed
         return max(minimum, min(everything + (0 if bare else furniture), cap)), bare
 
@@ -3657,7 +3657,6 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     orch_names = [row["name"] for row in rows if row.get("run") is not None]
     shared_layout = card_layout(tree_cards, {card["id"]: card.get("live") for card in tree_cards},
                                 card_width, stage_names=orch_names)
-    header_drawn = False
 
     def faint_rules(i, y):
         for x in () if plain else rules_after(i):
@@ -3674,11 +3673,6 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         right_edge = row_end(i)
         room = right_edge - 2
         in_card_table = in_run(i)
-        if in_card_table and tree_cards and not header_drawn and not plain:
-            header_drawn = True
-            if y + 1 < height - 1 and width > 5:
-                paint_card_header(screen, y, card_x, shared_layout, card_width)
-            y += 2
         hits[y] = i
         if i in marks:
             marker_x, marker = marks[i]
@@ -3926,6 +3920,9 @@ RIGHT_ALIGNED = {"try", "tokens", "est"}
 CARD_SEATS = ("worker", "verifier")
 CARD_ACCOUNTING = ("est", "tokens")
 CARD_INDENT = 4  # marker, space, symbol, space
+# The words that say what a figure is, written in its cell: (before, after).
+# As the pane narrows they give way in this order, before any figure does.
+CARD_LABELS = {"try": ("try ", ""), "est": ("", " est")}
 
 
 def card_status(card, live=None):
@@ -3963,9 +3960,20 @@ def seat_states(card, live=None):
 
 
 class CardLayout(list):
-    def __init__(self, columns, *, compact=False):
+    def __init__(self, columns, *, compact=False, labelled=()):
         super().__init__(columns)
         self.compact = compact
+        self.labelled = frozenset(labelled)
+
+
+def labelled_cells(cells, columns=CARD_LABELS):
+    """The cells with each known figure's label written beside it, for the named columns."""
+    named = dict(cells)
+    for column in columns:
+        before, after = CARD_LABELS[column]
+        if cells[column] != UNKNOWN_FIGURE:
+            named[column] = before + cells[column] + after
+    return named
 
 
 def preferred_card_seat(cells, live):
@@ -3986,12 +3994,15 @@ def card_layout(cards, live, width, *, stage_names=()):
     """Share column widths and label style across every unfolded run at this pane width."""
     cells = [card_cells(card, live.get(card["id"])) for card in cards]
     roles = [live.get(card["id"]) for card in cards]
-    widths = {column: max([len(column)] + [sum(map(cell_width, cell[column])) for cell in cells])
+    widths = {column: max([1] + [sum(map(cell_width, cell[column])) for cell in cells])
               for column in CARD_COLUMNS}
+    bare = {column: widths[column] for column in CARD_LABELS}
+    labelled = list(CARD_LABELS)
+    for column in CARD_LABELS:
+        widths[column] = max([1] + [sum(map(cell_width, labelled_cells(cell)[column])) for cell in cells])
     shown = [column for column in CARD_COLUMNS
              if column not in CARD_SEATS or any(cell[column] for cell in cells)]
     stage_goal = widths["stage"]
-    widths["stage"] = min(stage_goal, 30)
     gap = 2
     compact = False
 
@@ -4001,8 +4012,15 @@ def card_layout(cards, live, width, *, stage_names=()):
     def measure_seats():
         models = [card_model_cells(cell, role, compact) for cell, role in zip(cells, roles)]
         for column in (*CARD_SEATS, "seat"):
-            widths[column] = max([len(column)] + [sum(map(cell_width, model[column])) for model in models])
+            widths[column] = max([1] + [sum(map(cell_width, model[column])) for model in models])
 
+    # A label gives way before any figure, model or stage name does.
+    widest_name = max((sum(map(cell_width, printable(name))) for name in stage_names), default=0)
+    widths["stage"] = max(stage_goal, min(widest_name, 30))
+    while labelled and span() > width:
+        column = labelled.pop(0)
+        widths[column] = bare[column]
+    widths["stage"] = min(stage_goal, 30)
     if span() > width:
         for column in (*CARD_ACCOUNTING, "try"):
             if not any(cell[column] != UNKNOWN_FIGURE for cell in cells):
@@ -4030,14 +4048,13 @@ def card_layout(cards, live, width, *, stage_names=()):
         if span() > width and column in shown:
             shown.remove(column)
 
-    widest_name = max((sum(map(cell_width, printable(name))) for name in stage_names), default=0)
     stage_goal = max(stage_goal, min(widest_name, 30))
     widths["stage"] = max(1, min(stage_goal, widths["stage"] + width - span()))
     layout, x = [], CARD_INDENT
     for column in shown:
         layout.append((column, x, widths[column]))
         x += widths[column] + gap
-    return CardLayout(layout, compact=compact)
+    return CardLayout(layout, compact=compact, labelled=labelled)
 
 
 def aligned(column, text, size):
@@ -4057,34 +4074,27 @@ def edge_card_columns(layout, room, card, live):
             start = seats[0][1]
             if label and start + width <= room:
                 columns = [(column, x, size) for column, x, size in columns if x < start]
-                return CardLayout([*columns, ("seat", start, width)], compact=True)
-    return CardLayout(columns, compact=layout.compact)
+                return CardLayout([*columns, ("seat", start, width)], compact=True, labelled=layout.labelled)
+    return CardLayout(columns, compact=layout.compact, labelled=layout.labelled)
 
 
-def card_header_text(layout):
-    line = ""
-    for column, x, size in layout:
-        line = line.ljust(x) + aligned(column, column, size)
-    return line
+def shown_card_cells(card, live, layout):
+    """A card's cells as this layout writes them: labelled figures, and models as short as it needs."""
+    cells = card_cells(card, live)
+    shown = labelled_cells(cells, layout.labelled)
+    shown.update(card_model_cells(cells, live, layout.compact))
+    return shown
 
 
 def card_row_text(card, marker, width, live=None, layout=None):
     if layout is None:
         layout = card_layout([card], {card["id"]: live}, width)
-    cells = card_cells(card, live)
-    cells.update(card_model_cells(cells, live, layout.compact))
+    cells = shown_card_cells(card, live, layout)
     line = f"{marker} {card_status(card, live)[1]} "
     for column, x, size in layout:
         gap = x - sum(map(cell_width, line))
         line += " " * max(0, gap) + aligned(column, cells[column], size)
     return line.rstrip()
-
-
-def paint_card_header(screen, y, x, layout, room):
-    """The column names over a run's cards and a soft dotted rule beneath them."""
-    screen.addstr(y, x, fit(card_header_text(layout), room), curses.A_DIM)
-    table = layout[-1][1] + layout[-1][2] if layout else room
-    screen.addstr(y + 1, x, "┄" * max(0, min(room, table)), curses.A_DIM)
 
 
 def paint_card_row(screen, y, x, card, marker, room, live, layout, palette, emphasis, hint=""):
@@ -4096,7 +4106,8 @@ def paint_card_row(screen, y, x, card, marker, room, live, layout, palette, emph
     worker, verifier = seat_states(card, live)
     inks = dict(status=palette.get(colour, 0), worker=seat_ink[worker], verifier=seat_ink[verifier])
     inks["seat"] = inks.get(preferred_card_seat(cells, live), 0)
-    cells.update(card_model_cells(cells, live, layout.compact))
+    figures = cells
+    cells = shown_card_cells(card, live, layout)
     text = fit(card_row_text(card, marker, room, live, layout), room)
     screen.addstr(y, x, text, emphasis)
     if room > 3:
@@ -4106,6 +4117,13 @@ def paint_card_row(screen, y, x, card, marker, room, live, layout, palette, emph
             cell = fit(aligned(column, cells[column], size), room - cx).rstrip()
             if cell:
                 screen.addstr(y, x + cx, cell, inks[column] | emphasis)
+        if column in layout.labelled and figures[column] != UNKNOWN_FIGURE and cx + size <= room:
+            before, after = (word.strip() for word in CARD_LABELS[column])
+            end = x + cx + size
+            if before:
+                screen.addstr(y, end - sum(map(cell_width, cells[column])), before, curses.A_DIM | emphasis)
+            if after:
+                screen.addstr(y, end - len(after), after, curses.A_DIM | emphasis)
     if hint:
         hint_x = sum(map(cell_width, text)) + 2
         if hint_x + len(hint) <= room:

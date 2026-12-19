@@ -28,10 +28,10 @@ from src.cat_herdr.als_pane import (OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_
                                     AgentRepoTree, RunRepoTree, SEAT_ACTIVITY_HELP, agent_list, agent_row_fields,
                                     card_seats, draw_seat_activity, paint_seat_row, seat_card_key,
                                     seat_detail_lines, seat_view,
-                                    caller_client, card_cells, card_detail_lines, card_header_text, card_layout, chat_detail_fields,
+                                    caller_client, card_cells, card_detail_lines, card_layout, chat_detail_fields,
                                     card_row_text, card_status, card_try, edge_card_columns, last_turn, list_jump_numbers,
                                     list_name, list_row_gutter, model_span, nested_attach, open_chat_in_tmux, popup_jump, run_row_models,
-                                    paint_card_header, paint_card_row, paint_orchestrator_row, paint_subscription_header, paint_header_spans,
+                                    paint_card_row, paint_orchestrator_row, paint_subscription_header, paint_header_spans,
                                     paint_session_rows, read_tmux_sessions, reopen_identity, run_model_details,
                                     seat_states, select_node, session_caption, session_chats, show_settings, show_subscription_usage)
 from src.cat_herdr.native import link_parents, merge_rows, pane_hints, published_identity, snapshots
@@ -1389,9 +1389,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             starts.append(2 + run_indent)
         return starts
 
-    # One column header and its dotted rule serve every unfolded run's cards.
-    furniture = 2 * bool(pages.get("tree")) + sum(len(rules_after(i)) for i in range(len(rows)))
-    # When the live runs themselves cannot fit with them, the run detail, headers and
+    furniture = sum(len(rules_after(i)) for i in range(len(rows)))
+    # When the live runs themselves cannot fit with them, the run detail and
     # rules give way; other sections may scroll, so moving between rows never toggles them.
     needed = sum((group[1] if group is live_runs else 1) + bool(group[0]) for group in groups if group[1])
     everything = sum(count + bool(label) for label, count in groups if count)
@@ -1399,7 +1398,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     previewable = bool(window and window["windows"] and width > 1)
 
     def list_room(cap):
-        """Lines the list takes under a cap, and whether its rules and card header give way."""
+        """Lines the list takes under a cap, and whether its rules give way."""
         bare = cap - furniture < needed
         return max(minimum, min(everything + (0 if bare else furniture), cap)), bare
 
@@ -1547,7 +1546,6 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     orch_names = [row["name"] for row in rows if row.get("run") is not None]
     shared_layout = card_layout(tree_cards, {card["id"]: card.get("live") for card in tree_cards},
                                 card_width, stage_names=orch_names)
-    header_drawn = False
 
     def faint_rules(i, y):
         for x in () if plain else rules_after(i):
@@ -1564,11 +1562,6 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         right_edge = row_end(i)
         room = right_edge - 2
         in_card_table = in_run(i)
-        if in_card_table and tree_cards and not header_drawn and not plain:
-            header_drawn = True
-            if y + 1 < height - 1 and width > 5:
-                paint_card_header(screen, y, card_x, shared_layout, card_width)
-            y += 2
         hits[y] = i
         if i in marks:
             marker_x, marker = marks[i]

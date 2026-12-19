@@ -3088,17 +3088,18 @@ class DashboardTests(unittest.TestCase):
         for pane in (als_pane, packaged_pane):
             with self.subTest(module=pane.__name__):
                 layout = pane.card_layout(cards, live, 100)
-                header = pane.card_header_text(layout)
+                starts = {column: (x, size) for column, x, size in layout}
                 rows = [pane.card_row_text(card, " ", 100, live.get(card["id"]), layout) for card in cards]
-                for column in ("stage", "status", "try", "worker", "verifier", "tokens", "est"):
-                    self.assertIn(column, header)
-                worker_x = header.index("worker")
+                self.assertEqual(list(starts), ["stage", "status", "try", "worker", "verifier", "tokens", "est"])
+                self.assertFalse(hasattr(pane, "paint_card_header"))
+                worker_x = starts["worker"][0]
                 self.assertEqual({row[worker_x:].split("  ")[0] for row in rows}, {"GPT-6.2 Astra", "GPT-6.2 Sol"})
-                end = header.index("est") + 3
-                self.assertEqual({row[end - 4:end] for row in rows}, {"100%", " 57%", "   —"})
-                self.assertIn("1/10", rows[0])
+                end = sum(starts["est"])
+                self.assertEqual({row.ljust(end)[end - 8:end] for row in rows}, {"100% est", " 57% est", "       —"})
+                self.assertIn("try 1/10", rows[0])
                 self.assertNotIn("attempt", rows[0])
-                self.assertIn(" 2  ", rows[1])
+                self.assertIn("  try 2  ", rows[1])
+                self.assertNotIn("try", rows[2])
                 self.assertIn("4.2M", rows[0])
                 self.assertIn("verify", rows[1])
                 narrow = pane.card_layout(cards, live, 60)
@@ -3120,12 +3121,13 @@ class DashboardTests(unittest.TestCase):
         for pane in PANES:
             with self.subTest(module=pane):
                 layout = pane.card_layout(cards, live, 64)
-                self.assertEqual(pane.card_header_text(layout).split(), ["stage", "status", "try", "worker", "verifier"])
+                self.assertEqual([column for column, _, _ in layout], ["stage", "status", "try", "worker", "verifier"])
                 self.assertIn("Opus 5.5 xH", pane.card_row_text(cards[0], "›", 64, "fixer", layout))
                 populated = [dict(card, total=8400000, percent=72) for card in cards]
                 layout = pane.card_layout(populated, live, 64)
-                self.assertEqual(pane.card_header_text(layout).split(),
+                self.assertEqual([column for column, _, _ in layout],
                                  ["stage", "status", "try", "worker", "verifier", "tokens", "est"])
+                self.assertFalse(layout.labelled)
                 line = pane.card_row_text(populated[0], "›", 64, "fixer", layout)
                 for text in ("Astra M", "Opus xH", "8.4M", "72%"):
                     self.assertIn(text, line)
@@ -3140,7 +3142,7 @@ class DashboardTests(unittest.TestCase):
                 self.assertLessEqual(len(edge_line), edge_room)
 
                 layout = pane.card_layout(cards, live, 45)
-                self.assertEqual(pane.card_header_text(layout).split(), ["stage", "status", "try", "seat"])
+                self.assertEqual([column for column, _, _ in layout], ["stage", "status", "try", "seat"])
                 for card, tag in zip(cards, ("W: Astra M", "V: Sonnet M")):
                     screen = Mock()
                     blue = 1 << 20
@@ -3168,17 +3170,62 @@ class DashboardTests(unittest.TestCase):
                     styles = {call.args[2]: call.args[3] for call in screen.addstr.call_args_list}
                     for model, ink in expected.items():
                         self.assertEqual(styles[model], ink)
-                screen = Mock()
-                pane.paint_card_header(screen, 3, 2, layout, 40)
-                writes = [call.args for call in screen.addstr.call_args_list]
-                self.assertTrue(writes[0][2].startswith("    stage"))
-                self.assertEqual(writes[1][:3], (4, 2, "┄" * 40))
-                screen = Mock()
-                pane.paint_card_header(screen, 3, 2, layout, 200)
-                table = len(pane.card_header_text(layout))
-                self.assertEqual(screen.addstr.call_args_list[1].args[2], "┄" * table)
 
-    def test_one_layout_serves_every_run_and_only_the_first_table_has_a_header(self):
+    def test_card_figures_carry_their_own_labels_and_keep_the_figures_as_the_pane_narrows(self):
+        card = dict(id="84-background-refresh", state="in progress", total=3300000, percent=72, attempts=2,
+                    ceiling=10, worker="Opus 5.5 H", verifier="GPT-6.1 Sol H")
+        waiting = dict(card, id="85-next", state="pending", total=None, percent=None, attempts=0)
+        live = {card["id"]: "worker"}
+        figures = ("2/10", "Opus 5.5 H", "GPT-6.1 Sol H", "3.3M", "72%")
+        for pane in PANES:
+            with self.subTest(module=pane):
+                def table(width):
+                    layout = pane.card_layout([card, waiting], live, width)
+                    return layout, pane.card_row_text(card, " ", width, "worker", layout)
+
+                needed = next(width for width in range(40, 200) if len(table(width)[0].labelled) == 2)
+                seen = []
+                for width in range(needed, 40, -1):
+                    layout, row = table(width)
+                    self.assertLessEqual(len(row), width)
+                    if seen[-1:] != [sorted(layout.labelled)]:
+                        seen.append(sorted(layout.labelled))
+                    if layout.labelled or all(figure in row for figure in figures):
+                        self.assertTrue(all(figure in row for figure in figures), (width, row))
+                        self.assertEqual("try 2/10" in row, "try" in layout.labelled)
+                        self.assertEqual("72% est" in row, "est" in layout.labelled)
+                        self.assertIn(card["id"], row)
+                # The words go one at a time, and every figure outlasts both of them.
+                self.assertEqual(seen, [["est", "try"], ["est"], []])
+                bare = next(width for width in range(needed, 40, -1) if not table(width)[0].labelled)
+                self.assertTrue(all(figure in table(bare)[1] for figure in figures))
+                self.assertFalse(table(bare)[0].compact)
+
+                layout, row = table(needed)
+                self.assertNotIn("est", pane.card_row_text(waiting, " ", needed, None, layout))
+                self.assertNotIn("try", pane.card_row_text(waiting, " ", needed, None, layout))
+                screen = Mock()
+                pane.paint_card_row(screen, 0, 0, card, " ", needed, "worker", layout, {}, 0)
+                starts = {column: x + size for column, x, size in layout}
+                dim = {call.args[2]: call.args[1] for call in screen.addstr.call_args_list
+                       if call.args[3] & curses.A_DIM}
+                self.assertEqual(dim, {"try": starts["try"] - len("try 2/10"), "est": starts["est"] - len("est")})
+
+                long_card = dict(card, id="84-a-stage-identifier-a-good-deal-longer-than-thirty")
+                for width in range(60, 140):
+                    layout = pane.card_layout([long_card], {}, width)
+                    if layout.labelled:
+                        self.assertIn(long_card["id"], pane.card_row_text(long_card, " ", width, None, layout))
+
+                wide = pane.card_layout([card, waiting], {card["id"]: "verifier"}, 140)
+                for room in range(8, 141):
+                    edge = pane.edge_card_columns(wide, room, card, "verifier")
+                    screen = Mock()
+                    pane.paint_card_row(screen, 0, 0, card, " ", room, "verifier", edge, {}, 0)
+                    for call in screen.addstr.call_args_list:
+                        self.assertLessEqual(call.args[1] + len(call.args[2]), room, (room, call.args))
+
+    def test_one_layout_serves_every_run_and_no_table_has_a_header(self):
         long_card = dict(id="01-a-considerably-longer-stage", state="completed", total=1, percent=1,
                          attempts=1, worker="Claude Fable 5.2", verifier="GPT-6.1 Sol", target="a")
         short_card = dict(long_card, id="05-x", state="pending", target="b")
@@ -3344,12 +3391,12 @@ class DashboardTests(unittest.TestCase):
                 self.assertFalse(any("elsewhere" in str(args[2]) for args in folded))
 
                 unfolded = frames[4]
-                run_at, header = find(unfolded, "repo-r"), find(unfolded, "    stage")
-                dotted_rule, role = find(unfolded, "┄"), find(unfolded, "orchestrator")
+                run_at, role = find(unfolded, "repo-r"), find(unfolded, "orchestrator")
+                self.assertIsNone(find(unfolded, "    stage"))
+                self.assertIsNone(find(unfolded, "┄"))
                 below = next(args for args in unfolded if args[0] == role[0] and args[2] == "orch-cxa")
                 last_card = find(unfolded, "  · 01-a")
-                self.assertEqual([header[0], dotted_rule[0], below[0], last_card[0]],
-                                 list(range(run_at[0] + 1, run_at[0] + 5)))
+                self.assertEqual([below[0], last_card[0]], [run_at[0] + 1, run_at[0] + 2])
                 self.assertEqual(below[1], last_card[1] + 4)
                 self.assertEqual(below[3] & pane.curses.A_DIM, pane.curses.A_DIM)
                 self.assertIn("not listening", [args[2] for args in unfolded])
