@@ -62,6 +62,7 @@ STATES = {
 }
 FAILURE_KINDS = {"failed", "verifier_failed"}
 FAINT_GREY = 241
+PACE_GREEN = 65  # a muted green that frames the usage fill without competing with it
 ORCHESTRATOR_COLOUR = 141
 UNKNOWN = ("unknown", "·", curses.COLOR_WHITE)
 ACTIVE_ACTIVITY = {"working", "worker", "verifier", "compacting", "fixer", "referee"}
@@ -2062,7 +2063,7 @@ def terminal_palette():
     palette = {}
     colours = sorted({state[2] for state in STATES.values()} | {curses.COLOR_RED, curses.COLOR_BLUE})
     if curses.COLORS >= 256:
-        colours.extend([208, FAINT_GREY, *(extended for extended, _ in PROVIDER_COLOURS.values()),
+        colours.extend([208, FAINT_GREY, PACE_GREEN, *(extended for extended, _ in PROVIDER_COLOURS.values()),
                         ORCHESTRATOR_COLOUR])
     for pair, colour in enumerate(colours, 1):
         if pair < curses.COLOR_PAIRS and colour < curses.COLORS:
@@ -2070,6 +2071,7 @@ def terminal_palette():
             palette[colour] = curses.color_pair(pair)
     palette["orange"] = palette.get(208, palette.get(curses.COLOR_YELLOW, 0))
     palette["faint"] = palette.get(FAINT_GREY, curses.A_DIM)
+    palette["pace"] = palette.get(PACE_GREEN, palette.get(curses.COLOR_GREEN, 0) | curses.A_DIM)
     for source, (extended, basic) in PROVIDER_COLOURS.items():
         if extended in palette or basic in palette:
             palette["provider", source] = palette.get(extended, palette.get(basic))

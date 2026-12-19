@@ -54,6 +54,8 @@ class QuotaStrip(unittest.TestCase):
         self.assertEqual(self.header(), [
             ("Claude", 0), (" wk", 0), ("▕", 0),
             (" 34%", BLUE | FILL), (" 1d 6h", GREEN | FILL | DIM), ("  ", 0), ("▏", 0)])
+        pace = 1 << 26
+        self.assertIn((" 1d 6h", pace | FILL), self.header(palette=dict(PALETTE, pace=pace)))
 
     def test_weekly_window_ahead_of_the_week_fills_the_gap_in_red(self):
         self.write("codex.json", reading(("primary", "Weekly", 6 * DAY, 50)))

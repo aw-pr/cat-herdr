@@ -117,7 +117,7 @@ def bar_spans(window, palette, now, dim=0):
         if used > elapsed:
             gap = palette.get(curses.COLOR_RED, 0) | curses.A_REVERSE | curses.A_BOLD
         else:
-            gap = palette.get(curses.COLOR_GREEN, 0) | curses.A_REVERSE | curses.A_DIM
+            gap = palette.get("pace", palette.get(curses.COLOR_GREEN, 0) | curses.A_DIM) | curses.A_REVERSE
         filled, gap_end = min(filled, paced), max(filled, paced)
     text = f"{shown}% {time_left(window.reset - now)}".center(BAR_CELLS)[:BAR_CELLS]
     spans = [("▕", dim)]
