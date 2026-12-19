@@ -2554,7 +2554,15 @@ def open_session_chats(chats, launchers):
         before = None
     sessions, panes, reasons, appeared = set(), {}, {}, []
     for chat in chats:
-        panes[id(chat)] = open_chat(chat, sessions, launchers, reasons, appeared=appeared)
+        joining = name in sessions
+        pane_id = open_chat(chat, sessions, launchers, reasons, appeared=appeared)
+        if joining and not pane_id and not session_alive(f"={name}"):
+            # The chats opened so far all exited and took the session with them, so this one makes it again.
+            # Their panes are gone even if a new tmux server hands their ids out again.
+            sessions.discard(name)
+            panes = dict.fromkeys(panes, "")
+            pane_id = open_chat(chat, sessions, launchers, reasons, appeared=appeared)
+        panes[id(chat)] = pane_id
     if any(panes.values()):
         time.sleep(1)
     found = [line.split(" ", 2) for line in tmux_lines("list-panes", "-a", "-F", "#{pane_id} #{session_id} #{session_name}")]

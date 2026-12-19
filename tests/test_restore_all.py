@@ -273,6 +273,29 @@ class RestoreAllTests(unittest.TestCase):
         self.assertEqual(self.sessions(), set())
         self.assertTrue(self.waiting())
 
+    def test_a_later_chat_makes_the_session_again_when_the_first_chat_took_it_down(self):
+        self.tool("codex", f'case "$*" in *{A}*) exit 1;; esac\nprintf "%s\\n" "$@" >> "$HOME/argv"\nexec /bin/sleep 60')
+        self.save([self.saved_chat("first", "loose", A), self.saved_chat("second", "loose", B)])
+        opened, calls = saved.open_chat, []
+
+        def open_after_the_first_session_closed(chat, *args, **kwargs):
+            pane_id = opened(chat, *args, **kwargs)
+            calls.append(chat)
+            deadline = time.monotonic() + 5
+            while len(calls) == 1 and saved.session_alive("=loose") and time.monotonic() < deadline:
+                time.sleep(0.05)
+            return pane_id
+
+        with patch.object(saved, "open_chat", open_after_the_first_session_closed):
+            code, out = self.run_all()
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.splitlines(), [
+            "Session loose \u00b7 failed \u00b7 1 chat not opened",
+            f"  not opened codex first {self.home}",
+            f"  closed     codex second {self.home}",
+            "Restored 0 sessions \u00b7 1 failed"])
+        self.assertEqual(self.sessions(), set())
+
     def test_a_launcher_session_with_a_chat_that_does_not_open_is_removed(self):
         self.tool("codex", f'case "$*" in *{B}*) exit 1;; esac\nprintf "%s\\n" "$@" >> "$HOME/argv"\nexec /bin/sleep 60')
         self.tool("launch", 'tmux new-session -d -s "$1" /bin/sleep 60 || exit 1')
