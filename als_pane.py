@@ -23,6 +23,7 @@ from als_runs import (active_runs, card_progress, failure_card, finished_runs, o
 from src.cat_herdr import saved
 from src.cat_herdr.quota import quota_header, read_quota
 from src.cat_herdr.als_pane import SAVED_CHATS_HELP, TMUX_HELP, saved_chats_page, open_agent_group
+from src.cat_herdr.als_pane import TimedRead, background_refresh, next_key
 from src.cat_herdr.als_pane import (OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
                                     AgentRepoTree, RunRepoTree, SEAT_ACTIVITY_HELP, agent_list, agent_row_fields,
                                     card_seats, draw_seat_activity, paint_seat_row, seat_card_key,
@@ -215,7 +216,7 @@ def details_for(rows):
             previous = activity_time(details.get(sid, {}).get("last_activity"))
             current = activity_time(record.get("last_activity"))
             if previous is None or (current is not None and current >= previous):
-                details[sid] = record
+                details[sid] = record.copy()
     return details
 
 
@@ -2138,11 +2139,21 @@ def run_dashboard(screen, settings, autosave, usage=None):
     run_identities = {}
     agent_selection = 0
     records = {}
+    background = background_refresh(screen)
+    timed = None
+
+    def remember(snapshot):
+        pages, records, _ = snapshot
+        autosave.remember(pages.get("all_agents", pages["agents"]), records)
+        return snapshot
 
     def take_snapshot():
-        pages, records, empty = dashboard_snapshot(known_managed, settings)
-        autosave.remember(pages.get("all_agents", pages["agents"]), records)
-        return pages, records, empty
+        if timed is not None:
+            timed.discard()
+        return remember(dashboard_snapshot(known_managed, settings))
+
+    def timed_read(managed):
+        return dashboard_snapshot(managed, settings), managed, tmux_sessions()
 
     def saved_chats(snapshot):
         current, latest, _ = snapshot
@@ -2157,16 +2168,30 @@ def run_dashboard(screen, settings, autosave, usage=None):
         previous_identity = published_identity(records.get(previous_cursor, {}))
         if usage is not None:
             usage.poll()
-        if time.monotonic() >= refresh_at:
+        due = time.monotonic() >= refresh_at
+        forced = due and not (background and refresh_at)
+        landed = None
+        if timed is not None and timed.done.is_set():
+            if not (forced or timed.discarded):
+                landed = timed.outcome()
+            timed = None
+        if forced or landed is not None:
             if usage is not None:
                 usage.read_statusline()
-            pages, records, empty = take_snapshot()
+            if landed is None:
+                pages, records, empty = take_snapshot()
+            else:
+                snapshot, managed, (sessions, _) = landed
+                known_managed.clear()
+                known_managed.update(managed)
+                pages, records, empty = remember(snapshot)
             quota = read_quota()
             restorable, error = autosave.refresh()
             autosave_error = error or autosave_error
             pages = pages.copy()
             autometta_available = settings.autometta and autometta_live(pages)
-            sessions, _ = tmux_sessions()
+            if landed is None:
+                sessions, _ = tmux_sessions()
             by_name = {item["name"]: item for item in sessions.values()}
             for row in pages["agents"]:
                 item = by_name.get((row.get("tmux") or {}).get("session"))
@@ -2185,6 +2210,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
             pages["notices"] = ([dict(notice, key=notice["id"]) for notice in current_notices()]
                                  if page == "notices" and autometta_available else [])
             refresh_at = time.monotonic() + 2
+        elif due and timed is None:
+            timed = TimedRead(timed_read, set(known_managed))
         pages["agents"] = agent_list(chats, show_without_tmux)
         hidden_count = len(chats) - len(pages["agents"])
         if page in ("card", "seat"):
@@ -2288,12 +2315,17 @@ def run_dashboard(screen, settings, autosave, usage=None):
                                            restore_hint=f"s:restore {restorable}" if restorable else "",
                                            subscription_usage=usage, jump_numbers=jump_numbers, quota=quota,
                                            row_prompt=OPEN_PROMPT if pending_chat and not autosave_error else "")
-        timeout = max(1, int((refresh_at - time.monotonic()) * 1000))
+        timeout = 2000 if timed is not None else max(1, int((refresh_at - time.monotonic()) * 1000))
         if page == "agents" and repo_tree.active and repo_tree.pending:
             timeout = min(timeout, 125)
-        screen.timeout(min(timeout, 250) if usage and usage.refreshing else timeout)
+        timeout = min(timeout, 250) if usage and usage.refreshing else timeout
+        if timed is None:
+            screen.timeout(timeout)
         replaying = deferred_motion is not None
-        key = deferred_motion if replaying else screen.getch()
+        if replaying:
+            key = deferred_motion
+        else:
+            key = screen.getch() if timed is None else next_key(screen, timeout, timed)
         deferred_motion = None
         if key == curses.KEY_RESIZE:
             screen.clearok(True)

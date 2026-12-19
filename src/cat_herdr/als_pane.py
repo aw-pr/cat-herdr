@@ -21,7 +21,7 @@ from functools import lru_cache
 from pathlib import Path
 from collections import Counter, defaultdict
 from queue import Empty, SimpleQueue
-from threading import Thread
+from threading import Event, Thread
 from typing import NamedTuple
 
 from . import saved
@@ -559,7 +559,7 @@ def details_for(rows):
             previous = activity_time(details.get(sid, {}).get("last_activity"))
             current = activity_time(record.get("last_activity"))
             if previous is None or (current is not None and current >= previous):
-                details[sid] = record
+                details[sid] = record.copy()
     return details
 
 
@@ -4803,6 +4803,54 @@ def ending_on_shutdown_signals():
             signal.signal(number, handler)
 
 
+def background_refresh(screen):
+    """Whether the dashboard's timed refresh reads off the key thread: only on a real curses window."""
+    return isinstance(screen, curses.window)
+
+
+READ_POLL_MS = 50
+
+
+class TimedRead:
+    """One timed read of the dashboard's feeds on a daemon thread, collected by the loop that started it.
+
+    A read that is overtaken is discarded: its thread runs to the end and its result is never applied.
+    """
+
+    def __init__(self, read, *args):
+        self.done = Event()
+        self.discarded = False
+        self.result = self.error = None
+        self.thread = Thread(target=self.run, args=(read, *args), daemon=True)
+        self.thread.start()
+
+    def run(self, read, *args):
+        try:
+            self.result = read(*args)
+        except BaseException as error:
+            self.error = error
+        finally:
+            self.done.set()
+
+    def discard(self):
+        self.discarded = True
+
+    def outcome(self):
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+def next_key(screen, timeout, read):
+    """screen.getch() within `timeout` ms that also gives up with -1 as soon as `read` has finished."""
+    deadline = time.monotonic() + timeout / 1000
+    while True:
+        screen.timeout(max(1, min(READ_POLL_MS, int((deadline - time.monotonic()) * 1000))))
+        key = screen.getch()
+        if key != -1 or read.done.is_set() or time.monotonic() >= deadline:
+            return key
+
+
 def run(screen, settings=Settings()):
     autosave = saved.DashboardAutosave()
     usage = SubscriptionUsage() if settings.subscription_usage else None
@@ -4859,11 +4907,21 @@ def run_dashboard(screen, settings, autosave, usage=None):
     run_identities = {}
     agent_selection = 0
     records = {}
+    background = background_refresh(screen)
+    timed = None
+
+    def remember(snapshot):
+        pages, records, _ = snapshot
+        autosave.remember(pages.get("all_agents", pages["agents"]), records)
+        return snapshot
 
     def take_snapshot():
-        pages, records, empty = dashboard_snapshot(known_managed, settings)
-        autosave.remember(pages.get("all_agents", pages["agents"]), records)
-        return pages, records, empty
+        if timed is not None:
+            timed.discard()
+        return remember(dashboard_snapshot(known_managed, settings))
+
+    def timed_read(managed):
+        return dashboard_snapshot(managed, settings), managed, tmux_sessions()
 
     def saved_chats(snapshot):
         current, latest, _ = snapshot
@@ -4878,16 +4936,30 @@ def run_dashboard(screen, settings, autosave, usage=None):
         previous_identity = published_identity(records.get(previous_cursor, {}))
         if usage is not None:
             usage.poll()
-        if time.monotonic() >= refresh_at:
+        due = time.monotonic() >= refresh_at
+        forced = due and not (background and refresh_at)
+        landed = None
+        if timed is not None and timed.done.is_set():
+            if not (forced or timed.discarded):
+                landed = timed.outcome()
+            timed = None
+        if forced or landed is not None:
             if usage is not None:
                 usage.read_statusline()
-            pages, records, empty = take_snapshot()
+            if landed is None:
+                pages, records, empty = take_snapshot()
+            else:
+                snapshot, managed, (sessions, _) = landed
+                known_managed.clear()
+                known_managed.update(managed)
+                pages, records, empty = remember(snapshot)
             quota = read_quota()
             restorable, error = autosave.refresh()
             autosave_error = error or autosave_error
             pages = pages.copy()
             autometta_available = settings.autometta and autometta_live(pages)
-            sessions, _ = tmux_sessions()
+            if landed is None:
+                sessions, _ = tmux_sessions()
             by_name = {item["name"]: item for item in sessions.values()}
             for row in pages["agents"]:
                 item = by_name.get((row.get("tmux") or {}).get("session"))
@@ -4906,6 +4978,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
             pages["notices"] = ([dict(notice, key=notice["id"]) for notice in current_notices()]
                                  if page == "notices" and autometta_available else [])
             refresh_at = time.monotonic() + 2
+        elif due and timed is None:
+            timed = TimedRead(timed_read, set(known_managed))
         pages["agents"] = agent_list(chats, show_without_tmux)
         hidden_count = len(chats) - len(pages["agents"])
         if page in ("card", "seat"):
@@ -5009,12 +5083,17 @@ def run_dashboard(screen, settings, autosave, usage=None):
                                            restore_hint=f"s:restore {restorable}" if restorable else "",
                                            subscription_usage=usage, jump_numbers=jump_numbers, quota=quota,
                                            row_prompt=OPEN_PROMPT if pending_chat and not autosave_error else "")
-        timeout = max(1, int((refresh_at - time.monotonic()) * 1000))
+        timeout = 2000 if timed is not None else max(1, int((refresh_at - time.monotonic()) * 1000))
         if page == "agents" and repo_tree.active and repo_tree.pending:
             timeout = min(timeout, 125)
-        screen.timeout(min(timeout, 250) if usage and usage.refreshing else timeout)
+        timeout = min(timeout, 250) if usage and usage.refreshing else timeout
+        if timed is None:
+            screen.timeout(timeout)
         replaying = deferred_motion is not None
-        key = deferred_motion if replaying else screen.getch()
+        if replaying:
+            key = deferred_motion
+        else:
+            key = screen.getch() if timed is None else next_key(screen, timeout, timed)
         deferred_motion = None
         if key == curses.KEY_RESIZE:
             screen.clearok(True)
