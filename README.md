@@ -271,6 +271,18 @@ left before each available window resets. Older readings show their age.
 Narrow panes show fewer figures. The details screen lists all reported windows
 and their local reset and observation times.
 
+### Quota bars
+
+If another tool keeps quota readings in `~/.local/state/ai-quota/claude.json`
+or `codex.json`, the top line shows one bar for each window in them, such as
+`Claude wk▕ 34% 1d 6h  ▏`: the share used and the time until the window
+resets. A bar turns orange from 70% and red from 90%. A weekly bar also shows
+pace: red where use is ahead of the week, green where it is behind. A reading
+over 15 minutes old is dimmed and marked `(stale)`. Cat Herdr only reads these
+files, and shows nothing when they are absent. The
+[configuration guide](https://github.com/aw-pr/cat-herdr/blob/main/docs/ai-configuration.md#quota-files)
+gives the format.
+
 ### Chat rows
 
 Agents shows the observed Claude or Codex model and effort when available. As

@@ -34,6 +34,7 @@ from .usage import Usage, log_path, records as transcript_records, session_model
 from .config import ConfigError, Settings, config_path, dashboard_settings, load_settings, toggle_integration
 from .list_view import load_list_views, toggle_list_view
 from .subscription_usage import CLAUDE_WINDOWS, SubscriptionUsage
+from .quota import quota_header, read_quota
 
 
 CCTOP = Path.home() / ".cctop"
@@ -2512,11 +2513,15 @@ def subscription_header(usage, width, palette, *, now=None):
     return [("U details"[:width], 0)]
 
 
-def paint_subscription_header(put, usage, width, palette):
+def paint_header_spans(put, spans):
     x = 0
-    for text, style in subscription_header(usage, width, palette):
+    for text, style in spans:
         put(0, x, text, style)
         x += sum(map(cell_width, text))
+
+
+def paint_subscription_header(put, usage, width, palette):
+    paint_header_spans(put, subscription_header(usage, width, palette))
 
 
 def status_column(rows, name_x, width, age_room=0, *, name_field="name"):
@@ -3414,10 +3419,11 @@ def agent_row_fields(indices, rows, records, name_start, width, marks, row_end, 
 
 def draw(screen, rows, selected, records, message, empty, palette, pages, page, preview=None, *,
          preview_open=False, autometta_available=True, failure_scroll=None, no_tmux_hint="", restore_hint="",
-         subscription_usage=None, jump_numbers=None, row_prompt=""):
+         subscription_usage=None, jump_numbers=None, row_prompt="", quota=()):
     if jump_numbers is None:
         jump_numbers = list_jump_numbers(pages, page, rows)
     height, width = screen.getmaxyx()
+    quota_line = quota_header(quota, width, palette) if quota else None
     screen.erase()
     capture = None
     prompt_placed = False
@@ -3442,7 +3448,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     card_width = width - card_x - 1
     minimum = sum(1 + int(label is not None) for label, count in groups if count)
     header = height >= 4
-    heading_y = int(subscription_usage is not None and height >= 5)
+    heading_y = int((subscription_usage is not None or bool(quota_line)) and height >= 5)
     first = heading_y + int(header)
     footer = bool(heading_y) or (height >= 3 and height - first > minimum)
     selected_page = row_page(pages, page, selected, rows)
@@ -3610,7 +3616,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     if previewing:
         preview_height = body - list_lines - (1 + len(content) if content else 0)
     hits, tabs = {}, {}
-    if heading_y:
+    if quota_line and heading_y:
+        paint_header_spans(put, quota_line)
+    elif heading_y:
         paint_subscription_header(put, subscription_usage, width, palette)
     if header:
         name = "Agents" if page == "agents" else "Runs"
@@ -4843,6 +4851,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
     tree_cards = {}
     orch_rows = {}
     restorable = 0
+    quota = ()
     autosave_error = ""
     repo_tree = AgentRepoTree()
     runs_repo_tree = RunRepoTree()
@@ -4873,6 +4882,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             if usage is not None:
                 usage.read_statusline()
             pages, records, empty = take_snapshot()
+            quota = read_quota()
             restorable, error = autosave.refresh()
             autosave_error = error or autosave_error
             pages = pages.copy()
@@ -4997,7 +5007,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
                                            autometta_available=autometta_available, failure_scroll=failure_scroll,
                                            no_tmux_hint=hint if hidden_count or show_without_tmux else "",
                                            restore_hint=f"s:restore {restorable}" if restorable else "",
-                                           subscription_usage=usage, jump_numbers=jump_numbers,
+                                           subscription_usage=usage, jump_numbers=jump_numbers, quota=quota,
                                            row_prompt=OPEN_PROMPT if pending_chat and not autosave_error else "")
         timeout = max(1, int((refresh_at - time.monotonic()) * 1000))
         if page == "agents" and repo_tree.active and repo_tree.pending:

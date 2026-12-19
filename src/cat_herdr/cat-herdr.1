@@ -833,5 +833,13 @@ Saved chats and tmux windows in Cat Herdr's state directory.
 .I saves/
 Dated copies of each save, kept for 7 days, beside
 .IR saved-chats.json .
+.TP
+.I ~/.local/state/ai-quota/claude.json, codex.json
+Optional quota readings written by another tool, shown as bars on the top
+line of the dashboard. Read only. The folder is
+.I $AI_QUOTA_DIR
+when that is set, else
+.I $XDG_STATE_HOME/ai-quota
+when that is set. See the configuration guide for the format.
 .SH SEE ALSO
 .BR tmux (1)

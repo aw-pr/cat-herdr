@@ -430,6 +430,31 @@ The header shows the age of a reading from 90 seconds and dims the age after
 five minutes. Usage remains visible until its window resets. A reading without
 a reset time shows the percentage on its own.
 
+## Quota files
+
+Cat Herdr can show quota bars from files that another tool writes. It reads
+`claude.json` and `codex.json` in the first of these folders that applies:
+`$AI_QUOTA_DIR`, `$XDG_STATE_HOME/ai-quota`, `~/.local/state/ai-quota`. It
+never writes them and calls no provider for them. There is no setting: a
+readable file shows that provider's bars on the top line, in place of the
+subscription usage line, and a missing or malformed file shows nothing.
+
+```json
+{"observed_at": "2026-01-05T10:00:00Z",
+ "windows": [{"key": "weekly", "label": "Weekly",
+              "resets_at": "2026-01-08T00:00:00Z", "utilization": 34}]}
+```
+
+`utilization` is the percentage used. Every window that has not reset gets a
+bar about 12 cells wide holding the percentage and the time left. A label of
+`5-hour` is shown as `5h`, `Weekly` as `wk`, and `Weekly (Name)` as `Name`.
+The fill is blue, orange from 70% and red from 90%. A window whose label
+starts with `Weekly` also shows pace against a seven-day week: the stretch
+between use and the share of the week gone is red when use is ahead and green
+when it is behind. A file whose `observed_at` is over 15 minutes old is dimmed
+and marked `(stale)`. A narrow window drops the labels, then all but each
+provider's fullest bar.
+
 Sign in through the provider CLI. Codex supports `cli_auth_credentials_store = "keyring"`
 in its own config if you want its login in OS storage such as macOS Keychain.
 Cat Herdr leaves provider settings and credential stores untouched. If you

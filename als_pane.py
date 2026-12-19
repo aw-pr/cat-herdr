@@ -21,6 +21,7 @@ from als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pan
 from als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
                       run_figures, stage_models)
 from src.cat_herdr import saved
+from src.cat_herdr.quota import quota_header, read_quota
 from src.cat_herdr.als_pane import SAVED_CHATS_HELP, TMUX_HELP, saved_chats_page, open_agent_group
 from src.cat_herdr.als_pane import (OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
                                     AgentRepoTree, RunRepoTree, SEAT_ACTIVITY_HELP, agent_list, agent_row_fields,
@@ -29,7 +30,7 @@ from src.cat_herdr.als_pane import (OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_
                                     caller_client, card_cells, card_detail_lines, card_header_text, card_layout, chat_detail_fields,
                                     card_row_text, card_status, card_try, edge_card_columns, last_turn, list_jump_numbers,
                                     list_name, list_row_gutter, model_span, nested_attach, open_chat_in_tmux, popup_jump, run_row_models,
-                                    paint_card_header, paint_card_row, paint_orchestrator_row, paint_subscription_header,
+                                    paint_card_header, paint_card_row, paint_orchestrator_row, paint_subscription_header, paint_header_spans,
                                     paint_session_rows, read_tmux_sessions, reopen_identity, run_model_details,
                                     seat_states, select_node, session_caption, session_chats, show_settings, show_subscription_usage)
 from src.cat_herdr.native import link_parents, merge_rows, pane_hints, published_identity, snapshots
@@ -1307,10 +1308,11 @@ def paint_detail(put, divider, width, content):
 
 def draw(screen, rows, selected, records, message, empty, palette, pages, page, preview=None, *,
          preview_open=False, autometta_available=True, failure_scroll=None, no_tmux_hint="", restore_hint="",
-         subscription_usage=None, jump_numbers=None, row_prompt=""):
+         subscription_usage=None, jump_numbers=None, row_prompt="", quota=()):
     if jump_numbers is None:
         jump_numbers = list_jump_numbers(pages, page, rows)
     height, width = screen.getmaxyx()
+    quota_line = quota_header(quota, width, palette) if quota else None
     screen.erase()
     capture = None
     prompt_placed = False
@@ -1335,7 +1337,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     card_width = width - card_x - 1
     minimum = sum(1 + int(label is not None) for label, count in groups if count)
     header = height >= 4
-    heading_y = int(subscription_usage is not None and height >= 5)
+    heading_y = int((subscription_usage is not None or bool(quota_line)) and height >= 5)
     first = heading_y + int(header)
     footer = bool(heading_y) or (height >= 3 and height - first > minimum)
     selected_page = row_page(pages, page, selected, rows)
@@ -1503,7 +1505,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     if previewing:
         preview_height = body - list_lines - (1 + len(content) if content else 0)
     hits, tabs = {}, {}
-    if heading_y:
+    if quota_line and heading_y:
+        paint_header_spans(put, quota_line)
+    elif heading_y:
         paint_subscription_header(put, subscription_usage, width, palette)
     if header:
         name = "Agents" if page == "agents" else "Runs"
@@ -2126,6 +2130,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
     tree_cards = {}
     orch_rows = {}
     restorable = 0
+    quota = ()
     autosave_error = ""
     repo_tree = AgentRepoTree()
     runs_repo_tree = RunRepoTree()
@@ -2156,6 +2161,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             if usage is not None:
                 usage.read_statusline()
             pages, records, empty = take_snapshot()
+            quota = read_quota()
             restorable, error = autosave.refresh()
             autosave_error = error or autosave_error
             pages = pages.copy()
@@ -2280,7 +2286,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
                                            autometta_available=autometta_available, failure_scroll=failure_scroll,
                                            no_tmux_hint=hint if hidden_count or show_without_tmux else "",
                                            restore_hint=f"s:restore {restorable}" if restorable else "",
-                                           subscription_usage=usage, jump_numbers=jump_numbers,
+                                           subscription_usage=usage, jump_numbers=jump_numbers, quota=quota,
                                            row_prompt=OPEN_PROMPT if pending_chat and not autosave_error else "")
         timeout = max(1, int((refresh_at - time.monotonic()) * 1000))
         if page == "agents" and repo_tree.active and repo_tree.pending:
