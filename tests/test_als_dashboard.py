@@ -4154,15 +4154,37 @@ class FooterHintTests(unittest.TestCase):
         frame = list_frame(pane, rows, selected, pages, (12, width), no_tmux_hint="u:hide no tmux")
         return frame["footer"]
 
+    def test_selected_chat_actions_follow_preview_and_jump_mode(self):
+        rows = chat_rows(2, ("loose",))
+        pages = dict(agents=rows, runs=[], alerts=[], failures=[])
+        for pane in PANES:
+            for opened in (True, False):
+                with self.subTest(module=pane.__name__, opened=opened):
+                    frame = list_frame(pane, rows, 0, pages, (30, 120), preview_open=opened)
+                    lines = {i: frame["lines"][y] for y, i in frame["hits"].items()}
+                    toggle = "← hide preview" if opened else "→ preview"
+                    self.assertIn(f"n new pane  {toggle}  m manage", lines[0])
+                    self.assertNotIn("n new pane", lines[1])
+            split = list_frame(pane, rows, 0, dict(pages, split_agents=True), (30, 120))
+            self.assertIn("↵ split  n popup", split["lines"][1])
+            self.assertNotIn("n new pane", split["lines"][1])
+            rows[0].pop("preview")
+            unavailable = list_frame(pane, rows, 0, pages, (30, 120))
+            self.assertIn("n:new pane", unavailable["footer"])
+            self.assertNotIn("preview", unavailable["footer"])
+            rows[0]["preview"] = rows[1]["preview"]
+            loose = list_frame(pane, rows, 2, pages, (30, 120))
+            self.assertNotIn("n new pane", loose["lines"][3])
+
     def test_a_wide_footer_names_every_key_and_a_narrow_one_stays_on_one_row(self):
         for pane in PANES:
             with self.subTest(module=pane.__name__):
                 wide = self.footer(pane, 200)
-                for hint in ("u:hide no tmux", "? Help", "↑↓ move", "↵ jump", "→ preview", "n:split", "m:manage",
+                for hint in ("u:hide no tmux", "? Help", "↑↓ move", "↵ jump", "→ preview", "n:new pane", "m:manage",
                              "s:saved", "1-9 node", "r:runs", "a:alerts", "o:notices", "q:quit"):
                     self.assertIn(hint, wide)
                 middle = self.footer(pane, 100)
-                self.assertIn("n:split", middle)
+                self.assertIn("n:new pane", middle)
                 self.assertNotIn("o:notices", middle)
                 self.assertTrue(middle.endswith("r/a/o  q"))
                 for width in (20, 34, 56, 80, 100, 200):
@@ -4174,7 +4196,7 @@ class FooterHintTests(unittest.TestCase):
         for pane in PANES:
             with self.subTest(module=pane.__name__):
                 short = list_frame(pane, rows, 0, pages, (12, 78), no_tmux_hint="u:no tmux 15")
-                self.assertEqual(short["footer"], "u:no tmux 15  ? Help  ↵ jump  → preview  n:split  t:tree  m:manage  r/a/o  q")
+                self.assertEqual(short["footer"], "u:no tmux 15  ? Help  ↵ jump  → preview  n:pane  t:tree  m:manage  r/a/o  q")
                 self.assertEqual(footer_rows(short), [short["footer"]])
                 self.assertIn(short["footer_y"] - 1, short["hits"])
                 tall = list_frame(pane, rows, 0, pages, (30, 78), no_tmux_hint="u:no tmux 15")
@@ -4220,7 +4242,7 @@ class FooterHintTests(unittest.TestCase):
             with self.subTest(module=pane.__name__):
                 loose = self.footer(pane, 200, selected=1)
                 self.assertIn("↵ tmux", loose)
-                for hint in ("jump", "preview", "n:split"):
+                for hint in ("jump", "preview", "n:new pane"):
                     self.assertNotIn(hint, loose.replace("1-9 node", ""))
 
 
@@ -4448,9 +4470,9 @@ class ListSpaceTests(unittest.TestCase):
         original = [
             (0, 0, "AGENTS 1", bold), (0, 10, "[1]", bold), (0, 15, "r:runs 0", dim), (0, 25, "a:alerts", dim),
             (1, 0, "›", bold), (1, 2, "○", bold), (1, 4, "CL", dim),
-            (1, 7, "c00", bold), (1, 26, "↵ jump", dim),
+            (1, 7, "c00", bold), (1, 26, "↵ jump", dim), (1, 12, "n new pane", dim),
             (3, 0, "─" * 34, dim), (4, 0, "Claude", bold), (5, 0, "No recent activity", dim),
-            (2, 0, "? Help  ↵ jump  → preview  q", dim),
+            (2, 0, "? Help  ↵ jump  → preview  n:pane", dim),
         ]
         for pane in PANES:
             with self.subTest(module=pane.__name__):

@@ -3858,6 +3858,12 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         elif hint and (section == "agents" or text_end + 2 + len(hint) < right_edge - 1):
             hint_x = age_x if hide_age else chat_models[i][0] if hide_model else label_x if hide_label else text_end + 2
             put(y, hint_x, hint, muted)
+            if section == "agents" and row.get("tmux") and can_preview:
+                first_field = min(age_x, chat_models[i][0]) if i in chat_models else age_x
+                start, extra = chat_actions(suffix_x, first_field, hint_x + len(hint), right_edge,
+                                            pages, preview_open)
+                if extra:
+                    put(y, start, extra, muted)
         if capture is not None:
             prompt_placed = capture.paint(screen, row_prompt, max(1, width - 1), ink)
             capture = None
@@ -4189,6 +4195,22 @@ def paint_orchestrator_row(put, y, x, row, age, room, layout, style):
     put(y, x + suffix_x, suffix, style, limit=room - suffix_x)
 
 
+def preview_hint(preview_open):
+    return "← hide preview" if preview_open else "→ preview"
+
+
+def chat_actions(name_end, first_field, enter_end, right_edge, pages, preview_open):
+    """Use the larger gap after the name or Enter hint without displacing chat details."""
+    room, start = max((first_field - name_end - 4, name_end + 2),
+                      (right_edge - enter_end - 2, enter_end + 2))
+    # In split mode the Enter hint already includes n popup.
+    pane = "" if pages.get("split_agents") else "n new pane"
+    preview = preview_hint(preview_open)
+    actions = fullest_footer(room, hint_line(pane, preview, "m manage"), hint_line(pane, preview),
+                             pane, "n pane" if pane else "", "")
+    return start, actions
+
+
 def row_hint(section, row, record, pages):
     """The hint beside the selected row: what Enter does, plus n when it opens the popup."""
     hint = enter_hint(section, row, record, pages)
@@ -4297,16 +4319,16 @@ def footer_hints(page, section, row, record, pages, *, can_open, viewer, can_pre
     elif section == "agents" and not row.get("tmux"):
         row_keys = [("↵ tmux" if can_open else "no tmux pane", 0, "")]
     elif section == "agents":
-        toggle = ("← hide preview" if preview_open else "→ preview") if can_preview else ""
+        toggle = preview_hint(preview_open) if can_preview else ""
         row_keys = [(enter_hint(section, row, record, pages), 0, ""), (toggle, 0, "")]
-        row_keys.append(("n:popup" if pages.get("split_agents") else "n:split", 3, ""))
+        row_keys.append(("n:popup", 0, "") if pages.get("split_agents") else ("n:new pane", 0, "n:pane", 4))
     else:
         row_keys = []
     agents = page == "agents"
     no_tmux = "u:hide" if "hide" in no_tmux_hint else "u:+" + no_tmux_hint.split()[-1] if no_tmux_hint else ""
     views = [view for view in view_hints(page, autometta_available) if view]
     return [(restore_hint if agents and wide else "", 0, ""), (no_tmux_hint if agents else "", 1, no_tmux),
-            ("? Help", 0, ""), ("↑↓ move" if section else "", 5, ""), *row_keys,
+            ("? Help", 0, "?"), ("↑↓ move" if section else "", 5, ""), *row_keys,
             (("t:flat" if tree else "t:tree") if tree is not None else "", 1, ""),
             ("N:tile" if agents and any(chat.get("tmux") for chat in pages.get("agents", ())) else "", 4, ""),
             ("m:manage", 3, ""), ("s:saved" if agents and not restore_hint else "", 3, ""),
