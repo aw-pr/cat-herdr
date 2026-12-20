@@ -4175,21 +4175,21 @@ class FooterHintTests(unittest.TestCase):
                     frame = list_frame(pane, rows, 0, pages, (30, 120), preview_open=opened)
                     lines = {i: frame["lines"][y] for y, i in frame["hits"].items()}
                     toggle = "← hide preview" if opened else "→ preview"
-                    self.assertIn("↵ jump  n new pane", lines[0])
+                    self.assertIn("↵ jump  [n]ew", lines[0])
                     self.assertIn(toggle, lines[0])
                     if not opened:
                         self.assertIn("m manage", lines[0])
-                    self.assertNotIn("n new pane", lines[1])
+                    self.assertNotIn("[n]ew", lines[1])
             split = list_frame(pane, rows, 0, dict(pages, split_agents=True), (30, 120))
             self.assertIn("↵ split  n popup", split["lines"][1])
-            self.assertNotIn("n new pane", split["lines"][1])
+            self.assertNotIn("[n]ew", split["lines"][1])
             rows[0].pop("preview")
             unavailable = list_frame(pane, rows, 0, pages, (30, 120))
             self.assertIn("n:new pane", unavailable["footer"])
             self.assertNotIn("preview", unavailable["footer"])
             rows[0]["preview"] = rows[1]["preview"]
             loose = list_frame(pane, rows, 2, pages, (30, 120))
-            self.assertNotIn("n new pane", loose["lines"][3])
+            self.assertNotIn("[n]ew", loose["lines"][3])
 
     def test_pane_action_stays_with_enter_across_chat_names(self):
         rows = chat_rows(2, ())
@@ -4202,7 +4202,7 @@ class FooterHintTests(unittest.TestCase):
                         pane, "session_usage", return_value=Usage(total)):
                     frame = list_frame(pane, rows, index, pages, (30, 95), preview_open=True)
                     line = frame["lines"][index + 1]
-                    self.assertIn("↵ jump  n new pane", line)
+                    self.assertIn("↵ jump  [n]ew", line)
                     self.assertIn(Usage(total).compact(), line)
                     self.assertIn("Shift+N then ↵ attach all", frame["lines"][0])
                     self.assertIn("o:notices", frame["lines"][0])
@@ -4504,7 +4504,7 @@ class ListSpaceTests(unittest.TestCase):
         original = [
             (0, 0, "AGENTS 1", bold), (0, 10, "[1]", bold), (0, 15, "r:runs 0", dim), (0, 25, "a:alerts", dim),
             (1, 0, "›", bold), (1, 2, "○", bold), (1, 4, "CL", dim),
-            (1, 7, "c00", bold), (1, 26, "↵ jump", dim), (1, 12, "n new pane", dim),
+            (1, 7, "c00", bold), (1, 26, "↵ jump", dim), (1, 12, "[n]ew", dim),
             (3, 0, "─" * 34, dim), (4, 0, "Claude", bold), (5, 0, "No recent activity", dim),
             (2, 0, "? Help  ↵ jump  → preview  n:pane", dim),
         ]

@@ -4218,17 +4218,14 @@ def preview_hint(preview_open):
 def chat_actions(name_end, first_field, enter_end, right_edge, pages, preview_open):
     """Keep the pane action beside Enter and use the name gap for session controls."""
     room = first_field - name_end - 4
-    pane = ""
-    if not pages.get("split_agents"):
-        # Leave a separator before any token count.
-        beside_enter = fullest_footer(right_edge - enter_end - 3, "n new pane", "n pane", "")
-        if beside_enter:
-            yield enter_end + 2, beside_enter
-        else:
-            pane = "n new pane"
+    pane = "" if pages.get("split_agents") else "[n]ew"
+    # Leave a separator before any token count.
+    if pane and enter_end + 2 + len(pane) < right_edge:
+        yield enter_end + 2, pane
+        pane = ""
     preview = preview_hint(preview_open)
     extra = fullest_footer(room, hint_line(pane, preview, "m manage"), hint_line(pane, preview),
-                           pane or ("← hide" if preview_open else "→ show"), "n pane" if pane else "", "")
+                           pane or ("← hide" if preview_open else "→ show"), "")
     if extra:
         yield name_end + 2, extra
 
