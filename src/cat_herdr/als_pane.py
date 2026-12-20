@@ -4292,6 +4292,7 @@ def footer_hints(page, section, row, record, pages, *, can_open, viewer, can_pre
     return [(restore_hint if agents and wide else "", 0, ""), (no_tmux_hint if agents else "", 1, no_tmux),
             ("? Help", 0, ""), ("↑↓ move" if section else "", 5, ""), *row_keys,
             (("t:flat" if tree else "t:tree") if tree is not None else "", 1, ""),
+            ("N:tile" if agents and any(chat.get("tmux") for chat in pages.get("agents", ())) else "", 4, ""),
             ("m:manage", 3, ""), ("s:saved" if agents and not restore_hint else "", 3, ""),
             ("U:usage" if subscription_usage is not None else "", 4, ""),
             ("1-9 node" if jump_numbers else "", 5, ""), ("Esc back" if not agents else "", 1, "Esc"),

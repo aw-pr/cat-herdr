@@ -4139,7 +4139,7 @@ class FooterHintTests(unittest.TestCase):
                 self.assertFalse(short.get(10))
                 tall = list_frame(pane, rows, 0, pages, (30, 78), no_tmux_hint="u:no tmux 15")["lines"]
                 self.assertEqual(tall[29], short[11])
-                self.assertEqual(tall[28], "↑↓ move  s:saved  1-9 node")
+                self.assertEqual(tall[28], "↑↓ move  N:tile  s:saved  1-9 node")
 
     def test_restore_leads_the_footer_at_every_width(self):
         rows = chat_rows(1, ())
