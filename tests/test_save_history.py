@@ -116,7 +116,9 @@ class HistoryTests(unittest.TestCase):
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
                 self.assertEqual(saved.restore_command(args, None), 2)
-            self.assertEqual(err.getvalue(), "usage: cat-herdr restore [-n] [--from N] [name...] | --from-disk [--pick N,...]\n")
+            self.assertEqual(err.getvalue(), "usage: cat-herdr restore [-n] [--from N] [name...] | --from-disk [--pick N,...]"
+                                             " | --layout NAME [--from N] [-n|--dry-run] [--programs] | --dismiss"
+                                             " | --all [--from N] [-n|--dry-run]\n")
 
 
 if __name__ == "__main__":

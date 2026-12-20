@@ -20,6 +20,17 @@ als \- list running agent sessions and what each one is doing
 .RB [ \-\-from\ N ]
 .RI [ name ...]
 .br
+.B cat-herdr restore \-\-layout NAME
+.RB [ \-\-from\ N ]
+.RB [ \-n | \-\-dry\-run ]
+.RB [ \-\-programs ]
+.br
+.B cat-herdr restore \-\-dismiss
+.br
+.B cat-herdr restore \-\-all
+.RB [ \-\-from\ N ]
+.RB [ \-n | \-\-dry\-run ]
+.br
 .B cat-herdr saves
 .SH DESCRIPTION
 .B als
@@ -45,9 +56,13 @@ Press
 .B s
 on the Agents page to open Saved chats, where
 .B S
-saves chats with a tmux pane and
+saves chats and windows,
 .B r
-reopens them.
+reopens chats,
+.B R
+previews a saved session's layout and
+.B a
+reviews a restore of the whole save.
 The main view colours session names by attachment. Manage colours names by
 agent status and shows the provider or pane command, name, activity age,
 model and effort, status, tokens, context left and attachment where available.
@@ -67,7 +82,7 @@ resume if the process has exited. Any other key cancels. Right stays on the chat
 Active Autometta runs follow under an Autometta heading, live dispatches before waiting runs.
 On the main list a run's row names its repo. The chat registered as fleet orchestrator heads
 that section, and an unfolded run shows the chat registered for its repo beneath it, marked
-orch; Left on it folds the run. An unfolded run's cards sit under a column header, and a faint rule closes off each run. Enter, the preview and n act on that chat as on
+orch; Left on it folds the run. An unfolded run's cards sit under it with no column header: each row writes try and est beside those figures, and drops the two words before any figure as the pane narrows. A faint rule closes off each run. Enter, the preview and n act on that chat as on
 its own row. A registration that is closed or expired shows dimmed, with not listening.
 Failures on Agents lists repo-wide halts from the past 72 hours.
 Find a card failure in its run's cards on Agents or Runs, or in Alerts.
@@ -81,6 +96,10 @@ finish time, then the cards done. Enter or a click unfolds a finished run as
 it does a live one. Cards are listed in columns under a header: stage, status,
 try (attempts out of the card's ceiling), worker and verifier models, tokens and est
 (percent of estimate). A model is blue while its seat works and green once done.
+Under a card, each live worker, verifier, fixer or referee whose chat was
+found has a seat row with the chat's age and status; selecting it shows the
+latest reply, and Enter opens the chat's recent replies and tool calls
+read-only until Esc returns to the row.
 A detail pane below a divider shows the selected card: its id,
 state, objective, tokens, percentage of estimate and attempts. Up and Down move the pane with the
 selection; a click selects a card and shows it in the pane without opening
@@ -155,6 +174,43 @@ and numbers separated by commas, open those chats as
 .B cat-herdr restore
 does. Names are taken from folders. Exits 1 with "No recent chats found" when there are none.
 .TP
+.BR "cat-herdr restore" " \-\-layout NAME [\-\-from N] [\-n|\-\-dry\-run] [\-\-programs]"
+Rebuild one detached tmux session by its exact saved name. Use the current save
+or save N from
+.BR "cat-herdr saves" .
+With
+.B \-n
+or
+.B \-\-dry\-run
+list the windows, shell folders and chat actions without opening anything.
+Use separately from chat names, transcript searches and picks.
+With
+.B \-\-programs
+also start the programs listed under [restore.programs] in the settings file,
+each in the panes saved with exactly that program name. It is valid only with
+.BR \-\-layout .
+A restore of a whole save with
+.B \-\-all
+starts them without it.
+.TP
+.BR "cat-herdr restore" " \-\-all [\-\-from N] [\-n|\-\-dry\-run]"
+Restore a whole save: every saved tmux session that is not in tmux, from the
+current save or save N. A session that exists is left alone. A session that
+[restore.sessions] or restore.skip_folders skips is left out, and one with a
+rebuild command gets a detached session whose pane runs that command. Any
+other session with saved windows is rebuilt with its chats, and with the
+programs listed under [restore.programs]. Chats saved without windows, or
+with a configured launcher, reopen as
+.B cat-herdr restore
+reopens them. With
+.B \-n
+or
+.B \-\-dry\-run
+print the review and change nothing. It takes no names and no other option.
+The last line is "Restored N sessions", with the numbers skipped and failed
+when not zero. Exits 1 when a session failed, or when the settings are
+invalid or name a missing executable, in which case nothing is built.
+.TP
 .B cat-herdr saves
 List the saves kept for 7 days, newest first. With
 .B \-\-from N
@@ -170,6 +226,10 @@ opens the live preview when it fits.
 .TP
 .B u
 On Agents, show or hide chats without a tmux pane.
+.TP
+.B \- +
+On Agents and Runs, \- folds every repo heading and every run, and + or =
+unfolds every heading and every live run. Finished runs stay folded.
 .TP
 .B t
 On Agents, group chats by repo in a tree, or return to the flat list.
@@ -203,6 +263,9 @@ Inside tmux 3.2 or later the jump opens a popup over the dashboard. A chat in
 the dashboard's own tmux session is switched to instead, as is every chat on
 an older tmux. To switch every time, set jump = "switch" under [tmux] in the
 settings file.
+Set jump = "split" under [tmux] to open live agents in a new pane beside
+the dashboard with Enter or a click. Within the same session, Enter jumps
+to the original pane. In that mode n opens the popup instead.
 Toggle a repo heading or a run's cards, open the selected card, or show
 the detail for a selected halt or alert.
 .TP
@@ -220,7 +283,22 @@ Right opens a run's cards. On a repo heading, Left folds it and Right
 opens it or selects its first run if already open.
 .TP
 .B n
-Open a chat in a new split beside the dashboard.
+Open a chat in a new split beside the dashboard. With jump = "split"
+under [tmux], n opens the popup instead, the way Enter does by default.
+.TP
+.B N
+Press Shift+N to open the picker with every live tmux agent selected.
+The heading shows tile and window counts and the destination session.
+Use Space to toggle a row, a to clear or select all, Enter to open, or Esc to cancel.
+Inside tmux, the dashboard stays in its window and new numbered windows
+open in the current session, with up to six tiles each.
+For ten sessions, Agents 1/2 holds six tiles and Agents 2/2 holds four.
+Use the outer prefix then n or p to move between windows, or w to choose
+the dashboard. A reminder appears for five seconds after opening.
+If Hyper+A sends Ctrl+Alt+A as the outer prefix, use Hyper+A then n for
+the next window. Ctrl+B reaches the agent inside a tile with its default prefix.
+Outside tmux, Cat Herdr creates a new ch-agents session.
+Agents in the same session share one tile.
 .TP
 .B m
 Open Manage Sessions, starting on the selected chat's session when available.
@@ -276,32 +354,69 @@ A status feed is the surest. OpenCode and Pi chats are skipped. The file is
 in Cat Herdr's state directory.
 .PP
 The dashboard saves by itself when it starts, when it quits or is shut down, and
-every 15 minutes. After a reboot it keeps the earlier save until you restore the
-waiting chats or make a new save.
+every 15 minutes. After a reboot the earlier save is waiting: no automatic save
+replaces it until its chats are back and every saved tmux session that holds a
+pane without a chat exists in tmux again under its saved name, or until you
+dismiss it. A session that [restore.sessions] or restore.skip_folders marks for
+skipping is not waited for; when the settings cannot be read, every session is
+waited for. While a save waits, Saved chats
+.RB ( s
+on Agents) shows a line that starts with Restore waiting and gives the number of
+chats not running and the sessions not restored. Press
+.B X
+there, or run
+.BR "cat-herdr restore \-\-dismiss" ,
+to stop waiting and restore nothing; automatic saves then resume.
+.B S
+and
+.B cat-herdr save
+replace the earlier save at once. The earlier save stays among the saves however
+old it is, until a later restart of tmux leaves a newer one in its place.
 .PP
 Every save is also kept in a
 .I saves
 directory beside
 .I saved-chats.json
-for 7 days. An automatic save is kept only when the chats changed.
+for 7 days. An automatic save is kept only when the chats or the tmux windows
+changed.
 .B cat-herdr saves
 lists them, newest first.
+.PP
+A save also records the windows of the tmux server, with or without a chat in
+them: each window's session, name and layout, and each pane's folder and the
+name of the program in its foreground. A pane that holds a saved chat is linked
+to it. No scrollback, command line or environment is kept.
+.B cat-herdr save
+and
+.B S
+save the windows even when no chat is running and say how many. The automatic
+save never writes a save without a chat. A window is left out when a folder or
+program name in it holds a tab or a line break. When tmux cannot list its
+windows, or one of them lacks a layout, a folder or a program name, the save
+holds chats only. Plain restore and the dashboard's lowercase
+.B r
+reopen chats only.
 .PP
 Press
 .B s
 on the Agents page to open Saved chats, a tree of days, saves, tmux sessions
-and chats. Up and Down, or
+and panes. The newest save starts selected. Shell rows show the window,
+command and folder of each non-chat pane, including those in sessions
+without chats. They are informational and leave chat counts unchanged.
+Up and Down, or
 .B k
 and
 .BR j ,
-move; Right, Left,
+move.
+.BR H ", " M " and " L
+jump to the top, middle and bottom of the screen. Right, Left,
 .B l
 and
 .B h
 open and close rows.
 .B r
-restores the selected chat, session or save once you press
-.BR y ;
+restores chats under the selected row once you press
+.BR y .
 .B Enter
 on a chat does the same.
 When every chat under the row is already running the page says so
@@ -317,6 +432,89 @@ or
 .B q
 goes back to Agents.
 .PP
+On Saved chats, press
+.B A
+for the archive: every interactive Claude Code and Codex chat kept in
+transcripts, of any age and number, newest message first. Chats already
+running, with a missing folder or not started from the command line are left
+out, as in Recent transcripts, which keeps its 7 days and 30 chats. Each row
+shows the time of the last message as YYYY-MM-DD HH:MM UTC, the provider, the
+title or else the first prompt, and the folder; mtime marks the transcript
+file's modification time, shown when no message has a time. The selected
+chat's session id and first prompt are under the list.
+.B /
+opens a filter on the name or title, the folder and the first prompt, as
+typed and in either case:
+.B Enter
+applies it and
+.B Esc
+leaves the filter as it was.
+.B Esc
+on a filtered list clears it, and
+.BR Esc ,
+.B b
+or
+.B q
+goes back to Saved chats. Browsing opens nothing and leaves transcripts
+unchanged.
+.PP
+On one chat in a save, Recent transcripts or the archive, press
+.B D
+and type a tmux session name of 1 to 64 ASCII letters, digits, underscores
+or hyphens, starting with a letter or digit. Press
+.B Enter
+to preview the provider, chat ID and destination. An exact match opens a
+new window in that session. A free name creates a new session, with
+.B via KEY
+shown when the selected saved chat has a configured launcher mark.
+Both {name} and {base} receive the full destination. Existing sessions
+and transcript results use built-in resume. Press
+.B Esc
+to cancel at either step or
+.B y
+to recheck and open just that chat. A running chat or a change in its
+folder, program, launcher or destination stops placement.
+.PP
+On a saved session heading, press
+.B R
+to preview its layout. Press
+.B Esc
+to cancel or
+.B y
+to recheck that exact save and rebuild the detached session with its splits.
+A missing or changed save, a name in use or a running chat stops the restore.
+For a chat with a configured launcher, use
+.B r
+on the chat. Other panes open shells in their saved folders even when
+[restore.programs] lists the recorded command.
+.PP
+To restore a whole save, select it, or any session, chat or shell row under
+it, and press
+.BR a .
+The page lists exactly what
+.B cat-herdr restore \-\-all \-n
+prints for that save and changes nothing; Up, Down, PgUp, PgDn, g and G
+scroll it. Press
+.BR Esc ", " b " or " q
+to cancel or
+.B y
+to check the save and settings again and restore every session of it that
+is not in tmux, as
+.B cat-herdr restore \-\-all
+does. Unlike
+.B r
+and
+.BR R ,
+this starts the programs listed under [restore.programs]. A missing or
+changed save stops it, and when the review would now read differently
+nothing is built and the page says the settings changed and asks you to
+press a to review again. A settings error shows the config \-\-check message in place of the
+review. The page then shows the count of sessions restored, skipped and
+failed, with "? explains" when one failed. On a day row or Recent
+transcripts,
+.B a
+asks for a save.
+.PP
 A restored chat reopens with the model, effort and flags it was running with.
 Cat Herdr adds no permission flags or other defaults of its own. To use other
 flags, start your chats through your own launcher, have it mark the tmux pane with
@@ -325,14 +523,16 @@ file; this is optional
 (see docs/ai-configuration.md).
 .PP
 Each chat reopens in a tmux session of its old name and in its old folder. When
-a session of that name already exists, the dashboard asks:
+a session of that name already exists,
+.B r
+offers a choice.
 .B w
 opens the chats in a new window of it,
 .B n
 uses a numbered new name, and
 .B Esc
 cancels. Nothing already there is touched, and a chat that is already running
-is never opened twice. Window layout and splits are not rebuilt. On the command line such a chat opens in a new window,
+is never opened twice. With plain command-line restore such a chat opens in a new window,
 with a warning. A chat that is
 .IR running ,
 has
@@ -342,6 +542,11 @@ or has
 or
 .I no codex
 on the PATH stays closed.
+A chat saved twice with one provider and chat id opens once: the later copy is
+.I dropped
+and its line or row ends with
+.B same chat as
+and the name of the chat that opens.
 .PP
 .B cat-herdr restore
 reopens the saved chats;
@@ -363,6 +568,101 @@ and after it
 .BR "cat-herdr restore" ;
 if the dashboard was running, it saved on shutdown and there is nothing to do
 beforehand.
+.PP
+.B cat-herdr restore \-\-layout NAME
+recreates the windows in order with their saved names, sizes and splits.
+Each linked chat resumes once in its chat folder. Other panes open a shell
+in the saved pane folder. Recorded programs never run by default.
+The session name must be free, the layout and settings valid, folders and
+providers available, and the chats stopped. If a configured launcher matches,
+use single-chat restore with the chat name so the launcher can build its own
+session. On failure the command exits 1 and leaves any new work in place.
+.PP
+To start a program again, list it under [restore.programs] in the settings
+file and add
+.BR \-\-programs .
+Each key is a saved program name of 1 to 64 letters, digits, dots, underscores,
+plus or minus signs, not starting with a dot; quote a key that holds a dot. Each
+value is an array of strings: the absolute path of an executable, then its
+arguments. For example:
+.PP
+.nf
+[restore.programs]
+vim = ["/usr/bin/vim"]
+"python3.12" = ["/usr/bin/python3", "\-m", "http.server", "8000"]
+.fi
+.PP
+A pane without a chat whose saved program name is one of the keys, letter for
+letter, runs that command exactly as written in its saved folder. No shell
+reads it, nothing is looked up on the PATH and no words are replaced. Every
+other pane gets a shell, and nothing recorded in a save is run or passed as an
+argument. The preview shows "run" and the executable for such a pane. Without
+.B \-\-programs
+a layout restore ignores the table, and neither plain restore nor
+.B r
+or
+.B R
+on Saved chats starts a program.
+.B cat-herdr restore \-\-all
+is the only other command that uses it, and
+.B a
+then
+.B y
+on Saved chats runs it for one save. With either, every listed program
+must be executable or nothing opens.
+.PP
+Saved chats marks sessions without chats as "skipped by settings" or
+"rebuilt by settings" according to [restore.sessions]. Use an exact name
+or a quoted prefix ending in * with the value "skip" or an array of command
+words starting with an absolute executable path. The rebuild command comes
+only from settings, never from a save. An exact name wins, then the longest
+matching prefix.
+.PP
+With no name match, restore.skip_folders marks a session for skipping if
+every pane in every window is in or under one of the listed absolute
+folders. These labels leave chat restore unchanged, and also
+.B R
+and
+.BR "cat-herdr restore \-\-layout NAME" .
+.PP
+.B cat-herdr restore \-\-all
+restores a whole save and is the one command that follows these rules and
+starts the programs under [restore.programs] for every session; the
+.B a
+key on Saved chats does the same after its review. Each saved
+session is handled in save order. One that is already in tmux is left alone;
+its line says "exists", and adds "1 chat not running" when a chat saved
+in it has stopped, which keeps the save waiting. A skipped session is left
+out. A rebuild command runs word for word, with no shell, as the one pane of
+a new detached session, in the session's first saved pane folder or in the
+home folder when that is not a directory; a session that is gone a second
+later counts as failed. Any other session with saved windows is rebuilt as
+.B \-\-layout NAME \-\-programs
+rebuilds it. A session with chats and no saved windows, or with a chat that
+reopens through a configured launcher, has its chats reopened as plain
+restore reopens them; a launcher session's windows are not rebuilt and its
+line ends "layout not rebuilt (launcher)".
+.PP
+A chat saved twice is opened once and its later copy is listed as dropped. A
+pane that points at a dropped chat, at a chat that is already running, or
+again at a chat already placed opens a shell in its saved folder. The settings
+are checked before anything is built. After that a session that cannot be
+rebuilt is reported with its reason and the others go ahead; a session whose
+build fails after it was created, or one of whose chats does not open, is
+removed again so that a later run can retry it, and a session that existed
+before is never changed. Sessions that already exist are in none of the
+counts of the last line. When nothing of the save is waiting afterwards,
+automatic saves resume.
+.PP
+For example, to bring an editor back with its files, keep a Session.vim in
+the pane's folder and list the editor:
+.PP
+.nf
+[restore.programs]
+nvim = ["/usr/bin/nvim", "\-S"]
+.fi
+.PP
+nvim \-S reloads the Session.vim of the folder it starts in.
 .SS Chat usage
 The selected Claude or Codex chat shows total tokens and any recorded
 percentage of context left. At 64 columns or wider the Agents list also
@@ -449,7 +749,7 @@ on a five second interval.
 .SH FILES
 .TP
 .I saved-chats.json
-Saved chats under
+Saved chats and tmux windows under
 .IR ~/.local/state/cat-herdr/ ,
 or under
 .I $XDG_STATE_HOME/cat-herdr/
@@ -458,6 +758,14 @@ when that variable is set.
 .I saves/
 Dated copies of each save, kept for 7 days, beside
 .IR saved-chats.json .
+.TP
+.I ~/.local/state/ai-quota/claude.json, codex.json
+Optional quota readings written by another tool, shown as bars on the top
+line of the dashboard. Read only. The folder is
+.I $AI_QUOTA_DIR
+when that is set, else
+.I $XDG_STATE_HOME/ai-quota
+when that is set. See the configuration guide for the format.
 .TP
 .I ~/Scripts/agent-sessions/_tc-core.sh
 The launcher table: suffix to agent, model and colour.
@@ -471,6 +779,9 @@ to validate
 .I $XDG_CONFIG_HOME/cat-herdr/config.toml
 (default
 .IR ~/.config/cat-herdr/config.toml ).
+The check also fails when a command under [restore.programs] or [restore.sessions]
+is not an array of strings starting with an absolute path, or its executable
+is missing or cannot be run.
 See the
 .UR https://github.com/aw-pr/cat-herdr/blob/main/docs/ai-configuration.md
 user configuration guide

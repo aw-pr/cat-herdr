@@ -100,6 +100,54 @@ class SavesCase(unittest.TestCase):
         self.tmux.closes = set(closes)
 
 
+class SessionActionTests(unittest.TestCase):
+    def window(self, name, *folders):
+        return dict(session=name, window="main", panes=[
+            dict(folder=folder, command="untrusted", args=["from save"]) for folder in folders])
+
+    def test_names_win_over_folders_and_only_settings_supply_arguments(self):
+        command = ("/bin/tool", "two words", ";", "$HOME")
+        settings = saved.config.Settings(sessions=(("pre*", "skip"), ("preview-*", command),
+                                                   ("preview-work", "skip"), ("work", command)),
+                                         skip_folders=("/scratch",))
+        data = dict(windows=[self.window(name, "/scratch") for name in
+                             ("preview-work", "preview-other", "pre", "work", "Work")])
+        self.assertEqual(saved.session_actions(data, settings), {
+            "preview-work": ("skip", "preview-work", ()),
+            "preview-other": ("command", "preview-*", command),
+            "pre": ("skip", "pre*", ()),
+            "work": ("command", "work", command),
+            "Work": ("skip", "/scratch", ()),
+        })
+
+    def test_every_pane_in_every_window_must_be_covered(self):
+        settings = saved.config.Settings(skip_folders=("/a/tmp/", "/b"))
+        data = dict(windows=[self.window("both", "/a/tmp/inner", "/b"),
+                             self.window("mixed", "/b", "/other"), self.window("both", "/b/sub"),
+                             self.window("split", "/b"), self.window("split", "/other"),
+                             self.window("sibling", "/a/tmp2"), self.window("parent", "/a/tmp/../other"),
+                             self.window("empty"), self.window("missing", "/b", None)])
+        actions = saved.session_actions(data, settings)
+        self.assertEqual(actions.pop("both"), ("skip", "/a/tmp/", ()))
+        for name in ("mixed", "split", "sibling", "parent", "empty", "missing"):
+            self.assertEqual(actions[name], ("restore", "", ()))
+
+    def test_window_order_then_chat_only_sessions_and_chats_always_restore(self):
+        chats = [dict(provider="claude", session_id=ident, name=name, tmux_session=name, folder="/tmp")
+                 for ident, name in ((A, "logs"), (B, "work"), (C, "extra"), (D, "preview-chat"))]
+        data = dict(windows=[self.window(name, "/tmp") for name in ("work", "plain", "preview-chat", "work")],
+                    chats=chats)
+        settings = saved.config.Settings(sessions=(("work", ("/bin/tool",)), ("preview-*", "skip"), ("logs", "skip")),
+                                         skip_folders=("/tmp",))
+        for rules in (settings, saved.config.Settings()):
+            actions = saved.session_actions(data, rules)
+            self.assertEqual(list(actions), ["work", "plain", "preview-chat", "logs", "extra"])
+            self.assertEqual(actions.pop("plain").kind, "skip" if rules.skip_folders else "restore")
+            self.assertEqual(set(actions.values()), {saved.SessionAction("restore", "", ())})
+        self.assertEqual(list(saved.session_actions(dict(chats=chats), settings)),
+                         ["logs", "work", "extra", "preview-chat"])
+
+
 class SavedTreeTests(SavesCase):
     def rows(self, days):
         return [row for day in days for save in day["rows"] for session in save["rows"] for row in session["rows"]]
@@ -148,7 +196,8 @@ class SavedTreeTests(SavesCase):
         [day] = saved.saves_tree([], {})
         [save] = day["rows"]
         web, copy = save["rows"]
-        self.assertEqual([saved.restorable(row) for row in (day, save, web, copy, *web["rows"])], [0, 1, 1, 1, 1, 0])
+        self.assertEqual([saved.restorable(row) for row in (day, save, web, copy, *web["rows"])], [0, 1, 1, 0, 1, 0])
+        self.assertEqual(saved.nothing_to_open_message(copy), "Nothing to restore here")
 
     def test_restore_row_opens_only_its_chats_from_its_save(self):
         self.week()
@@ -171,7 +220,7 @@ class SavedTreeTests(SavesCase):
         one = self.chat(A, "web", "a", "one")
         self.entry("newest", "manual", [one, dict(one, tmux_session="copy", name="again")])
         [save] = saved.saves_tree([], {})[0]["rows"]
-        self.assertEqual(saved.restore_message(saved.restore_row(save, [], {})), "Opened 1 chat")
+        self.assertEqual(saved.restore_message(saved.restore_row(save, [], {})), "Opened 1 chat · 1 dropped")
         self.assertEqual(self.tmux.changes(), ["new-session", "set-option"])
 
     def test_a_restore_plans_again_and_skips_a_chat_that_has_started(self):
@@ -210,7 +259,9 @@ class SavedTreeTests(SavesCase):
                              (("web", "nope", "gone", "nope"), "No saved chat named nope\nNo saved chat named gone\n")):
             with self.subTest(names=names):
                 self.assertEqual(self.command(*names), (1, "", lines, []))
-        usage = "usage: cat-herdr restore [-n] [--from N] [name...] | --from-disk [--pick N,...]\n"
+        usage = ("usage: cat-herdr restore [-n] [--from N] [name...] | --from-disk [--pick N,...]"
+                 " | --layout NAME [--from N] [-n|--dry-run] [--programs] | --dismiss"
+                 " | --all [--from N] [-n|--dry-run]\n")
         for args in (("--bogus",), ("web", "-x"), ("--from",)):
             with self.subTest(args=args):
                 self.assertEqual(self.command(*args), (2, "", usage, []))
@@ -483,7 +534,9 @@ class SavedChatsPageTests(SavesCase):
         self.week()
         for pane in PANES:
             with self.subTest(pane=pane.__name__):
-                frames = self.play(pane, [ord("?"), curses.KEY_NPAGE, ord("s"), 27, 27, ord("s"), ord("?"), ord("s"), 27, 27])
+                # Two rows taller than usual, so the first screen of Help still ends with the states.
+                frames = self.play(pane, [ord("?"), curses.KEY_NPAGE, ord("s"), 27, 27, ord("s"), ord("?"), ord("s"), 27, 27],
+                                   size=(SIZE[0] + 2, SIZE[1]))
                 agents = " ".join((self.text(frames[1]) + self.text(frames[2])).split())
                 self.assertIn("s Open Saved chats", agents)
                 self.assertNotIn("R List", agents)
@@ -492,7 +545,7 @@ class SavedChatsPageTests(SavesCase):
                 page_help = " ".join(self.text(frames[7]).split())
                 for words in ("r restore the selected chat, tmux session or save", "S save the chats in tmux now",
                               "Esc b q go back to Agents", "no folder the folder it ran in is gone", "no codex codex is not",
-                              "running already open in tmux", "new window"):
+                              "running already open in tmux", "new window", "a review a restore of the whole save"):
                     self.assertIn(words, page_help)
                 self.assertEqual(frames[8][0].split("  ")[0], "Hook Setup")
                 self.assertEqual(frames[9][0].split("  ")[0], "Saved chats Help")

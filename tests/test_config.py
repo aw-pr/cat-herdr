@@ -15,7 +15,7 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from cat_herdr import als_pane, config
+from cat_herdr import als_pane, config, saved
 
 
 class ConfigTests(unittest.TestCase):
@@ -85,10 +85,10 @@ class ConfigTests(unittest.TestCase):
                     self.assertIn(field, result.stderr)
                 self.assertEqual(self.path.read_bytes(), contents.encode())
 
-    def test_the_tmux_jump_is_popup_unless_the_file_says_switch(self):
+    def test_the_tmux_jump_defaults_to_popup_and_respects_explicit_modes(self):
         self.assertEqual(config.Settings().tmux_jump, "popup")
         for contents, jump in (('[display]\npreview = "open"\n', "popup"), ('[tmux]\njump = "popup"\n', "popup"),
-                               ('[tmux]\njump = "switch"\n', "switch")):
+                               ('[tmux]\njump = "split"\n', "split"), ('[tmux]\njump = "switch"\n', "switch")):
             with self.subTest(contents=contents):
                 self.write_config(contents)
                 self.assertEqual(config.load_settings(self.path).tmux_jump, jump)
@@ -288,3 +288,154 @@ class LauncherConfigTests(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("other", done.stdout + done.stderr)
         self.assertNotEqual(self.check('[restore]\nlaunchers = "x"\n').returncode, 0)
+
+
+class ProgramConfigTests(unittest.TestCase):
+    setUp = ConfigTests.setUp
+    write_config = ConfigTests.write_config
+    cli = ConfigTests.cli
+    check = LauncherConfigTests.check
+
+    def test_the_programs_table_is_read_word_for_word_beside_other_settings(self):
+        longest = "n" * 64
+        self.write_config('[restore.launchers]\nwork = "tool {name}"\n\n[restore.programs]\n'
+                          'vim = ["/absent/vim"]\n"python3.12" = ["/bin/sh", "a b", "", "$HOME; ~", "{name}"]\n'
+                          f'-zsh = ["/bin/sh"]\n"g++" = ["/bin/sh"]\n{longest} = ["/bin/sh"]\n')
+        settings = config.load_settings(self.path)
+        self.assertEqual(settings.programs, (
+            ("vim", ("/absent/vim",)), ("python3.12", ("/bin/sh", "a b", "", "$HOME; ~", "{name}")),
+            ("-zsh", ("/bin/sh",)), ("g++", ("/bin/sh",)), (longest, ("/bin/sh",))))
+        self.assertEqual(settings.launchers, (("work", "tool {name}"),))
+        self.assertEqual(config.Settings().programs, ())
+        self.assertEqual(config.dashboard_settings(), settings)
+
+    def test_bad_programs_name_their_key(self):
+        too_long = "n" * 65
+        for line, name in (('sleep = "/bin/sleep 1"', "sleep"), ("sleep = []", "sleep"), ('sleep = ["relative", "a"]', "sleep"),
+                           ('sleep = ["/bin/sh", 3]', "sleep"), ('sleep = ["/bin/sh", true]', "sleep"),
+                           ('sleep = ["/bin/sh", ["-c"]]', "sleep"), ('sleep = ["/bin/sh", "a\\u0000b"]', "sleep"),
+                           ('sleep = ["/bin/sh\\u0000", "a"]', "sleep"), ('sleep = ["~/bin/tool"]', "sleep"),
+                           ('sleep = ["sh"]', "sleep"), ('sleep = [""]', "sleep"), ("sleep = 3", "sleep"),
+                           ('sleep = {argv = ["/bin/sh"]}', "sleep"), ('".hidden" = ["/bin/sh"]', ".hidden"),
+                           ('"" = ["/bin/sh"]', "restore.programs."), ('"bad name" = ["/bin/sh"]', "bad name"),
+                           ('"a/b" = ["/bin/sh"]', "a/b"), ('"sleep;" = ["/bin/sh"]', "sleep;"),
+                           (too_long + ' = ["/bin/sh"]', too_long), ('"caf\\u00e9" = ["/bin/sh"]', "restore.programs.")):
+            with self.subTest(line):
+                done = self.check("[restore.programs]\n" + line + "\n")
+                self.assertEqual(done.returncode, 1)
+                self.assertIn(name, done.stderr)
+                with self.assertRaises(config.ConfigError):
+                    config.load_settings(self.path)
+
+    def test_an_unquoted_dotted_name_is_refused_with_the_remedy(self):
+        done = self.check('[restore.programs]\npython3.12 = ["/bin/sh"]\n')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("restore.programs.python3", done.stderr)
+        self.assertIn("quotes", done.stderr)
+        self.assertEqual(self.check('[restore]\nprograms = ["/bin/sh"]\n').returncode, 1)
+
+    def test_check_needs_each_executable_and_runs_none(self):
+        tool = self.home / "tool"
+        tool.write_text('#!/bin/sh\ntouch "$HOME/ran"\n')
+        tool.chmod(0o700)
+        plain = self.home / "plain"
+        plain.write_text("#!/bin/sh\n")
+        plain.chmod(0o600)
+        launchers = [[sys.executable, "-B", "-m", "cat_herdr"], [sys.executable, "-B", str(ROOT / "cat-herdr")],
+                     [sys.executable, "-B", str(ROOT / "als")]]
+
+        def check(launcher):
+            return subprocess.run([*launcher, "config", "--check"], cwd=self.home, env=self.env, capture_output=True,
+                                  text=True, timeout=10)
+
+        for launcher in launchers:
+            self.write_config(f'[restore.programs]\nfine = ["{tool}", "x; y"]\n')
+            done = check(launcher)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn("configuration is valid", done.stdout)
+            for missing in (self.home / "gone", plain, self.home):
+                with self.subTest(launcher=launcher[-1], missing=missing):
+                    self.write_config(f'[restore.programs]\nfine = ["{tool}"]\nlost = ["{missing}", "x"]\n')
+                    done = check(launcher)
+                    self.assertEqual(done.returncode, 1)
+                    self.assertIn(f"{self.path}: restore.programs.lost: {missing} is not an executable file", done.stderr)
+                    self.assertEqual(config.load_settings(self.path).programs[1], ("lost", (str(missing), "x")))
+        self.assertFalse((self.home / "ran").exists())
+
+    def test_a_settings_toggle_keeps_the_programs_table(self):
+        self.write_config('[restore.programs]\nvim = ["/absent/vim", "a b"]\n')
+        result = config.toggle_integration("cctop")
+        self.assertEqual(result, config.Settings(cctop=False, programs=(("vim", ("/absent/vim", "a b")),)))
+        self.assertIn(b'vim = ["/absent/vim", "a b"]\n', self.path.read_bytes())
+
+
+class SessionConfigTests(unittest.TestCase):
+    setUp = ConfigTests.setUp
+    write_config = ConfigTests.write_config
+    cli = ConfigTests.cli
+
+    def test_rules_keep_file_order_and_literal_words(self):
+        longest = "n" * 64
+        self.write_config('[restore]\nskip_folders = ["/a b/", "/$HOME/{work}"]\n'
+                          '[restore.sessions]\n"preview-*" = "skip"\n'
+                          '"_café 2" = ["/a b/tool", "", "one ; literal", "$HOME", "~", "{name}"]\n'
+                          f'{longest} = "skip"\n"{longest}*" = ["/bin/sh"]\n')
+        settings = config.load_settings(self.path)
+        self.assertEqual(settings.skip_folders, ("/a b/", "/$HOME/{work}"))
+        self.assertEqual(settings.sessions, (("preview-*", "skip"),
+                                             ("_café 2", ("/a b/tool", "", "one ; literal", "$HOME", "~", "{name}")),
+                                             (longest, "skip"), (longest + "*", ("/bin/sh",))))
+        self.assertEqual(config.Settings().sessions, ())
+        self.assertEqual(config.Settings().skip_folders, ())
+        self.write_config("[restore]\nskip_folders = []\n[restore.sessions]\n")
+        self.assertEqual(config.checked_settings(self.path), config.Settings())
+
+    def test_invalid_session_keys_and_duplicate_keys(self):
+        for key in ("", "*", "a**", "a*b", "a ", "a *", " a", "-a", "a.b", "a?", "a/b", "$HOME",
+                    "{name}", "~", "a;", "n" * 65, "n" * 65 + "*"):
+            with self.subTest(key=key):
+                self.write_config(f'[restore.sessions]\n"{key}" = "skip"\n')
+                with self.assertRaises(config.ConfigError) as failure:
+                    config.load_settings(self.path)
+                self.assertIn("restore.sessions", str(failure.exception))
+                self.assertIn(key, str(failure.exception))
+        self.write_config('[restore.sessions]\nwork = "skip"\nwork = ["/bin/sh"]\n')
+        with self.assertRaises(config.ConfigError):
+            config.load_settings(self.path)
+
+    def test_invalid_commands_and_folders_name_the_setting(self):
+        for value in ('"drop"', '"/bin/sh"', '[]', '["sh"]', '["~/tool"]', '[""]', '["/bin/sh", 3]',
+                      '["/bin/sh", true]', '["/bin/sh", "a\\u0000"]', '["/a\\u0000"]', '3', 'false', '{}'):
+            with self.subTest(value=value):
+                self.write_config(f'[restore.sessions]\n"work-*" = {value}\n')
+                with self.assertRaisesRegex(config.ConfigError, r"restore\.sessions\.work-\*"):
+                    config.load_settings(self.path)
+        for value in ('"/tmp"', '[3]', '["/tmp", "relative"]', '["~/tmp"]', '["/a\\u0000b"]'):
+            with self.subTest(value=value):
+                self.write_config(f"[restore]\nskip_folders = {value}\n")
+                with self.assertRaisesRegex(config.ConfigError, r"restore\.skip_folders"):
+                    config.load_settings(self.path)
+        self.write_config('[restore]\nsessions = "skip"\n')
+        with self.assertRaisesRegex(config.ConfigError, r"restore\.sessions"):
+            config.load_settings(self.path)
+
+    def test_only_config_check_requires_an_executable_rebuild_command(self):
+        tool = self.home / "rebuild"
+        self.write_config(f'[restore.sessions]\nlogs = "skip"\nwork = ["{tool}", "a b"]\n')
+        for mode in (None, 0o600, 0o700):
+            with self.subTest(mode=mode):
+                if mode is not None:
+                    tool.write_text('#!/bin/sh\ntouch "$HOME/ran"\n')
+                    tool.chmod(mode)
+                settings = config.load_settings(self.path)
+                self.assertEqual(settings.sessions[1], ("work", (str(tool), "a b")))
+                for programs in (False, True):
+                    self.assertEqual(saved.layout_settings(programs), settings)
+                result = self.cli("--check")
+                if mode == 0o700:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("configuration is valid", result.stdout)
+                else:
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(f"{self.path}: restore.sessions.work: {tool} is not an executable file", result.stderr)
+                self.assertFalse((self.home / "ran").exists())

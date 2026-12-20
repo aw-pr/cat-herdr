@@ -231,7 +231,8 @@ class RestoreTests(unittest.TestCase):
         records[row["key"]].pop("harness_session_id")
         tmux = self.tmux(marks={"%7": f"claude:{A}"})
         self.assertEqual(saved.save_chats([row], records)[1], [])
-        self.assertEqual([call for call in tmux.calls if call[0] != "lsof"], [])
+        asked = [call for call in tmux.calls if call[0] != "lsof" and "#{window_layout}" not in call[-1]]
+        self.assertEqual(asked, [])
         self.seed([self.chat("codex", A, "w", "a", "one")])
         self.assertEqual(saved.save_chats([row], records)[1], [])
 
@@ -288,7 +289,9 @@ class RestoreTests(unittest.TestCase):
 
     def test_command_exit_codes_and_lines(self):
         code, _, err = self.command("--extra")
-        self.assertEqual((code, err), (2, "usage: cat-herdr restore [-n] [--from N] [name...] | --from-disk [--pick N,...]\n"))
+        self.assertEqual((code, err), (2, "usage: cat-herdr restore [-n] [--from N] [name...] | --from-disk [--pick N,...]"
+                                          " | --layout NAME [--from N] [-n|--dry-run] [--programs] | --dismiss"
+                                          " | --all [--from N] [-n|--dry-run]\n"))
         code, _, err = self.command()
         self.assertEqual((code, err), (1, "No saved chats\n"))
         self.seed([self.chat("claude", A, "web", "a", "one"), self.chat("claude", B, "web", "gone", "two")])

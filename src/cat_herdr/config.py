@@ -13,6 +13,7 @@ from pathlib import Path
 INTEGRATION_KEYS = {"cctop", "autometta", "subscription_usage"}
 INTEGRATIONS_HEADER = re.compile(r"[ \t]*\[[ \t]*integrations[ \t]*\][ \t]*(?:#[^\r]*)?\r?")
 LAUNCHER_SUFFIX = re.compile(r"[A-Za-z0-9_]{1,16}")
+PROGRAM_NAME = re.compile(r"[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,63}")
 BOOLEAN_LINE = re.compile(r"[ \t]*([a-z_]+)[ \t]*=[ \t]*(true|false)[ \t]*(?:#[^\r]*)?\r?")
 
 
@@ -24,6 +25,9 @@ class Settings:
     subscription_usage: bool = False
     launchers: tuple = ()
     tmux_jump: str = "popup"
+    programs: tuple = ()
+    sessions: tuple = ()
+    skip_folders: tuple = ()
 
 
 class ConfigError(ValueError):
@@ -57,8 +61,83 @@ def parse_launchers(table):
     return tuple(launchers)
 
 
+def parse_argv(key, value):
+    if not isinstance(value, list) or not value or not all(isinstance(word, str) for word in value):
+        raise ConfigError(f"{key} must be a non-empty array of strings")
+    if any("\0" in word for word in value):
+        raise ConfigError(f"{key} must not hold a NUL character")
+    if not os.path.isabs(value[0]):
+        raise ConfigError(f"{key} must start with the absolute path of an executable")
+    return tuple(value)
+
+
+def parse_programs(table):
+    """((name, argv), ...) from [restore.programs]; each argv is kept word for word and nothing is run or looked up."""
+    if not isinstance(table, dict):
+        raise ConfigError("restore.programs must be a TOML table")
+    programs = []
+    for key, value in table.items():
+        if not PROGRAM_NAME.fullmatch(key):
+            raise ConfigError(f"restore.programs.{key}: the name must be 1 to 64 letters, digits or ._+- "
+                              "and must not start with a dot")
+        if isinstance(value, dict):
+            raise ConfigError(f"restore.programs.{key} must be an array of strings; put a name that holds a dot in quotes")
+        programs.append((key, parse_argv(f"restore.programs.{key}", value)))
+    return tuple(programs)
+
+
+def parse_sessions(table):
+    if not isinstance(table, dict):
+        raise ConfigError("restore.sessions must be a TOML table")
+    sessions = []
+    for key, value in table.items():
+        name = key.removesuffix("*")
+        if (not 1 <= len(name) <= 64 or name.startswith((" ", "-")) or name.endswith(" ")
+                or any(not (char.isalnum() or char in "_ -") for char in name)):
+            raise ConfigError(f"restore.sessions.{key!r}: use 1 to 64 letters, digits, underscores, spaces or hyphens "
+                              "with no leading hyphen or outer spaces, optionally followed by *")
+        if isinstance(value, str) and value != "skip":
+            raise ConfigError(f'restore.sessions.{key} must be "skip" or an array of command words')
+        sessions.append((key, "skip" if value == "skip" else parse_argv(f"restore.sessions.{key}", value)))
+    return tuple(sessions)
+
+
+def parse_skip_folders(value):
+    if not isinstance(value, list) or not all(isinstance(path, str) and "\0" not in path and os.path.isabs(path)
+                                              for path in value):
+        raise ConfigError("restore.skip_folders must be an array of absolute paths without NUL characters")
+    return tuple(value)
+
+
+def check_executable(key, argv):
+    if not os.path.isfile(argv[0]) or not os.access(argv[0], os.X_OK):
+        raise ConfigError(f"{key}: {argv[0]} is not an executable file")
+
+
+def check_programs(settings):
+    """Raise ConfigError for the first recipe whose executable is not a file this user may run."""
+    for name, argv in settings.programs:
+        check_executable(f"restore.programs.{name}", argv)
+
+
+def checked_settings(path, *, check_sessions=True):
+    """Check every executable, or only pane programs for an explicit layout restore."""
+    settings = load_settings(path)
+    if settings is not None:
+        try:
+            check_programs(settings)
+            if check_sessions:
+                for name, value in settings.sessions:
+                    if value != "skip":
+                        check_executable(f"restore.sessions.{name}", value)
+        except ConfigError as error:
+            raise ConfigError(f"{path}: {error}") from error
+    return settings
+
+
 def parse_settings(data):
-    sections = {"display": {"preview"}, "integrations": INTEGRATION_KEYS, "restore": {"launchers"}, "tmux": {"jump"}}
+    sections = {"display": {"preview"}, "integrations": INTEGRATION_KEYS, "tmux": {"jump"},
+                "restore": {"launchers", "programs", "sessions", "skip_folders"}}
     for section, values in data.items():
         if section not in sections:
             raise ConfigError(f"unknown section or key {section!r}")
@@ -73,14 +152,19 @@ def parse_settings(data):
     if preview not in ("hidden", "open"):
         raise ConfigError('display.preview must be "hidden" or "open"')
     jump = data.get("tmux", {}).get("jump", defaults.tmux_jump)
-    if jump not in ("popup", "switch"):
-        raise ConfigError('tmux.jump must be "popup" or "switch"')
+    if jump not in ("popup", "switch", "split"):
+        raise ConfigError('tmux.jump must be "popup", "switch" or "split"')
     integrations = data.get("integrations", {})
     for key, value in integrations.items():
         if not isinstance(value, bool):
             raise ConfigError(f"integrations.{key} must be true or false")
-    launchers = parse_launchers(data["restore"]["launchers"]) if "launchers" in data.get("restore", {}) else ()
-    return Settings(preview=preview, launchers=launchers, tmux_jump=jump, **integrations)
+    restore = data.get("restore", {})
+    launchers = parse_launchers(restore["launchers"]) if "launchers" in restore else ()
+    programs = parse_programs(restore["programs"]) if "programs" in restore else ()
+    sessions = parse_sessions(restore.get("sessions", {}))
+    skip_folders = parse_skip_folders(restore.get("skip_folders", []))
+    return Settings(preview=preview, launchers=launchers, tmux_jump=jump, programs=programs,
+                    sessions=sessions, skip_folders=skip_folders, **integrations)
 
 
 def _parse_toml(source):
@@ -230,7 +314,7 @@ def run_config(args):
     parser.parse_args(args)
     path = config_path()
     try:
-        settings = load_settings(path)
+        settings = checked_settings(path)
     except ConfigError as error:
         parser.exit(1, f"cat-herdr: {error}\n")
     if settings is None:

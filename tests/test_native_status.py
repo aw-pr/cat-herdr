@@ -7,11 +7,14 @@ environment's Python to exercise the wheel outside the source checkout.
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import tempfile
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
+from importlib import import_module
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -239,6 +242,133 @@ class ProducerReplay(unittest.TestCase):
                 self.assertEqual(records["one"]["last_activity"], future)
                 details["one"]["ended_at"] = "2026-11-29T12:00:00Z"
                 self.assertEqual([r["name"] for r in reader.session_snapshot()[0]], ["two"])
+
+    def test_legacy_database_links_child_on_hooks_without_status_changes(self):
+        path = self.home / "state/cat-herdr/native.sqlite3"
+        path.parent.mkdir(parents=True, mode=0o700)
+        path.touch(mode=0o600)
+        stamp = "2026-01-01T10:00:00+00:00"
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("""CREATE TABLE sessions (
+                provider TEXT, sid TEXT, label TEXT, activity TEXT, socket TEXT, pane TEXT,
+                pid INTEGER, observer TEXT, PRIMARY KEY (provider, sid))""")
+            db.execute("""INSERT INTO sessions VALUES ('claude', 'child', 'working', ?, '', '', 0, '')""",
+                       (stamp,))
+        self.check_rows({"child": "working"})
+        for sid in ("first", "second"):
+            self.run_command([ENTRY, "hook-event", "codex"], dict(session_id=sid, hook_event_name="SessionStart"))
+
+        def check_parent(expected):
+            for reader in DASHBOARDS:
+                rows, records, _ = reader.session_snapshot(cctop=False)
+                by_id = {records[row["key"]]["harness_session_id"]: row for row in rows}
+                child = by_id["child"]
+                self.assertEqual(child["parent_key"], by_id[expected]["key"])
+                self.assertEqual(child["status"], "working")
+                self.assertEqual(records[child["key"]]["last_activity"], stamp)
+
+        def hook(kind, **fields):
+            return self.run_command([ENTRY, "hook-event", "claude"],
+                                    dict(session_id="child", hook_event_name=kind, **fields)).strip()
+
+        self.env["CODEX_THREAD_ID"] = "first"
+        self.assertEqual(hook("SessionStart"), "working")
+        check_parent("first")
+        self.env["CODEX_THREAD_ID"] = "second"
+        self.assertEqual(hook("PostToolUse", tool_use_id="unknown-request"), "working")
+        check_parent("second")
+        self.env["CODEX_THREAD_ID"] = "first"
+        self.assertEqual(hook("PreToolUse", tool_name="Read"), "unknown")
+        check_parent("first")
+        self.env["CODEX_THREAD_ID"] = "second"
+        hook("Stop", agent_id="in-process")
+        check_parent("first")
+        for thread in (None, "invalid thread", "child"):
+            if thread is None:
+                del self.env["CODEX_THREAD_ID"]
+            else:
+                self.env["CODEX_THREAD_ID"] = thread
+            hook("SessionStart")
+            check_parent("first")
+        self.assertEqual(hook("Stop"), "idle")
+        self.check_rows({"child": "idle", "first": "idle", "second": "idle"})
+
+    def claude_hook(self, sid, pid, kind="SessionStart", thread=None):
+        env = dict(self.env, CAT_HERDR_HOOK_PID=str(pid))
+        if thread:
+            env["CODEX_THREAD_ID"] = thread
+        event = dict(session_id=sid, hook_event_name=kind, cwd=str(self.home))
+        started = time.monotonic()
+        result = subprocess.run([ENTRY, "hook-event", "claude"], input=json.dumps(event), text=True,
+                                capture_output=True, env=env, cwd=self.home, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip(), time.monotonic() - started
+
+    def parents(self):
+        """Each chat's parent session ID, as both dashboards link them."""
+        found = []
+        for reader in DASHBOARDS:
+            rows, records, _ = reader.session_snapshot(cctop=False)
+            ids = {row["key"]: records[row["key"]]["harness_session_id"] for row in rows}
+            found.append({ids[row["key"]]: ids.get(row.get("parent_key")) for row in rows})
+        self.assertTrue(all(links == found[0] for links in found))
+        return found[0]
+
+    def process_family(self):
+        """Start the Codex thread and a Claude host at this test's PID; return a live child PID."""
+        self.run_command([ENTRY, "hook-event", "codex"], dict(session_id="thread", hook_event_name="SessionStart"))
+        self.claude_hook("host", os.getpid())
+        child = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        return child.pid
+
+    def fake_ps(self, body):
+        directory = self.home / "fake-bin"
+        directory.mkdir(exist_ok=True)
+        ps = directory / "ps"
+        ps.write_text("#!/bin/sh\n" + body + "\n")
+        ps.chmod(0o755)
+        real_path = self.env["PATH"]
+        self.env["PATH"] = str(directory) + os.pathsep + real_path
+        return lambda: self.env.update(PATH=real_path)
+
+    def test_unreadable_process_table_still_ingests_and_falls_back_to_thread(self):
+        pid = self.process_family()
+        restore = self.fake_ps("exit 1")
+        self.assertEqual(self.claude_hook("empty-table", pid, thread="thread")[0], "idle")
+        restore()
+        native = import_module(DASHBOARDS[-1].__package__ + ".native")
+        with patch.dict(os.environ, CAT_HERDR_HOOK_PID=str(pid), CODEX_THREAD_ID="thread"), \
+             patch.object(native, "parent_pids", side_effect=OSError("process table unavailable")):
+            self.assertEqual(native.ingest("claude", dict(session_id="raising-scan", hook_event_name="SessionStart")),
+                             "idle")
+        self.claude_hook("readable", pid, thread="thread")
+        links = self.parents()
+        self.assertEqual((links["empty-table"], links["raising-scan"]), ("thread", "thread"))
+        self.assertEqual(links["readable"], "host")
+
+    def test_slow_process_table_leaves_hook_inside_provider_timeout(self):
+        pid = self.process_family()
+        self.fake_ps("exec sleep 5")
+        label, elapsed = self.claude_hook("slow-table", pid, thread="thread")
+        self.assertEqual(label, "idle")
+        self.assertLess(elapsed, 3)
+        self.assertEqual(self.parents()["slow-table"], "thread")
+
+    def test_two_live_sessions_on_nearest_ancestor_fall_back_to_thread(self):
+        pid = self.process_family()
+        self.claude_hook("earlier", pid, thread="thread")
+        self.claude_hook("twin", os.getpid())
+        self.claude_hook("elder", os.getppid())
+        self.claude_hook("child", pid, thread="thread")
+        self.claude_hook("earlier", pid, kind="UserPromptSubmit", thread="thread")
+        links = self.parents()
+        self.assertEqual(links["child"], "thread")
+        self.assertEqual(links["earlier"], "host")
+        self.claude_hook("twin", os.getpid(), kind="SessionEnd")
+        self.claude_hook("child", pid, kind="UserPromptSubmit", thread="thread")
+        self.assertEqual(self.parents()["child"], "host")
 
     def test_unique_pane_and_ambiguous_process(self):
         self.env.update(TMUX="/tmp/fixture,1,0", TMUX_PANE="%2")

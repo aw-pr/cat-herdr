@@ -146,6 +146,15 @@ class IdTests(unittest.TestCase):
         self.assertEqual(len(self.lsof), 1)
         self.assertEqual(self.lsof[0], ["lsof", "-Fn", "-p", "32"])
 
+    def test_codex_resume_skips_options_and_their_values_before_the_id(self):
+        flagged = self.pane_row("flagged", "codex", pid=33, descendants=(),
+                                args=["codex", "resume", "--yolo", "-m", "some-model", ONE, "-c", "x=1"])
+        only_options = self.pane_row("options", "codex", pid=34, descendants=(),
+                                     args=["codex", "resume", "--yolo", "-m", "some-model"])
+        chats, missed = self.save([flagged, only_options], {}, lsof="")
+        self.assertEqual({name: value[0] for name, value in chats.items()}, {"flagged": ONE})
+        self.assertEqual(missed, {"options": "no session id"})
+
     def test_open_session_file_gives_the_id_and_its_first_line_the_folder(self):
         path = self.rollout(ONE, cwd=str(self.home / "registry"))
         row = self.pane_row("open", "codex", pid=40, descendants=(41,))
