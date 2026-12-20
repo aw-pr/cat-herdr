@@ -30,7 +30,7 @@ from src.cat_herdr.als_pane import (attach_hint, chat_actions, OPEN_PROMPT, FOOT
                                     seat_detail_lines, seat_view,
                                     caller_client, card_cells, card_detail_lines, card_layout, chat_detail_fields,
                                     card_row_text, card_status, card_try, edge_card_columns, last_turn, list_jump_numbers,
-                                    list_name, list_row_gutter, model_span, nested_attach, open_chat_in_tmux, popup_jump, run_row_models,
+                                    list_name, list_row_gutter, model_span, nested_attach, open_chat_in_tmux, pane_attach, popup_jump, run_row_models,
                                     paint_card_row, fold_all, paint_orchestrator_row, paint_subscription_header, paint_header_spans,
                                     paint_session_rows, read_tmux_sessions, reopen_identity, run_model_details,
                                     seat_states, select_node, session_caption, session_chats, show_settings, show_subscription_usage)
@@ -708,7 +708,7 @@ def split_session(row, screen, *, jump_if_shared=False):
             return "Could not create a dashboard session"
         host, caller = created.stdout.split()
     direction = "-h" if width >= 2 * height else "-v"
-    split = subprocess.run(tmux + ["split-window", direction, "-t", caller, *nested_attach(tmux, pane["pane"])],
+    split = subprocess.run(tmux + ["split-window", direction, "-t", caller, *pane_attach(tmux, pane["pane"])],
                            capture_output=True, text=True)
     if split.returncode:
         if host:

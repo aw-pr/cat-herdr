@@ -6,6 +6,7 @@ import json
 import signal
 import os
 import sqlite3
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -2182,8 +2183,7 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(als_pane.split_session(row, screen), "Opened session in split")
             self.assertEqual(launch.call_args.args[0],
                              ["tmux", "-S", "/tmp/test", "split-window", "-v", "-t", "%1",
-                              "env", "-u", "TMUX", "-u", "TMUX_PANE", "tmux", "-S", "/tmp/test",
-                              "attach-session", "-t", "%7"])
+                              *als_pane.pane_attach(["tmux", "-S", "/tmp/test"], "%7")])
             self.assertIn("Already in this session", als_pane.split_session(row, screen))
             launch.assert_called_once()
 
@@ -3899,13 +3899,25 @@ class PopupJumpTests(unittest.TestCase):
             tmux = RecordingTmux(sessions={"%9": "$1 @1", "%7": "$2 @2"})
             with self.subTest(module=pane.__name__), patch.object(subprocess, "run", tmux), \
                  patch.object(packaged_pane, "nested_attach", return_value=["nested", "client"]) as built, \
-                 patch.object(als_pane, "nested_attach", built):
+                 patch.object(als_pane, "nested_attach", built), \
+                 patch.object(packaged_pane, "pane_attach", return_value=["shell", "client"]) as held, \
+                 patch.object(als_pane, "pane_attach", held):
                 self.assertEqual(pane.split_session(self.ROW, screen), "Opened session in split")
-                self.assertEqual(tmux.changes(), [[*self.AGENTS, "split-window", "-v", "-t", "%9", "nested", "client"]])
-                built.assert_called_once_with(self.AGENTS, "%7")
+                self.assertEqual(tmux.changes(), [[*self.AGENTS, "split-window", "-v", "-t", "%9", "shell", "client"]])
+                held.assert_called_once_with(self.AGENTS, "%7")
                 tmux.calls.clear()
                 self.assertEqual(pane.focus_session(self.ROW), "")
                 self.assertEqual(tmux.changes()[-1][-1], "nested client")
+
+    def test_a_split_pane_drops_to_a_login_shell_when_its_client_detaches(self):
+        with patch.dict(os.environ, {"SHELL": "/bin/echo"}):
+            argv = packaged_pane.pane_attach(self.AGENTS, "%7")
+        self.assertEqual(argv[:2], ["/bin/sh", "-c"])
+        with patch.object(packaged_pane, "nested_attach", return_value=["/usr/bin/true"]), \
+             patch.dict(os.environ, {"SHELL": "/bin/echo"}):
+            ran = subprocess.run(packaged_pane.pane_attach(self.AGENTS, "%7"), capture_output=True, text=True)
+        self.assertEqual(ran.stdout, "-l\n")
+        self.assertIn(shlex.join(packaged_pane.nested_attach(self.AGENTS, "%7")), argv[2])
 
     def test_the_version_is_read_as_major_and_minor_integers(self):
         for told, code, popups in (("tmux 3.8", 0, True), ("tmux 3.2", 0, True), ("tmux 3.2a", 0, True),
@@ -4084,7 +4096,7 @@ class PopupJumpTests(unittest.TestCase):
                 pane.run(screen, settings)
                 launch.assert_called_once()
                 self.assertIn("split-window", launch.call_args.args[0])
-                self.assertEqual(launch.call_args.args[0][-1], "%7")
+                self.assertIn("attach-session -t %7;", launch.call_args.args[0][-1])
                 focus.assert_called_once_with(pages["agents"][0], pane.Settings(tmux_jump="switch"))
                 self.assertIn("↵ split", str(screen.addstr.call_args_list))
 

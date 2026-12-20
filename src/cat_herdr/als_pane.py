@@ -629,6 +629,12 @@ def nested_attach(tmux, target):
     return ["env", "-u", "TMUX", "-u", "TMUX_PANE", *tmux, "attach-session", "-t", target]
 
 
+def pane_attach(tmux, target):
+    """argv for a pane holding a nested client that leaves a login shell behind when it detaches."""
+    shell = os.environ.get("SHELL") or "/bin/sh"
+    return ["/bin/sh", "-c", f"{shlex.join(nested_attach(tmux, target))}; exec {shlex.quote(shell)} -l"]
+
+
 def tmux_version():
     """(major, minor) of the tmux on PATH; (0, 0) when `tmux -V` cannot be read."""
     try:
@@ -2255,7 +2261,7 @@ def tile_agent_sessions(screen, panes):
             indices = run("list-windows", "-t", host, "-F", "#{window_index}")
             start = max(map(int, indices.splitlines())) + 1
         for i, pane in enumerate(panes):
-            client = nested_attach(["tmux", "-S", pane["socket"]], pane["pane"])
+            client = pane_attach(["tmux", "-S", pane["socket"]], pane["pane"])
             if i % AGENTS_PER_WINDOW == 0:
                 title = f"Agents {len(windows) + 1}/{count}"
                 if not host:
@@ -2316,7 +2322,7 @@ def split_session(row, screen, *, jump_if_shared=False):
             return "Could not create a dashboard session"
         host, caller = created.stdout.split()
     direction = "-h" if width >= 2 * height else "-v"
-    split = subprocess.run(tmux + ["split-window", direction, "-t", caller, *nested_attach(tmux, pane["pane"])],
+    split = subprocess.run(tmux + ["split-window", direction, "-t", caller, *pane_attach(tmux, pane["pane"])],
                            capture_output=True, text=True)
     if split.returncode:
         if host:
