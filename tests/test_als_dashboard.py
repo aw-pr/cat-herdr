@@ -791,7 +791,12 @@ class SessionUsageTests(unittest.TestCase):
                     elif status_x + len("↵ tmux") < width - 1:
                         expected.pop(figure_x, None)
                         expected[status_x] = "↵ tmux"
-                    self.assertEqual("↵ tmux" in row.values(), name == "reviewer")
+                    else:
+                        # With no room left the hint covers the end of the row.
+                        expected.pop(figure_x, None)
+                        expected.pop(status_x)
+                        expected[width - 1 - len("↵ tmux") - 1] = " ↵ tmux"
+                    self.assertTrue({"↵ tmux", " ↵ tmux"} & set(row.values()))
                     self.assertEqual(row, expected)
                     self.assertIn("5,098,540 tok · 84% left", shown.values())
 

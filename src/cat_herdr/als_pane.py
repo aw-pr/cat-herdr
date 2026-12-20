@@ -3786,8 +3786,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 run_suffix = run_name_suffix(record.get("card_ids", ()), last_status_x - suffix_x - 2)
             if run_suffix:
                 label_x = max(label_x, suffix_x + sum(map(cell_width, run_suffix)) + 2)
-        hint = row_hint(section, row, record, pages) if chosen and label_x is not None else ""
-        hide_figure = hide_label = hide_model = False
+        hint = row_hint(section, row, record, pages) if chosen and (label_x is not None or section == "agents") else ""
+        hide_figure = hide_label = hide_model = hide_age = overlay = False
         if label_x is not None:
             label_x, age_x = chat_columns.get(i, (label_x, label_x - age_width))
             if hint and section == "agents":
@@ -3804,9 +3804,12 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 elif i in chat_models and chat_models[i][0] + len(hint) <= right_edge:
                     hide_label = hide_model = True
                     hide_figure = chat_models[i][0] + len(hint) >= figure_x
+                elif age_width and i in ages and age_x + len(hint) <= right_edge:
+                    hide_label = hide_model = hide_age = True
+                    hide_figure = age_x + len(hint) >= figure_x
                 else:
-                    hint = ""
-            if age_width and i in ages:
+                    hide_figure = hide_label = hide_model = overlay = True
+            if age_width and i in ages and not hide_age:
                 stamp = ages[i] or "—"
                 if i in chat_columns:
                     put(y, age_x + 6 - len(stamp), stamp, muted)
@@ -3845,8 +3848,14 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         if run_suffix:
             put(y, suffix_x, run_suffix, muted if len(record["card_ids"]) > 1 else name_ink | (ink if chosen else 0))
         # Say what Enter does in the room after the row's own text, never over a figure.
-        hint_x = chat_models[i][0] if hide_model else label_x if hide_label else text_end + 2
-        if hint and (section == "agents" or hint_x + len(hint) < right_edge - 1):
+        if hint and section == "agents" and label_x is None:
+            overlay = True
+        if overlay:
+            # Nothing gives enough room, so the hint covers the end of the row.
+            hint_x = max(row_name_x + 1, right_edge - len(hint))
+            put(y, hint_x - 1, " " + hint, muted)
+        elif hint and (section == "agents" or text_end + 2 + len(hint) < right_edge - 1):
+            hint_x = age_x if hide_age else chat_models[i][0] if hide_model else label_x if hide_label else text_end + 2
             put(y, hint_x, hint, muted)
         if capture is not None:
             prompt_placed = capture.paint(screen, row_prompt, max(1, width - 1), ink)
