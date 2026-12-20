@@ -121,8 +121,12 @@ def bar_spans(window, palette, now, dim=0):
             gap = palette.get("pace", palette.get(curses.COLOR_GREEN, 0) | curses.A_DIM) | curses.A_REVERSE
         filled, gap_end = min(filled, paced), max(filled, paced)
         # A gap too small for a whole cell still gets one, so being slightly ahead or behind shows.
+        # Taking that cell from a one-cell fill would make a used window look untouched.
         if filled == gap_end and filled and abs(used - elapsed) >= PACE_VISIBLE:
-            filled -= 1
+            if filled == 1 and used < elapsed:
+                gap_end += 1
+            else:
+                filled -= 1
     text = f"{shown}% {time_left(window.reset - now)}".center(BAR_CELLS)[:BAR_CELLS]
     spans = [("▕", dim)]
     for start, end, style in ((0, filled, fill), (filled, gap_end, gap), (gap_end, BAR_CELLS, 0)):

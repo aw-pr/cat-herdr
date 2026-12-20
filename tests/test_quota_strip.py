@@ -65,6 +65,10 @@ class QuotaStrip(unittest.TestCase):
         self.write("codex.json", reading(("primary", "Weekly", 2 * DAY + 8 * HOUR, 67.5)))
         self.assertEqual(self.header()[3:5], [(" 68% 2d ", BLUE | FILL), ("8h  ", 0)])
 
+    def test_a_small_use_early_in_the_week_keeps_its_one_used_cell(self):
+        self.write("codex.json", reading(("primary", "Weekly", 6 * DAY + 8 * HOUR, 6)))
+        self.assertEqual(self.header()[3:6], [(" ", BLUE | FILL), (" ", GREEN | FILL | DIM), ("6% 6d 8h  ", 0)])
+
     def test_weekly_window_ahead_of_the_week_fills_the_gap_in_red(self):
         self.write("codex.json", reading(("primary", "Weekly", 6 * DAY, 50)))
         self.assertEqual(self.header(), [
