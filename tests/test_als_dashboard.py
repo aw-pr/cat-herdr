@@ -752,15 +752,22 @@ class SessionUsageTests(unittest.TestCase):
                     shown = render(record)
                     row = {x: text for (y, x), text in shown.items() if y == 1}
                     expected = {x: text for (y, x), text in plain.items() if y == 1}
+                    figure_x = width - 1 - len("5.1M 84%")
                     if fits:
-                        expected[width - 1 - len("5.1M 84%")] = "5.1M 84%"
+                        expected[figure_x] = "5.1M 84%"
                     # A chat with a session ID can reopen in tmux, and its selected row says so
-                    # after its status, where the figures leave room.
-                    hint_x = next(x for x, text in row.items() if text == "idle") + len("idle") + 2
-                    right_edge = width - 1 - len("5.1M 84%") if fits else width - 1
-                    if hint_x + len("↵ tmux") < right_edge - 1:
+                    # after its status. Short of room the hint takes the figures' place, then the status's.
+                    status_x = next(x for x, text in expected.items() if text == "idle")
+                    hint_x = status_x + len("idle") + 2
+                    if hint_x + len("↵ tmux") < (figure_x if fits else width - 1) - 1:
                         expected[hint_x] = "↵ tmux"
-                    self.assertEqual("↵ tmux" in row.values(), width >= 64 and fits)
+                    elif hint_x + len("↵ tmux") < width - 2:
+                        expected.pop(figure_x, None)
+                        expected[hint_x] = "↵ tmux"
+                    elif status_x + len("↵ tmux") < width - 1:
+                        expected.pop(figure_x, None)
+                        expected[status_x] = "↵ tmux"
+                    self.assertEqual("↵ tmux" in row.values(), name == "reviewer")
                     self.assertEqual(row, expected)
                     self.assertIn("5,098,540 tok · 84% left", shown.values())
 
@@ -1245,15 +1252,17 @@ class DashboardTests(unittest.TestCase):
                     writes = [call.args for call in screen.addstr.call_args_list]
                     by_row = {index: {text: x for y, x, text, *_ in writes if y == line}
                               for line, index in hits.items()}
-                    self.assertEqual(len({row["reply"] for row in by_row.values()}), 1)
+                    # The selected row may give its status to the Enter hint; the others keep one column.
+                    self.assertEqual(len({row["reply"] for index, row in by_row.items() if index}), 1)
                     picked = by_row[0]
                     self.assertIn("›", picked)
                     self.assertLessEqual(picked[names[0]] + sum(map(pane.cell_width, names[0])), picked["3m"])
                     self.assertIn("not listening", by_row[3])
                     if width == 64:
                         self.assertIn("Sol", picked)
-                        self.assertIn("61%", picked)
+                        self.assertIn("↵ jump", picked)
                         self.assertNotIn("46.7M 61%", picked)
+                        self.assertIn("61%", by_row[1])
                         self.assertTrue(all("Experimental" not in text for text in by_row[1]))
                         values = [call.args[2] for call in screen.addstr.call_args_list]
                         self.assertIn("GPT-6.2 Sol", values)
@@ -4396,8 +4405,8 @@ class ListSpaceTests(unittest.TestCase):
         bold, dim = curses.A_BOLD, curses.A_DIM
         original = [
             (0, 0, "AGENTS 1", bold), (0, 10, "[1]", bold), (0, 15, "r:runs 0", dim), (0, 25, "a:alerts", dim),
-            (1, 0, "›", bold), (1, 2, "○", bold), (1, 26, "idle", 0), (1, 4, "CL", dim),
-            (1, 7, "c00", bold),
+            (1, 0, "›", bold), (1, 2, "○", bold), (1, 4, "CL", dim),
+            (1, 7, "c00", bold), (1, 26, "↵ jump", dim),
             (2, 0, "─" * 34, dim), (3, 0, "Claude", bold), (4, 0, "No recent activity", dim),
             (7, 0, "? Help  ↵ jump  → preview  q", dim),
         ]

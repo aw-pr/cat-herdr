@@ -287,9 +287,11 @@ gives the format.
 ### Chat rows
 
 Agents shows the observed Claude or Codex model and effort when available. As
-the pane narrows, the Enter hint and token total give way first, then the model
-can shorten to its family and effort, and the context figure can give way.
-The selected chat's detail shows the full model and recorded usage.
+the pane narrows, the token total gives way first, then the model can shorten
+to its family and effort, and the context figure can give way. On the selected
+chat the Enter hint takes the place of its tokens, then its status, then its
+model, so it stays in view. The selected chat's detail shows the full model and
+recorded usage.
 
 ### Manage sessions
 

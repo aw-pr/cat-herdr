@@ -211,7 +211,8 @@ CARD_COLUMNS_HELP = ("Card columns", (
 MODEL_HELP = (
     ("", "A chat row shows its observed model and effort when there is room: min, L, M, H, xH (xhigh) or max. "
          "A model alone means the effort is unknown; a blank field means nothing was observed yet."),
-    ("", "As the pane narrows the Enter hint and tokens go first, then the model shortens. "
+    ("", "As the pane narrows the tokens go first, then the model shortens. "
+         "On the selected chat the Enter hint takes the place of its tokens, then its status, then its model. "
          "The selected chat's detail has the full model and usage."),
 )
 SCROLL_HELP = ("", "↑ N more or ↓ N more at the right end of a row marks N rows out of view above or "
@@ -3785,20 +3786,39 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 run_suffix = run_name_suffix(record.get("card_ids", ()), last_status_x - suffix_x - 2)
             if run_suffix:
                 label_x = max(label_x, suffix_x + sum(map(cell_width, run_suffix)) + 2)
+        hint = row_hint(section, row, record, pages) if chosen and label_x is not None else ""
+        hide_figure = hide_label = hide_model = False
         if label_x is not None:
             label_x, age_x = chat_columns.get(i, (label_x, label_x - age_width))
+            if hint and section == "agents":
+                # A narrow chat row gives the hint its tokens, then its status word, then its model.
+                figure_x = agent_figures[i][0] if i in agent_figures else right_edge
+                after_label = label_x + len(label) + 2
+                if after_label + len(hint) < figure_x - 1:
+                    pass
+                elif after_label + len(hint) <= right_edge:
+                    hide_figure = True
+                elif label_x + len(hint) <= right_edge:
+                    hide_label = True
+                    hide_figure = label_x + len(hint) >= figure_x
+                elif i in chat_models and chat_models[i][0] + len(hint) <= right_edge:
+                    hide_label = hide_model = True
+                    hide_figure = chat_models[i][0] + len(hint) >= figure_x
+                else:
+                    hint = ""
             if age_width and i in ages:
                 stamp = ages[i] or "—"
                 if i in chat_columns:
                     put(y, age_x + 6 - len(stamp), stamp, muted)
                 else:
                     put(y, age_x, stamp.rjust(6), muted)
-            if i in chat_models:
+            if i in chat_models and not hide_model:
                 model_x, model = chat_models[i]
                 put(y, model_x, model, muted | (ink if chosen else 0))
-            put(y, label_x, label, state_ink)
+            if not hide_label:
+                put(y, label_x, label, state_ink)
         text_end = label_x + len(label) if label_x is not None else 0
-        if i in agent_figures:
+        if i in agent_figures and not hide_figure:
             figure_x, figure = agent_figures[i]
             put(y, figure_x, figure, muted)
             right_edge = figure_x
@@ -3825,9 +3845,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         if run_suffix:
             put(y, suffix_x, run_suffix, muted if len(record["card_ids"]) > 1 else name_ink | (ink if chosen else 0))
         # Say what Enter does in the room after the row's own text, never over a figure.
-        hint = row_hint(section, row, record, pages) if chosen and label_x is not None else ""
-        hint_x = text_end + 2
-        if hint and hint_x + len(hint) < right_edge - 1:
+        hint_x = chat_models[i][0] if hide_model else label_x if hide_label else text_end + 2
+        if hint and (section == "agents" or hint_x + len(hint) < right_edge - 1):
             put(y, hint_x, hint, muted)
         if capture is not None:
             prompt_placed = capture.paint(screen, row_prompt, max(1, width - 1), ink)
