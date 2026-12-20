@@ -3670,6 +3670,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             put(heading_y, x, hint, muted)
             x += len(hint) + 2
         if page == "agents":
+            fold = fold_hint(pages, repo_view, width - x - 40)
+            if fold:
+                put(heading_y, x, fold, muted)
+                x += cells(fold) + 2
             group_hint = attach_hint(pages, width - x, autometta_available)
             if group_hint:
                 put(heading_y, x, group_hint, muted)
@@ -4228,6 +4232,14 @@ def paint_orchestrator_row(put, y, x, row, age, room, layout, style):
 ATTACH_ALL = "Shift+N then ↵ attach all"
 
 
+FOLD_KEYS = "+▾ -▸"
+
+
+def fold_hint(pages, repo_view, room):
+    """The + and - keys as glyphs: + opens every live branch, - folds them all."""
+    return FOLD_KEYS if (repo_view or pages.get("runs")) and cells(FOLD_KEYS) <= room else ""
+
+
 def attach_hint(pages, room, autometta_available):
     if not any(chat.get("tmux") for chat in pages["agents"]):
         return ""
@@ -4375,7 +4387,7 @@ def footer_hints(page, section, row, record, pages, *, can_open, viewer, can_pre
             (("t:flat" if tree else "t:tree") if tree is not None else "", 1, ""),
             (ATTACH_ALL if agents and any(chat.get("tmux") for chat in pages.get("agents", ()))
              else "", 4, "N:attach all"),
-            ("- fold all, + expand live" if agents and (tree or pages.get("runs")) else "", 5, "-/+ fold/expand"),
+            ("- fold all, + expand live" if agents and (tree or pages.get("runs")) else "", 5, FOLD_KEYS),
             ("m:manage sessions" if agents else "m:manage", 3, "m:manage", 6), ("s:saved chats" if agents and not restore_hint else "", 3, "s:saved", 6),
             ("U:usage" if subscription_usage is not None else "", 4, ""),
             ("1-9 node" if jump_numbers else "", 5, ""), ("Esc back" if not agents else "", 1, "Esc"),

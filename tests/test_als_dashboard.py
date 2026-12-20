@@ -4210,6 +4210,18 @@ class FooterHintTests(unittest.TestCase):
             frame = list_frame(pane, loose, 0, dict(pages, agents=loose), (30, 95))
             self.assertNotIn("attach all", frame["lines"][0])
 
+    def test_heading_shows_fold_glyphs_only_when_there_is_something_to_fold(self):
+        rows = chat_rows(2, ())
+        runs = [{"key": "r", "name": "run"}]
+        for pane in PANES:
+            for pages, shown in ((dict(agents=rows, runs=runs, alerts=[], failures=[], repo_toggle=True), True),
+                                 (dict(agents=rows, runs=[], alerts=[], failures=[], repo_toggle=True), False),
+                                 (dict(agents=rows, runs=[], alerts=[], failures=[], agent_rows=rows), True)):
+                with self.subTest(module=pane.__name__, runs=bool(pages["runs"]), tree="agent_rows" in pages):
+                    heading = list_frame(pane, rows, 0, pages, (30, 95))["lines"][0]
+                    self.assertEqual("+▾ -▸" in heading, shown)
+                    self.assertIn("o:notices", heading)
+
     def test_a_wide_footer_names_every_key_and_a_narrow_one_stays_on_one_row(self):
         for pane in PANES:
             with self.subTest(module=pane.__name__):

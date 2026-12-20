@@ -24,7 +24,7 @@ from src.cat_herdr import saved
 from src.cat_herdr.quota import quota_header, read_quota
 from src.cat_herdr.als_pane import SAVED_CHATS_HELP, TMUX_HELP, saved_chats_page, open_agent_group
 from src.cat_herdr.als_pane import TimedRead, background_refresh, next_key
-from src.cat_herdr.als_pane import (attach_hint, chat_actions, OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
+from src.cat_herdr.als_pane import (attach_hint, fold_hint, chat_actions, OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
                                     AgentRepoTree, RunRepoTree, SEAT_ACTIVITY_HELP, agent_list, agent_row_fields,
                                     card_seats, draw_seat_activity, paint_seat_row, seat_card_key,
                                     seat_detail_lines, seat_view,
@@ -1550,6 +1550,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             put(heading_y, x, hint, muted)
             x += len(hint) + 2
         if page == "agents":
+            fold = fold_hint(pages, repo_view, width - x - 40)
+            if fold:
+                put(heading_y, x, fold, muted)
+                x += len(fold) + 2
             group_hint = attach_hint(pages, width - x, autometta_available)
             if group_hint:
                 put(heading_y, x, group_hint, muted)
