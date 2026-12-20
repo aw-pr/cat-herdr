@@ -356,6 +356,30 @@ def preview_line(text, width):
     return "".join(pieces)
 
 
+PROMPT_MARKS = ("❯", "›", ">")
+
+
+def is_rule(plain):
+    plain = plain.strip()
+    return len(plain) >= 8 and plain.startswith("─") and plain.endswith("─") and plain.count("─") * 2 > len(plain)
+
+
+def without_composer(lines):
+    """Drop the Claude or Codex input box so the preview cannot be mistaken for a place to type."""
+    plain = [SGR.sub("", line) for line in lines]
+    end = len(plain)
+    while end and not plain[end - 1].strip():
+        end -= 1
+    rules = [i for i in range(end - 1, max(-1, end - 30), -1) if is_rule(plain[i])]
+    if len(rules) < 2:
+        return lines
+    bottom, upper = rules[0], rules[1]
+    if end - bottom > 8 or not 1 < bottom - upper <= 16 \
+            or not plain[upper + 1].lstrip().startswith(PROMPT_MARKS):
+        return lines
+    return lines[:upper] + lines[bottom + 1:]
+
+
 def paint_window(panes, caller, top, height, width, previous):
     # Curses owns the controls. Only this rectangle is painted directly so RGB
     # colours and terminal-font glyphs survive without a curses palette mapping.
@@ -386,7 +410,7 @@ def paint_window(panes, caller, top, height, width, previous):
         if pane == caller:
             write(upper, left, preview_line("cat-herdr · this pane", cols))
             continue
-        lines = output("tmux", "capture-pane", "-ept", pane).splitlines()
+        lines = without_composer(output("tmux", "capture-pane", "-ept", pane).splitlines())
         while lines and not SGR.sub("", lines[-1]).strip():
             lines.pop()
         for row, value in enumerate(lines[-rows:]):

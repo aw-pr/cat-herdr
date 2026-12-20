@@ -4583,3 +4583,31 @@ class ListSpaceTests(unittest.TestCase):
                 for phrase in ("observed model and effort", "min, L, M, H, xH (xhigh) or max", "model alone",
                                "blank field", "pane narrows"):
                     self.assertIn(phrase, text)
+
+
+class PreviewComposerTests(unittest.TestCase):
+    RULE = "\x1b[38;2;128;128;128m" + "─" * 60 + "\x1b[0m"
+
+    def check(self, lines, expected):
+        for module in (als_pane, packaged_pane):
+            with self.subTest(module=module.__file__):
+                self.assertEqual(module.without_composer(lines), expected)
+
+    def test_claude_input_box_is_dropped_and_footer_kept(self):
+        top = "─" * 50 + " cat-fixer-cl 20-12 ─"
+        self.check(["⏺ Done.", "", top, "❯ ", "─" * 60, "  ➜ cat-herdr (dev)", "  ⏵⏵ bypass permissions on", ""],
+                   ["⏺ Done.", "", "  ➜ cat-herdr (dev)", "  ⏵⏵ bypass permissions on", ""])
+
+    def test_codex_input_box_is_dropped(self):
+        prompt = "\x1b[1m\x1b[39m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m"
+        self.check(["• Verified.", self.RULE, prompt, self.RULE, "  GPT high · Context 64% left"],
+                   ["• Verified.", "  GPT high · Context 64% left"])
+
+    def test_multi_line_draft_is_dropped(self):
+        self.check(["text", "─" * 40, "❯ first line", "  second line", "─" * 40, "footer"],
+                   ["text", "footer"])
+
+    def test_screen_without_composer_is_unchanged(self):
+        dialog = ["text", "─" * 40, " Bash command", "  ls", " Do you want to proceed?", " ❯ 1. Yes", "  2. No"]
+        for lines in (["$ ls", "file"], dialog, ["text", "─" * 40, "❯ ", "─" * 40] + ["log"] * 12):
+            self.check(lines, lines)
