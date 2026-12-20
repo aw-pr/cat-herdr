@@ -3852,8 +3852,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             prompt_placed = capture.paint(screen, row_prompt, max(1, width - 1), ink)
             capture = None
         y = faint_rules(i, y + 1)
+    # The keys sit right under the list, so the detail and preview start below them.
     if content:
-        paint_detail(put, end, width, content)
+        paint_detail(put, end + reserved, width, content)
     if row_prompt and not prompt_placed:
         message = row_prompt
     if footer:
@@ -3877,26 +3878,29 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             keys = (("↵split n r/a m q" if width < 22 else "↑↓ ↵split n:popup m:manage r/a q")
                     if pages.get("split_agents") else
                     ("↵jump n r/a m q" if width < 22 else "↑↓ ↵jump n:split m:manage r/a q"))
-        if can_preview and not message:
+        if can_preview:
             toggle = "← hide preview" if preview_open else "→ preview"
             keys = f"{toggle}  ? Help  {keys if width >= 56 else ('↵split n m q' if pages.get('split_agents') else '↵jump n m q')}"
         else:
-            keys = "? Help  " + (message or keys)
+            keys = "? Help  " + keys
         if not autometta_available:
             keys = keys.replace("r/a ", "").replace(" r/a", "")
         if page == "agents" and no_tmux_hint and width >= 64:
             keys = f"{no_tmux_hint}  {keys}"
-        elif page == "agents" and no_tmux_hint and not message:
+        elif page == "agents" and no_tmux_hint:
             # Narrow footers keep u, which the arrows' obvious hint makes room for.
             compact = "u:hide" if "hide" in no_tmux_hint else "u:+" + no_tmux_hint.split()[-1]
             keys = keys.replace("↑↓ ", "").replace("? Help  ", f"? Help  {compact}  ", 1)
         if page == "agents" and restore_hint and width >= 64:
             keys = f"{restore_hint}  {keys}"
-        lines = (footer_lines(1 + int(two_rows), can_preview) if not message and failure_scroll is None else []) or [keys]
-        for y, line in enumerate(lines, height - len(lines)):
-            put(y, 0, line, ink if message else muted)
+        lines = (footer_lines(1 + int(two_rows), can_preview) if failure_scroll is None else []) or [keys]
+        for y, line in enumerate(lines, end + reserved - len(lines)):
+            put(y, 0, line, muted)
+        if message:
+            # A message keeps the pane's last line, under the detail or preview.
+            put(height - 1, 0, message, ink)
     if preview is not None:
-        top = height - reserved - preview_height
+        top = height - preview_height
         geometry = (top, height, width) if preview_height else None
         if geometry != preview.get("geometry"):
             screen.clearok(True)
@@ -3904,8 +3908,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             preview["geometry"] = geometry
     screen.refresh()
     if preview is not None and preview_height:
+        # Leave the last line to a message.
+        rows_shown = preview_height - bool(footer and message)
         preview["rows"] = paint_window(window["windows"].values(), os.environ.get("TMUX_PANE"),
-                                       top, preview_height, width, preview.get("rows", {}))
+                                       top, rows_shown, width, preview.get("rows", {}))
     return hits, tabs, can_preview
 
 

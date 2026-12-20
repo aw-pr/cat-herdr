@@ -112,7 +112,10 @@ def chat_records(rows):
 
 
 def list_frame(pane, rows, selected, pages, size, page="agents", records=None, reply="", **options):
-    """One drawn frame: its lines, the detail rule's line, the rows hit and the preview's top and height."""
+    """One drawn frame: its lines, the detail rule's line, the rows hit and the preview's top and height.
+
+    The keys sit under the list, in the line(s) just above the rule; `listed` counts the list's lines.
+    """
     screen = Mock()
     screen.getmaxyx.return_value = size
     with patch.object(pane, "paint_window", return_value={}) as paint, \
@@ -122,9 +125,30 @@ def list_frame(pane, rows, selected, pages, size, page="agents", records=None, r
                                      "", "", {}, pages, page, {}, **options)
     lines = painted(screen, size[1])
     rule = next((y for y, line in lines.items() if 0 < y < size[0] - 1 and line == "─" * size[1]), None)
-    return dict(lines=lines, rule=rule, hits=hits, offered=offered,
+    preview = paint.call_args.args[2:4] if paint.called else None
+    footer_y = rule - 1 if rule else (preview[0] - 1 if preview else size[0] - 1)
+    spare = footer_y - 1 not in hits and size[0] >= pane.FOOTER_TWO_ROWS_HEIGHT
+    end = footer_y - spare if rule else None
+    return dict(lines=lines, rule=rule, hits=hits, offered=offered, footer_y=footer_y, footer=lines.get(footer_y, ""),
+                listed=end - 1 if rule else None,
                 calls=[call.args for call in screen.addstr.call_args_list],
                 preview=paint.call_args.args[2:4] if paint.called else None)
+
+
+def footer_of(frame):
+    """The main key row of a painted frame: the line above the full-width detail rule, else the last line."""
+    width = max(map(len, frame.values()))
+    rule = next((y for y, line in frame.items() if y and len(line) == width and set(line) == {"─"}), None)
+    return frame.get(rule - 1, "") if rule else frame[max(frame)]
+
+
+def footer_rows(frame):
+    """The key rows of a frame: those directly above the detail rule (or the preview), main row last."""
+    rows = [frame["footer"]]
+    above = frame["lines"].get(frame["footer_y"] - 1, "")
+    if above and frame["footer_y"] - 1 not in frame["hits"] and "↑↓ move" in above:
+        rows.insert(0, above)
+    return rows
 
 
 def keep_folded(pages, records, expanded, seen_live):
@@ -809,7 +833,7 @@ class DashboardTests(unittest.TestCase):
                     self.assertIn("↳ Next chat", frame[y + 2])
                     self.assertEqual(frame[y].index("Host chat") + 2, frame[y + 1].index("↳ "))
                 for frame in (flat, tree):
-                    self.assertIn("u:no tmux 1", frame[23])
+                    self.assertIn("u:no tmux 1", footer_of(frame))
                     self.assertFalse(any("Lone chat" in line for line in frame.values()))
                 for frame in (tree, all_shown):
                     heading = next(y for y, line in frame.items() if "host-repo (3)" in line)
@@ -999,8 +1023,8 @@ class DashboardTests(unittest.TestCase):
                     self.assertTrue(frame[0].startswith("RUNS 1 · 1 finished"))
                     if selected:
                         self.assertIn("run-1 · batch", frame.values())
-                        self.assertIn("↵ cards", frame[19])
-                        self.assertNotIn("dash", frame[19])
+                        self.assertIn("↵ cards", footer_of(frame))
+                        self.assertNotIn("dash", footer_of(frame))
 
     def test_a_narrow_finished_row_drops_length_then_finish_time_then_cards_done(self):
         live = dict(key="live", name="promo-flow · 91", status="worker", section="runs")
@@ -1446,7 +1470,7 @@ class DashboardTests(unittest.TestCase):
                     self.assertIn("Osprey", detail)
                     self.assertNotIn("Heron", detail)
                     self.assertIn("83-arc", chosen(frame))
-                    self.assertIn("↵ open card", frame[23])
+                    self.assertIn("↵ open card", footer_of(frame))
 
                     short = Mock()
                     short.getmaxyx.return_value = (6, 34)
@@ -1466,7 +1490,7 @@ class DashboardTests(unittest.TestCase):
                         self.assertEqual(frame[0].startswith(page), i not in (3, 9), frame[0])
                     self.assertIn(" project · 2 cards ", chosen(frames[0]))
                     self.assertIn("↵ cards", chosen(frames[0]))
-                    self.assertIn("↵ cards", frames[0][23])
+                    self.assertIn("↵ cards", footer_of(frames[0]))
                     self.assertFalse(any("01-a" in line for line in frames[0].values()))
                     # Enter unfolds the cards in queue order and stays on the run.
                     unfolded = frames[1]
@@ -1477,10 +1501,10 @@ class DashboardTests(unittest.TestCase):
                     self.assertIn("done", unfolded[first])
                     self.assertIn("worker", unfolded[second])
                     self.assertIn("↵ fold", chosen(unfolded))
-                    self.assertIn("↵ fold", unfolded[23])
+                    self.assertIn("↵ fold", footer_of(unfolded))
                     # Down selects a card, Enter opens it, Back returns to it and v views it.
                     self.assertIn("01-a", chosen(frames[2]))
-                    self.assertIn("↵ open card", frames[2][23])
+                    self.assertIn("↵ open card", footer_of(frames[2]))
                     self.assertIn("Objective of 01-a.", frames[2].values())
                     self.assertIn("Full card body.", frames[3].values())
                     self.assertIn("01-a", chosen(frames[4]))
@@ -1591,12 +1615,12 @@ class DashboardTests(unittest.TestCase):
                 self.assertIn(" project · 2 cards ", chosen(frames[6]))
                 self.assertIn("run-new · project", frames[6].values())
                 for frame in frames[:9]:
-                    self.assertFalse(any(word in frame[23] for word in ("dash", "f all", "f 24h", "l cards")), frame[23])
+                    self.assertFalse(any(word in footer_of(frame) for word in ("dash", "f all", "f 24h", "l cards")), footer_of(frame))
                     self.assertFalse(any("CARDS" in line for line in frame.values()))
                 # Enter unfolds a finished run too, and its cards open like any other.
                 self.assertTrue(frames[9][0].startswith("RUNS"))
                 self.assertTrue(any("01-a" in line for line in frames[9].values()))
-                self.assertIn("↵ fold", frames[9][23])
+                self.assertIn("↵ fold", footer_of(frames[9]))
                 self.assertIn("01-a", chosen(frames[10]))
                 self.assertIn("Full card body.", frames[11].values())
                 launcher.assert_not_called()
@@ -2115,7 +2139,7 @@ class DashboardTests(unittest.TestCase):
                     pane.run(screen)
 
                 launch.assert_not_called()
-                self.assertIn("↵ detail", frames[1][23])
+                self.assertIn("↵ detail", footer_of(frames[1]))
                 self.assertIn("time unknown", frames[1].values())
                 for i in (2, 4, 6):
                     self.assertIn("Inspect the evidence", frames[i].values())
@@ -2173,7 +2197,9 @@ class DashboardTests(unittest.TestCase):
                           row_prompt="Open in tmux? y/n")
             drawn = {call.args[0]: call.args[2] for call in screen.addstr.call_args_list}
             self.assertEqual(any(y < 23 and "y/n" in text for y, text in drawn.items()), beside)
-            self.assertEqual("y/n" in drawn[23], not beside)
+            self.assertEqual("y/n" in drawn.get(23, ""), not beside)
+            # The prompt never replaces the keys, which stay right under the list.
+            self.assertTrue(any(y < 23 and "? Help" in text for y, text in drawn.items()))
 
     def test_row_capture_cuts_the_row_for_the_prompt_and_replays_it_when_too_tight(self):
         for room, placed in ((60, True), (12, False)):
@@ -2239,14 +2265,22 @@ class DashboardTests(unittest.TestCase):
             pages = dict(agents=[row], runs=[], alerts=[], failures=[])
             screen = Mock()
             screen.getmaxyx.return_value = (24, 64)
-            screen.getch.side_effect = [ord("u"), 10, ord("y"), ord("q")]
+            frames = []
+            keys = iter([ord("u"), 10, ord("y"), ord("q")])
+
+            def read_key():
+                frames.append(painted(screen, 64))
+                screen.addstr.reset_mock()
+                return next(keys)
+
+            screen.getch.side_effect = read_key
             with self.subTest(provider=source), patch.object(als_pane.curses, "curs_set"), \
                  patch.object(als_pane.curses, "mousemask"), patch.object(als_pane.curses, "has_colors", return_value=False), \
                  patch.object(als_pane, "dashboard_snapshot", return_value=(pages, {"chat": record}, "")), \
                  patch.object(als_pane, "tmux_sessions", return_value=({}, set())), \
                  patch.object(als_pane.subprocess, "run") as launch:
                 als_pane.run(screen, als_pane.Settings(autometta=False))
-                footers = [c.args[2] for c in screen.addstr.call_args_list if c.args[0] == 23]
+                footers = [footer_of(frame) for frame in frames]
                 self.assertEqual(len(footers), 4)
                 self.assertTrue(all("↵" not in line and "y/n" not in line for line in footers))
                 launch.assert_not_called()
@@ -3769,7 +3803,7 @@ class DashboardTests(unittest.TestCase):
                 def read_key():
                     rows, selected = draw.call_args.args[1], draw.call_args.args[2]
                     calls = screen.addstr.call_args_list
-                    footers.append(next((c.args[2] for c in reversed(calls) if c.args[0] == height - 1), ""))
+                    footers.append(footer_of(painted(screen, width)))
                     bodies.append("\n".join(c.args[2] for c in calls))
                     selections.append(rows[selected]["key"])
                     screen.addstr.reset_mock()
@@ -4113,7 +4147,7 @@ class FooterHintTests(unittest.TestCase):
         rows = chat_rows(1, ("loose",))
         pages = dict(agents=rows, runs=[], alerts=[], failures=[])
         frame = list_frame(pane, rows, selected, pages, (12, width), no_tmux_hint="u:hide no tmux")
-        return frame["lines"][11]
+        return frame["footer"]
 
     def test_a_wide_footer_names_every_key_and_a_narrow_one_stays_on_one_row(self):
         for pane in PANES:
@@ -4134,12 +4168,13 @@ class FooterHintTests(unittest.TestCase):
         pages = dict(agents=rows, runs=[], alerts=[], failures=[], repo_toggle=True)
         for pane in PANES:
             with self.subTest(module=pane.__name__):
-                short = list_frame(pane, rows, 0, pages, (12, 78), no_tmux_hint="u:no tmux 15")["lines"]
-                self.assertEqual(short[11], "u:no tmux 15  ? Help  ↵ jump  → preview  n:split  t:tree  m:manage  r/a/o  q")
-                self.assertFalse(short.get(10))
-                tall = list_frame(pane, rows, 0, pages, (30, 78), no_tmux_hint="u:no tmux 15")["lines"]
-                self.assertEqual(tall[29], short[11])
-                self.assertEqual(tall[28], "↑↓ move  N:tile  s:saved  1-9 node")
+                short = list_frame(pane, rows, 0, pages, (12, 78), no_tmux_hint="u:no tmux 15")
+                self.assertEqual(short["footer"], "u:no tmux 15  ? Help  ↵ jump  → preview  n:split  t:tree  m:manage  r/a/o  q")
+                self.assertEqual(footer_rows(short), [short["footer"]])
+                self.assertIn(short["footer_y"] - 1, short["hits"])
+                tall = list_frame(pane, rows, 0, pages, (30, 78), no_tmux_hint="u:no tmux 15")
+                self.assertEqual(tall["footer"], short["footer"])
+                self.assertEqual(footer_rows(tall), ["↑↓ move  N:tile  s:saved  1-9 node", short["footer"]])
 
     def test_restore_leads_the_footer_at_every_width(self):
         rows = chat_rows(1, ())
@@ -4149,7 +4184,7 @@ class FooterHintTests(unittest.TestCase):
                 with self.subTest(module=pane.__name__, width=width):
                     frame = list_frame(pane, rows, 0, pages, (12, width), no_tmux_hint="u:hide no tmux",
                                        restore_hint="s:restore 2")
-                    self.assertTrue(frame["lines"][11].startswith("s:restore 2"))
+                    self.assertTrue(frame["footer"].startswith("s:restore 2"))
 
     def test_card_alerts_and_notices_footers_grow_with_the_width(self):
         alert = dict(kind="failed", repo="/west/service", stage="42", summary="x", created_at="2026-12-01T00:00:00Z")
@@ -4203,11 +4238,11 @@ class ListSpaceTests(unittest.TestCase):
             for size, want in (((40, 100), 13), ((16, 100), 11), ((16, 34), 11)):
                 with self.subTest(module=pane.__name__, size=size):
                     frames = self.frames(pane, rows, size)
-                    self.assertEqual({frame["rule"] - 1 for frame in frames}, {want})
+                    self.assertEqual({frame["listed"] for frame in frames}, {want})
                     self.assertEqual({frame["preview"] for frame in frames}, {None})
                     self.assertEqual({len(frame["hits"]) for frame in frames}, {want})
                     long = frames[-1]
-                    self.assertTrue(all(long["lines"].get(y) for y in range(long["rule"] + 1, size[0] - 1)))
+                    self.assertTrue(all(long["lines"].get(y) for y in range(long["rule"] + 1, size[0])))
 
     def test_shown_preview_runs_from_under_a_short_detail_to_the_footer(self):
         rows = chat_rows()
@@ -4215,9 +4250,9 @@ class ListSpaceTests(unittest.TestCase):
             for size, want in (((40, 100), 13), ((24, 100), 11), ((57, 100), 13)):
                 with self.subTest(module=pane.__name__, size=size):
                     for frame in self.frames(pane, rows, size, preview_open=True)[:12]:
-                        self.assertEqual(frame["rule"] - 1, want)
+                        self.assertEqual(frame["listed"], want)
                         top, tall = frame["preview"]
-                        self.assertEqual(top + tall, size[0] - 2)
+                        self.assertEqual(top + tall, size[0])
                         self.assertIn(top - frame["rule"] - 1, (1, 2, 3))
                         self.assertTrue(all(frame["lines"].get(y) for y in range(frame["rule"] + 1, top)))
                         self.assertTrue(frame["offered"])
@@ -4229,14 +4264,14 @@ class ListSpaceTests(unittest.TestCase):
         for pane in PANES:
             with self.subTest(module=pane.__name__):
                 hidden = list_frame(pane, rows, 0, pages, (40, 34))
-                self.assertGreater(sum(bool(hidden["lines"].get(y)) for y in range(hidden["rule"] + 1, 39)), 3)
+                self.assertGreater(sum(bool(hidden["lines"].get(y)) for y in range(hidden["rule"] + 1, 40)), 3)
                 shown = list_frame(pane, rows, 0, pages, (40, 34), preview_open=True)
                 top, tall = shown["preview"]
                 self.assertEqual(shown["rule"], hidden["rule"])
                 self.assertEqual(top, shown["rule"] + 4)
-                self.assertEqual(top + tall, 38)
+                self.assertEqual(top + tall, 40)
                 self.assertTrue(all(shown["lines"].get(y) for y in range(shown["rule"] + 1, top)))
-                self.assertFalse(any(shown["lines"].get(y) for y in range(top, 38)))
+                self.assertFalse(any(shown["lines"].get(y) for y in range(top, 40)))
 
     def test_row_without_a_preview_keeps_the_list_height_and_gives_remaining_lines_to_detail(self):
         rows = chat_rows(12, ("long", "tiny"))
@@ -4244,16 +4279,16 @@ class ListSpaceTests(unittest.TestCase):
             for size, preview_lines in (((40, 100), 14), ((24, 100), 11)):
                 with self.subTest(module=pane.__name__, size=size):
                     frames = self.frames(pane, rows, size, preview_open=True)
-                    self.assertEqual({frame["rule"] - 1 for frame in frames[:12]}, {preview_lines})
-                    self.assertEqual([frame["rule"] - 1 for frame in frames[12:]], [preview_lines] * 2)
+                    self.assertEqual({frame["listed"] for frame in frames[:12]}, {preview_lines})
+                    self.assertEqual([frame["listed"] for frame in frames[12:]], [preview_lines] * 2)
                     long = frames[12]
                     self.assertIsNone(long["preview"])
                     self.assertFalse(long["offered"])
-                    self.assertTrue(all(long["lines"].get(y) for y in range(long["rule"] + 1, size[0] - 2)))
+                    self.assertTrue(all(long["lines"].get(y) for y in range(long["rule"] + 1, size[0])))
                     pages = dict(agents=rows, runs=[], alerts=[], failures=[])
                     tiny = list_frame(pane, rows, 13, pages, size, reply="", preview_open=True)
                     self.assertIsNone(tiny["preview"])
-                    self.assertEqual(tiny["rule"] - 1, preview_lines)
+                    self.assertEqual(tiny["listed"], preview_lines)
                     self.assertFalse(tiny["lines"].get(size[0] - 3))
 
     def test_shown_preview_never_takes_the_list_below_one_line_for_each_section(self):
@@ -4263,16 +4298,16 @@ class ListSpaceTests(unittest.TestCase):
                 for selected in range(len(rows)):
                     frame = list_frame(pane, rows, selected, pages, (12, 100), preview_open=True)
                     if selected < 3:
-                        self.assertEqual(frame["rule"] - 1, 5)
+                        self.assertEqual(frame["listed"], 5)
                         self.assertEqual(len(frame["hits"]), 3)
                         self.assertEqual(set(frame["hits"].values()), {selected, 3, 4})
                         top, tall = frame["preview"]
                         self.assertGreaterEqual(tall, 1)
-                        self.assertEqual(top + tall, 11)
+                        self.assertEqual(top + tall, 12)
                         self.assertLessEqual(top - frame["rule"] - 1, 3)
                         self.assertTrue(all(frame["lines"].get(y) for y in range(frame["rule"] + 1, top)))
                     else:
-                        self.assertEqual(frame["rule"] - 1, 5)
+                        self.assertEqual(frame["listed"], 5)
                         self.assertEqual(len(frame["hits"]), 3)
                         self.assertIsNone(frame["preview"])
 
@@ -4282,7 +4317,7 @@ class ListSpaceTests(unittest.TestCase):
             with self.subTest(module=pane.__name__):
                 for selected in range(len(rows)):
                     frame = list_frame(pane, rows, selected, pages, (11, 100), preview_open=True)
-                    self.assertEqual(frame["rule"] - 1, 6)
+                    self.assertEqual(frame["listed"], 6)
                     self.assertIsNone(frame["preview"])
                     self.assertFalse(frame["offered"])
 
@@ -4295,7 +4330,8 @@ class ListSpaceTests(unittest.TestCase):
             with self.subTest(module=pane.__name__):
                 short = list_frame(pane, pair, 0, pair_pages, (7, 60), preview_open=True)
                 self.assertIsNone(short["rule"])
-                self.assertEqual(short["preview"], (3, 3))
+                self.assertEqual(short["preview"], (4, 3))
+                self.assertEqual(short["lines"][3][:6], "? Help")
                 self.assertEqual(sorted(short["hits"]), [1, 2])
                 self.assertIsNone(list_frame(pane, [], 0, quiet, (20, 60))["rule"])
                 crowded = list_frame(pane, rows, 0, pages, (8, 60))
@@ -4378,26 +4414,27 @@ class ListSpaceTests(unittest.TestCase):
                         lines = painted(screen, 100)
                         rule = next(y for y, text in lines.items() if text == "─" * 100)
                         self.assertEqual(lines[0], line)
-                        self.assertIn("? Help", lines[23])
+                        self.assertIn("? Help", lines[rule - 1])
                         styles = [(text, style) for y, _, text, style in
                                   (call.args for call in screen.addstr.call_args_list) if y == 0 and style]
                         self.assertEqual(styles, [("37%", 1 << 8), ("90%", 2 << 8)])
                         geometry = preview.call_args.args[2:4] if preview.called else None
                         if geometry:
                             top, tall = geometry
-                            self.assertEqual(top + tall, 22)
+                            self.assertEqual(top + tall, 24)
                             self.assertTrue(all(lines.get(y) for y in range(rule + 1, top)))
-                            self.assertFalse(any(lines.get(y) for y in range(top, 22)))
+                            self.assertFalse(any(lines.get(y) for y in range(top, 24)))
                         if "r:runs" in lines[1]:
                             mouse.return_value = (0, lines[1].index("r:runs"), len(frames), 0, curses.BUTTON1_CLICKED)
-                        frames.append((lines[1].split()[0], rule, geometry))
+                        keys_rows = 2 if "↑↓ move" in lines.get(rule - 2, "") else 1
+                        frames.append((lines[1].split()[0], rule - keys_rows, geometry))
                         screen.addstr.reset_mock()
                         preview.reset_mock()
                         return next(keys)
 
                     screen.getch.side_effect = read_key
                     pane.run(screen, pane.Settings(preview="open", subscription_usage=True))
-                self.assertEqual(frames, [("AGENTS", 12, (15, 7)), ("AGENTS", 12, (15, 7)), ("RUNS", 20, None)])
+                self.assertEqual(frames, [("AGENTS", 12, (17, 7)), ("AGENTS", 12, (17, 7)), ("RUNS", 20, None)])
 
     def test_subscription_off_keeps_the_numbered_list_frame_and_attributes(self):
         rows = chat_rows(1, ())
@@ -4407,8 +4444,8 @@ class ListSpaceTests(unittest.TestCase):
             (0, 0, "AGENTS 1", bold), (0, 10, "[1]", bold), (0, 15, "r:runs 0", dim), (0, 25, "a:alerts", dim),
             (1, 0, "›", bold), (1, 2, "○", bold), (1, 4, "CL", dim),
             (1, 7, "c00", bold), (1, 26, "↵ jump", dim),
-            (2, 0, "─" * 34, dim), (3, 0, "Claude", bold), (4, 0, "No recent activity", dim),
-            (7, 0, "? Help  ↵ jump  → preview  q", dim),
+            (3, 0, "─" * 34, dim), (4, 0, "Claude", bold), (5, 0, "No recent activity", dim),
+            (2, 0, "? Help  ↵ jump  → preview  q", dim),
         ]
         for pane in PANES:
             with self.subTest(module=pane.__name__):
@@ -4437,7 +4474,8 @@ class ListSpaceTests(unittest.TestCase):
                     def read_key():
                         lines = painted(screen, 100)
                         rule = next(y for y, line in lines.items() if 0 < y < 23 and line == "─" * 100)
-                        frames.append((rule - 1, paint.call_args.args[2:4] if paint.called else None))
+                        self.assertIn("? Help", lines[rule - 1])
+                        frames.append((rule - 2, paint.call_args.args[2:4] if paint.called else None))
                         screen.addstr.reset_mock()
                         paint.reset_mock()
                         return next(keys)
@@ -4446,7 +4484,7 @@ class ListSpaceTests(unittest.TestCase):
                     pane.run(screen)
                 self.assertEqual([lines for lines, _ in frames], [19, 12, 12, 19])
                 self.assertEqual([bool(preview) for _, preview in frames], [False, True, True, False])
-                self.assertTrue(all(top + tall == 23 for top, tall in (preview for _, preview in frames[1:3])))
+                self.assertTrue(all(top + tall == 24 for top, tall in (preview for _, preview in frames[1:3])))
 
     def test_runs_page_and_main_list_size_the_same_rows_alike(self):
         live = dict(key="live", name="demo · 02", status="worker", section="runs")
@@ -4460,11 +4498,11 @@ class ListSpaceTests(unittest.TestCase):
                 with self.subTest(module=pane.__name__, page=page):
                     for selected in range(len(rows)):
                         frame = list_frame(pane, rows, selected, pages, (16, 60), page, records)
-                        self.assertEqual(frame["rule"] - 1, 11)
+                        self.assertEqual(frame["listed"], 11)
                         self.assertTrue(any(line.endswith(" more") for line in frame["lines"].values()))
                     # Nothing listed here can be previewed, so the preview setting takes no lines.
                     frame = list_frame(pane, rows, 0, pages, (16, 60), page, records, preview_open=True)
-                    self.assertEqual(frame["rule"] - 1, 11)
+                    self.assertEqual(frame["listed"], 11)
                     self.assertIsNone(frame["preview"])
 
     def test_agents_and_runs_help_explain_the_scroll_markers(self):

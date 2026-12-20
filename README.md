@@ -90,7 +90,10 @@ MANPATH="$(uv tool dir)/cat-herdr/share/man:${MANPATH-}" man cat-herdr
 
 With no arguments, `cat-herdr` opens the dashboard in a terminal, or prints a
 plain table when piped. Press `?` on any page for the keys that page answers.
-The tables below list the same keys.
+The tables below list the same keys. On Agents and Runs the main keys sit right
+under the list, under the Autometta section when it shows, with the selected
+row's detail and the live preview below them. Messages show on the pane's last
+line.
 
 ### Move
 
@@ -181,7 +184,7 @@ To rebuild a whole session, select its heading in a save and press **`R`**. Revi
 
 To restore a **whole save** from the page, select it, or any session, chat or shell row under it, and press **`a`**. The review lists exactly what `cat-herdr restore --all -n` prints for that save and changes nothing; Up, Down, `PgUp`, `PgDn`, `g` and `G` scroll it. Press `Esc` to cancel or `y` to restore every session of the save that is not in tmux, as `cat-herdr restore --all` does. Unlike `r` and `R`, this starts the programs listed under `[restore.programs]`. If the save has gone or changed, or the review would now read differently, nothing is built; press `a` again to review it. The page then shows the count, such as `Restored 2 sessions · 1 skipped`, with `· ? explains` when a session failed. On a day row or `Recent transcripts`, `a` asks you to select a save.
 
-`r` asks first and opens nothing until you press `y`; a session or a save reopens every chat under it that is in the `open` state. Each chat row gives a state: `open` will reopen, `running` is already open in tmux and is left alone, `no folder` means its folder is gone, and `no claude` or `no codex` means that program is not on the `PATH`. A chat saved twice is opened once: the later copy is `dropped`, its row ends `same chat as` and the name of the chat that opens, and `cat-herdr restore` and `restore -n` print the same line. When a saved chat can open, the main list's footer says `s:restore` with the number.
+`r` asks first and opens nothing until you press `y`; a session or a save reopens every chat under it that is in the `open` state. Each chat row gives a state: `open` will reopen, `running` is already open in tmux and is left alone, `no folder` means its folder is gone, and `no claude` or `no codex` means that program is not on the `PATH`. A chat saved twice is opened once: the later copy is `dropped`, its row ends `same chat as` and the name of the chat that opens, and `cat-herdr restore` and `restore -n` print the same line. When a saved chat can open, the keys under the main list say `s:restore` with the number.
 
 A restored chat reopens with the model, effort and flags it was running with. Cat Herdr adds no permission flags or other defaults of its own, so a chat never reopens with more permission than it had. If you want other flags, start your chats through your own launcher and have Cat Herdr reopen them through it: chats your launcher marked with `@cat-herdr-launcher`, whose key you list under `[restore.launchers]`, reopen through your launcher command. Setting this up is optional; see [Reopening chats through your own launcher](docs/ai-configuration.md#reopening-chats-through-your-own-launcher).
 
