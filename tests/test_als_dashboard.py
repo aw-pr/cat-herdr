@@ -4163,7 +4163,10 @@ class FooterHintTests(unittest.TestCase):
                     frame = list_frame(pane, rows, 0, pages, (30, 120), preview_open=opened)
                     lines = {i: frame["lines"][y] for y, i in frame["hits"].items()}
                     toggle = "← hide preview" if opened else "→ preview"
-                    self.assertIn(f"n new pane  {toggle}  m manage", lines[0])
+                    self.assertIn("↵ jump  n new pane", lines[0])
+                    self.assertIn(toggle, lines[0])
+                    if not opened:
+                        self.assertIn("m manage", lines[0])
                     self.assertNotIn("n new pane", lines[1])
             split = list_frame(pane, rows, 0, dict(pages, split_agents=True), (30, 120))
             self.assertIn("↵ split  n popup", split["lines"][1])
@@ -4175,6 +4178,25 @@ class FooterHintTests(unittest.TestCase):
             rows[0]["preview"] = rows[1]["preview"]
             loose = list_frame(pane, rows, 2, pages, (30, 120))
             self.assertNotIn("n new pane", loose["lines"][3])
+
+    def test_pane_action_stays_with_enter_across_chat_names(self):
+        rows = chat_rows(2, ())
+        rows[0].update(name="emerge-logistic-mandlebrot-clf", status="working")
+        rows[1].update(name="gen-cl")
+        pages = dict(agents=rows, runs=[], alerts=[], failures=[], repo_toggle=True)
+        for pane in PANES:
+            for index, total in enumerate((156400000, 3000000)):
+                with self.subTest(module=pane.__name__, selected=index), patch.object(
+                        pane, "session_usage", return_value=Usage(total)):
+                    frame = list_frame(pane, rows, index, pages, (30, 95), preview_open=True)
+                    line = frame["lines"][index + 1]
+                    self.assertIn("↵ jump  n new pane", line)
+                    self.assertIn(Usage(total).compact(), line)
+                    self.assertIn("Shift+N then ↵ attach all", frame["lines"][0])
+                    self.assertIn("o:notices", frame["lines"][0])
+            loose = chat_rows(0, ("loose",))
+            frame = list_frame(pane, loose, 0, dict(pages, agents=loose), (30, 95))
+            self.assertNotIn("attach all", frame["lines"][0])
 
     def test_a_wide_footer_names_every_key_and_a_narrow_one_stays_on_one_row(self):
         for pane in PANES:
@@ -4201,7 +4223,7 @@ class FooterHintTests(unittest.TestCase):
                 self.assertIn(short["footer_y"] - 1, short["hits"])
                 tall = list_frame(pane, rows, 0, pages, (30, 78), no_tmux_hint="u:no tmux 15")
                 self.assertEqual(tall["footer"], short["footer"])
-                self.assertEqual(footer_rows(tall), ["↑↓ move  N:tile  s:saved  1-9 node", short["footer"]])
+                self.assertEqual(footer_rows(tall), ["↑↓ move  Shift+N then ↵ attach all  s:saved chats  1-9 node", short["footer"]])
 
     def test_restore_leads_the_footer_at_every_width(self):
         rows = chat_rows(1, ())

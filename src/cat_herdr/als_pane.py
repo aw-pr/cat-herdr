@@ -361,7 +361,7 @@ AGENTS_HELP = (
     ("Preview and sessions", (
         ("→ l  ← h", "show or hide the live tmux preview"),
         ("n", "open the chat in a new split beside the dashboard, or in a popup when jump is split"),
-        ("Shift+N", "tile live agents. Enter opens all. To pick a few, clear with a, mark with Space, then Enter"),
+        ("Shift+N", "attach all live agents in tiles with Enter. To pick a few, clear with a, mark with Space, then Enter"),
         ("", "Up to six sessions per window. Agents in the same session share a tile. Esc cancels."),
         ("", "Use the outer tmux prefix then n or p for the next or previous window, or w to choose."),
         ("", "If Hyper+A sends Ctrl+Alt+A for the outer session, Ctrl+B still controls the agent inside a tile."),
@@ -3639,8 +3639,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             hint = "t:flat" if repo_view or runs_tree else "t:tree"
             put(heading_y, x, hint, muted)
             x += len(hint) + 2
-            if page == "agents" and x + 6 <= width:
-                group_hint = "Shift+N:tile" if width >= 72 else "N:tile"
+        if page == "agents":
+            group_hint = attach_hint(pages, width - x, autometta_available)
+            if group_hint:
                 put(heading_y, x, group_hint, muted)
                 x += len(group_hint) + 2
         if autometta_available:
@@ -3860,9 +3861,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             put(y, hint_x, hint, muted)
             if section == "agents" and row.get("tmux") and can_preview:
                 first_field = min(age_x, chat_models[i][0]) if i in chat_models else age_x
-                start, extra = chat_actions(suffix_x, first_field, hint_x + len(hint), right_edge,
-                                            pages, preview_open)
-                if extra:
+                for start, extra in chat_actions(suffix_x, first_field, hint_x + len(hint), right_edge,
+                                                 pages, preview_open):
                     put(y, start, extra, muted)
         if capture is not None:
             prompt_placed = capture.paint(screen, row_prompt, max(1, width - 1), ink)
@@ -4195,20 +4195,36 @@ def paint_orchestrator_row(put, y, x, row, age, room, layout, style):
     put(y, x + suffix_x, suffix, style, limit=room - suffix_x)
 
 
+ATTACH_ALL = "Shift+N then ↵ attach all"
+
+
+def attach_hint(pages, room, autometta_available):
+    if not any(chat.get("tmux") for chat in pages["agents"]):
+        return ""
+    tabs = f"  r:runs {len(pages['runs'])}  a:alerts  o:notices" if autometta_available else ""
+    return fullest_footer(room - len(tabs), ATTACH_ALL, "Shift+N:attach all", "N:attach all", "N:tile", "")
+
+
 def preview_hint(preview_open):
     return "← hide preview" if preview_open else "→ preview"
 
 
 def chat_actions(name_end, first_field, enter_end, right_edge, pages, preview_open):
-    """Use the larger gap after the name or Enter hint without displacing chat details."""
-    room, start = max((first_field - name_end - 4, name_end + 2),
-                      (right_edge - enter_end - 2, enter_end + 2))
-    # In split mode the Enter hint already includes n popup.
-    pane = "" if pages.get("split_agents") else "n new pane"
+    """Keep the pane action beside Enter and use the name gap for session controls."""
+    room = first_field - name_end - 4
+    pane = ""
+    if not pages.get("split_agents"):
+        # Leave a separator before any token count.
+        beside_enter = fullest_footer(right_edge - enter_end - 3, "n new pane", "n pane", "")
+        if beside_enter:
+            yield enter_end + 2, beside_enter
+        else:
+            pane = "n new pane"
     preview = preview_hint(preview_open)
-    actions = fullest_footer(room, hint_line(pane, preview, "m manage"), hint_line(pane, preview),
-                             pane, "n pane" if pane else "", "")
-    return start, actions
+    extra = fullest_footer(room, hint_line(pane, preview, "m manage"), hint_line(pane, preview),
+                           pane or ("← hide" if preview_open else "→ show"), "n pane" if pane else "", "")
+    if extra:
+        yield name_end + 2, extra
 
 
 def row_hint(section, row, record, pages):
@@ -4330,8 +4346,10 @@ def footer_hints(page, section, row, record, pages, *, can_open, viewer, can_pre
     return [(restore_hint if agents and wide else "", 0, ""), (no_tmux_hint if agents else "", 1, no_tmux),
             ("? Help", 0, "?"), ("↑↓ move" if section else "", 5, ""), *row_keys,
             (("t:flat" if tree else "t:tree") if tree is not None else "", 1, ""),
-            ("N:tile" if agents and any(chat.get("tmux") for chat in pages.get("agents", ())) else "", 4, ""),
-            ("m:manage", 3, ""), ("s:saved" if agents and not restore_hint else "", 3, ""),
+            (ATTACH_ALL if agents and any(chat.get("tmux") for chat in pages.get("agents", ()))
+             else "", 4, "N:attach all"),
+            ("- fold all, + expand live" if agents and (tree or pages.get("runs")) else "", 5, "-/+ fold/expand"),
+            ("m:manage sessions" if agents else "m:manage", 3, "m:manage", 6), ("s:saved chats" if agents and not restore_hint else "", 3, "s:saved", 6),
             ("U:usage" if subscription_usage is not None else "", 4, ""),
             ("1-9 node" if jump_numbers else "", 5, ""), ("Esc back" if not agents else "", 1, "Esc"),
             ("  ".join(views), 2, "/".join(view[0] for view in views), 6), ("q:quit", 1, "q", 6)]

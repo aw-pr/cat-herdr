@@ -24,7 +24,7 @@ from src.cat_herdr import saved
 from src.cat_herdr.quota import quota_header, read_quota
 from src.cat_herdr.als_pane import SAVED_CHATS_HELP, TMUX_HELP, saved_chats_page, open_agent_group
 from src.cat_herdr.als_pane import TimedRead, background_refresh, next_key
-from src.cat_herdr.als_pane import (chat_actions, OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
+from src.cat_herdr.als_pane import (attach_hint, chat_actions, OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
                                     AgentRepoTree, RunRepoTree, SEAT_ACTIVITY_HELP, agent_list, agent_row_fields,
                                     card_seats, draw_seat_activity, paint_seat_row, seat_card_key,
                                     seat_detail_lines, seat_view,
@@ -1525,8 +1525,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             hint = "t:flat" if repo_view or runs_tree else "t:tree"
             put(heading_y, x, hint, muted)
             x += len(hint) + 2
-            if page == "agents" and x + 6 <= width:
-                group_hint = "Shift+N:tile" if width >= 72 else "N:tile"
+        if page == "agents":
+            group_hint = attach_hint(pages, width - x, autometta_available)
+            if group_hint:
                 put(heading_y, x, group_hint, muted)
                 x += len(group_hint) + 2
         if autometta_available:
@@ -1746,9 +1747,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             put(y, hint_x, hint, muted)
             if section == "agents" and row.get("tmux") and can_preview:
                 first_field = min(age_x, chat_models[i][0]) if i in chat_models else age_x
-                start, extra = chat_actions(suffix_x, first_field, hint_x + len(hint), right_edge,
-                                            pages, preview_open)
-                if extra:
+                for start, extra in chat_actions(suffix_x, first_field, hint_x + len(hint), right_edge,
+                                                 pages, preview_open):
                     put(y, start, extra, muted)
         if capture is not None:
             prompt_placed = capture.paint(screen, row_prompt, max(1, width - 1), ink)
