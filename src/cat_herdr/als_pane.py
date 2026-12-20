@@ -161,7 +161,7 @@ BACK_TMUX_HELP = ("Go back", (BACK_HELP[1][0], DETACH_HELP, *BACK_HELP[1][1:]))
 TMUX_HELP = ("Tmux", (
     ("", "By default in tmux 3.2 or later, Enter opens a popup. Prefix d closes it and "
          'returns here. To switch to the agent instead, set jump = "switch" under [tmux] in the settings file.'),
-    ("", 'Set jump = "split" under [tmux] to open live agents beside the dashboard with Enter or a click; n then opens the popup.'),
+    ("", 'Set jump = "split" under [tmux] to open live agents beside the dashboard with Enter; n then opens the popup.'),
     ("prefix n / p", "next or previous window in the outer session"),
     ("prefix w", "choose a window, including the dashboard"),
     ("prefix L", "last session, after switching within tmux"),
@@ -5187,6 +5187,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 continue
             selected = hits[y]
             cursors[page] = keys[selected]
+            if page == "agents" and row_page(pages, page, selected, rows) == "agents":
+                continue  # A click on a chat only selects it; Enter opens.
             if page in LIST_PAGES and (rows[selected].get("run") is not None
                                        or row_page(pages, page, selected, rows) in ("cards", "seats")):
                 continue  # A click inside a card table only selects its row.

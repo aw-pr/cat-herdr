@@ -47,7 +47,7 @@ jump = "switch"
   for all reported windows, local reset times and observation times. Use
   the arrow keys to scroll and Esc to return.
 - `tmux.jump` defaults to `"popup"`. It applies when Cat Herdr itself runs
-  inside tmux 3.2 or later: `Enter` or a click on a chat, `Enter` on the
+  inside tmux 3.2 or later: `Enter` on a chat, `Enter` on the
   Sessions page and `y` on a reopened chat open it in a tmux popup over Cat
   Herdr. Press the tmux prefix then `d` (`Ctrl-b` `d` by default) to close the
   popup; Cat Herdr is on the page and row you left. `"switch"` moves your tmux
@@ -56,7 +56,7 @@ jump = "switch"
   itself, and so is every chat on a tmux older than 3.2, which has no popups.
   Outside tmux both of these modes attach directly to the chat.
 - Set `tmux.jump` to `"split"` to swap Enter and `n` on live agents: Enter
-  and clicks open a pane beside the dashboard, and `n` opens the popup. Cat
+  opens a pane beside the dashboard, and `n` opens the popup. Cat
   Herdr creates a dashboard session first if needed. In a shared session or window it jumps to the
   original pane to avoid nesting the session inside itself. Manage Sessions
   and reopening offline chats keep their usual behaviour.

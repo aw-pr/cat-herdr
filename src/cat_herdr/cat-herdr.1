@@ -322,7 +322,7 @@ Open Notices from Autometta. In Notices, return to Agents.
 On a chat, jump to its tmux pane or confirm reopening it in a new pane.
 Inside tmux 3.2 or later the jump opens a popup; see TMUX.
 Set jump = "split" under [tmux] to open live agents in a new pane beside
-the dashboard with Enter or a click. Within the same session, Enter jumps
+the dashboard with Enter. Within the same session, Enter jumps
 to the original pane. In that mode n opens the popup instead.
 Toggle a repo heading or a run's cards, open the selected card, or show
 the detail for a selected halt or alert.
@@ -786,7 +786,7 @@ pane. For a nested split, send the outer prefix to the inner tmux first
 with
 .IR "tmux list\-keys \-T prefix" .
 .PP
-When the dashboard runs inside tmux 3.2 or later, Enter or a click on a chat,
+When the dashboard runs inside tmux 3.2 or later, Enter on a chat,
 Enter in Manage and y on a reopened chat open the session in a popup over the
 dashboard. Prefix then d closes the popup, and the dashboard is on the page
 and row you left. A chat in the dashboard's own tmux session is switched to

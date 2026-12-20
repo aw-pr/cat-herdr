@@ -2370,6 +2370,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 continue
             selected = hits[y]
             cursors[page] = keys[selected]
+            if page == "agents" and row_page(pages, page, selected, rows) == "agents":
+                continue  # A click on a chat only selects it; Enter opens.
             if page in LIST_PAGES and (rows[selected].get("run") is not None
                                        or row_page(pages, page, selected, rows) in ("cards", "seats")):
                 continue  # A click inside a card table only selects its row.

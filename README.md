@@ -102,7 +102,7 @@ The tables below list the same keys.
 | `H`, `M`, `L` | Top, middle or bottom row on screen. |
 | `Ctrl-u`, `Ctrl-d` | Half a screen up or down. |
 | `PgUp`, `PgDn` | A whole screen up or down. |
-| Click | Select a row and act on it as `Enter` does. On a card, a click only selects. A click on a view name in the top line opens that view. |
+| Click | Select a row. On Agents and on a card a click only selects; elsewhere it acts as `Enter` does. A click on a view name in the top line opens that view. |
 
 ### Act on the selected chat
 
@@ -380,13 +380,13 @@ Stock tmux return keys apply inside the dashboard's own panes: prefix then
 session, prefix then `l` for the last window, prefix then `;` for the last
 pane. Check your own bindings with `tmux list-keys -T prefix`.
 
-By default, inside tmux 3.2 or later, `Enter` or a click on a chat, `Enter` in Manage
+By default, inside tmux 3.2 or later, `Enter` on a chat, `Enter` in Manage
 sessions (`m`) and `y` on a reopened chat open the session in a popup over
 the dashboard. Prefix then `d` closes the popup, and the dashboard is on the
 page and row you left. A chat in the dashboard's own tmux session is switched to
 instead, as is every chat on an older tmux. Set `jump = "split"` under
-`[tmux]` to open live agents in a pane beside the dashboard with Enter or
-a click; `n` then opens the popup. A chat in the same tmux session still opens in its original pane.
+`[tmux]` to open live agents in a pane beside the dashboard with Enter;
+`n` then opens the popup. A chat in the same tmux session still opens in its original pane.
 To switch every time, set `jump = "switch"`. See
 [the configuration guide](docs/ai-configuration.md).
 
