@@ -379,6 +379,7 @@ AGENTS_HELP = (
     SAVE_HELP,
     ("Agents rows", (
         ("", "Chats with a tmux pane come first, then working, reply and idle within each group."),
+        ("", "A chat's name is green when a terminal is attached to its tmux session, orange when none is."),
         ("", "↳ marks a child chat below the chat that started it, one step further in per level. A listed "
              "parent shows its children even when u hides chats without tmux. When the parent leaves, the "
              "child moves to the top level with its own children."),

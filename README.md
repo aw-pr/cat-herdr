@@ -289,6 +289,9 @@ gives the format.
 
 ### Chat rows
 
+A chat's name is green when a terminal is attached to its tmux session and orange
+when none is.
+
 Agents shows the observed Claude or Codex model and effort when available. As
 the pane narrows, the token total gives way first, then the model can shorten
 to its family and effort, and the context figure can give way. On the selected
