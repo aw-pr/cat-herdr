@@ -99,7 +99,7 @@ line.
 
 | Key | Action |
 | --- | --- |
-| `↑` `k`, `↓` `j` | Move the selection. On flat Agents, the first `↓` or `j` on the top row opens its preview when it fits. |
+| `↑` `k`, `↓` `j` | Move the selection without opening the preview. Press `→` or `l` to open it. |
 | `3j`, `3↓` | Type a count before a move to repeat it, as in vim. Works in every list, in Help and in a full card. |
 | `g`, `G` | First or last row. `10G` or `10gg` goes to the tenth selectable row; `10j` moves down ten rows from where you started. On Agents and Runs, `10g` selects node 10. |
 | `H`, `M`, `L` | Top, middle or bottom row on screen. |

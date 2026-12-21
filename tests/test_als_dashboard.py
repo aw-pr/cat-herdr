@@ -1907,7 +1907,10 @@ class DashboardTests(unittest.TestCase):
                     for i, name in enumerate(("first", "second"), 1)}
         cases = [
             ((12, 34), [right, ord("q")], [("first", None), ("first", "%1")]),
-            ((12, 34), [down, down, left, up, ord("j"), right, down, up, ord("r"), ord("r"), ord("q")],
+            ((12, 34), [down, up, down, right, left, ord("q")],
+             [("first", None), ("second", None), ("first", None), ("second", None),
+              ("second", "%2"), ("second", None)]),
+            ((12, 34), [right, down, left, up, ord("j"), right, down, up, ord("r"), ord("r"), ord("q")],
              [("first", None), ("first", "%1"), ("second", "%2"), ("second", None), ("first", None),
               ("second", None), ("second", "%2"), ("run", None),
               ("second", "%2"), ("run", None), ("second", "%2")]),

@@ -573,6 +573,24 @@ class DashboardKeyTests(unittest.TestCase):
             pane.run_dashboard(screen, pane.Settings(autometta=False), Mock(refresh=Mock(return_value=(0, ""))))
         return frames, reader
 
+    def test_first_down_keeps_activity_until_right_explicitly_opens_the_selected_chat(self):
+        for pane in PANES:
+            for down, right in ((curses.KEY_DOWN, curses.KEY_RIGHT), (ord("j"), ord("l"))):
+                rows = [chat("alpha"), chat("beta")]
+                for i, row in enumerate(rows):
+                    row["preview"] = dict(attached="1", windows={str(i): (f"%{i}", 0, 0, 80, 24)})
+                events = [step("alpha", "FirstNote"), step("beta", "NextNote", 1)]
+                with self.subTest(module=pane.__name__, down=down), \
+                     patch.object(pane, "paint_window", return_value={}) as preview:
+                    frames, _ = self.run_keys(pane, [down, right, curses.KEY_LEFT, ord("q")], rows, [events])
+                    self.assertIn("beta", frames[1][2])
+                    self.assertTrue(frames[1][2].startswith("›"))
+                    self.assertIn("NextNote", " ".join(frames[1]))
+                    self.assertNotIn("NextNote", " ".join(frames[2]))
+                    self.assertIn("NextNote", " ".join(frames[3]))
+                    preview.assert_called_once()
+                    self.assertEqual(next(iter(preview.call_args.args[0]))[0], "%1")
+
     def test_moving_selection_highlights_the_same_chat_enter_and_n_open(self):
         events = [step("beta", "BetaNote"), step("alpha", "AlphaNote", 1)]
         for pane in PANES:

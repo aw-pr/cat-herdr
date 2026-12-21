@@ -347,7 +347,7 @@ SEAT_ACTIVITY_HELP = (
 )
 AGENTS_HELP = (
     ("Everyday keys", (
-        ("↑ k  ↓ j", "move the selection. The first ↓ or j on the top flat row previews it when it fits"),
+        ("↑ k  ↓ j", "move the selection without opening the preview"),
         ("u", "show or hide chats without a tmux pane"),
         ("r", "open Runs", True),
         *VIEW_HELP,
@@ -5466,7 +5466,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
     history = []
     cursors = {}
     preview = {}
-    preview_mode = "open" if settings.preview == "open" else "intro"
+    preview_open = settings.preview == "open"
     known_managed = set()
     message = ""
     refresh_at = 0
@@ -5682,7 +5682,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             pages["split_agents"] = settings.tmux_jump == "split"
             jump_numbers = list_jump_numbers(pages, page, rows)
             hits, tabs, can_preview = draw(screen, rows, selected, records, autosave_error or message, empty_text,
-                                           palette, pages, page, preview, preview_open=preview_mode == "open",
+                                           palette, pages, page, preview, preview_open=preview_open,
                                            autometta_available=autometta_available, failure_scroll=failure_scroll,
                                            no_tmux_hint=hint if hidden_count or show_without_tmux else "",
                                            restore_hint=f"s:restore {restorable}" if restorable else "",
@@ -5856,7 +5856,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             if failure_scroll is not None:
                 failure_scroll = None
             elif page == "agents":
-                preview_mode = "closed"
+                preview_open = False
             else:
                 page = history.pop() if history else "agents"
             message = ""
@@ -5914,9 +5914,9 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 current_repo_tree.closed ^= {heading}
             message = ""
         elif page == "agents" and repo_tree.active and section == "agents" and key in (curses.KEY_LEFT, ord("h")):
-            if not (can_preview and preview_mode == "open"):
+            if not (can_preview and preview_open):
                 cursors[page] = repo_tree.parents[keys[selected]]
-            preview_mode, message = "closed", ""
+            preview_open, message = False, ""
         elif page in LIST_PAGES and key in (curses.KEY_LEFT, ord("h")):
             ident = row_run(records, rows[selected], section) if rows else None
             if ident in expanded:
@@ -5928,7 +5928,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             elif page == "runs" and runs_repo_tree.active and section in ("runs", "finished"):
                 cursors[page] = runs_repo_tree.parents[keys[selected]]
             else:
-                preview_mode = "closed"
+                preview_open = False
             message = ""
         elif page in ("card", "seat") and key in (curses.KEY_LEFT, ord("h")):
             page = history.pop() if history else "agents"
@@ -5948,7 +5948,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             card_offset = page_offset(key, card_offset, max(1, screen.getmaxyx()[0] - 3), 10 ** 9)
             message = ""
         elif can_preview and key in (curses.KEY_RIGHT, ord("l")):
-            preview_mode, message = "open", ""
+            preview_open, message = True, ""
         elif page in LIST_PAGES and counted and key == ord("g"):
             pending_line = counted
             count_until = time.monotonic() + 1.0
@@ -5963,10 +5963,6 @@ def run_dashboard(screen, settings, autosave, usage=None):
         elif rows and key in (curses.KEY_UP, ord("k"), curses.KEY_DOWN, ord("j")):
             step = -repeat if key in (curses.KEY_UP, ord("k")) else repeat
             message = ""
-            if step == 1 and page == "agents" and not repo_tree.active and selected == 0 and preview_mode == "intro":
-                preview_mode = "open" if can_preview else "closed"
-                if can_preview:
-                    continue
             cursors[page] = keys[max(0, min(selected + step, len(rows) - 1))]
         elif key == ord("v") and (page == "card" or section == "cards"):
             message = view_card(card_view["path"] if page == "card"
