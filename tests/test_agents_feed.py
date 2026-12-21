@@ -373,9 +373,14 @@ class FeedPaintTests(unittest.TestCase):
                     continue
                 positions.add(screen.row_of("Next chat"))
                 self.assertEqual(screen.row_of("Next chat"), first + 4)
-                self.assertIn("Prompt:", screen.line(first + (3 if count == 5 else 1)))
-                if count == 1:
-                    self.assertEqual(screen.lines()[first + 2:first + 4], ["", ""])
+                expected = [
+                    ["", "", "└─ Prompt: Question"],
+                    ["", "├─ Prompt: Question", "└─ First"],
+                    ["├─ Prompt: Question", "├─ First", "└─ Second"],
+                    ["├─ Prompt: Question", "├─ Second", "└─ Third"],
+                    ["├─ Second", "├─ Third", "└─ Prompt: Again"],
+                ]
+                self.assertEqual(screen.lines()[first + 1:first + 4], expected[count - 1])
             self.assertEqual(len(positions), 1)
 
     def test_chats_scrolled_out_of_the_list_still_feed_and_hidden_ones_do_not(self):

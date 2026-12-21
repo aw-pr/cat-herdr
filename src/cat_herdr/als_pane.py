@@ -5034,7 +5034,10 @@ def paint_feed(put, top, bottom, width, activity, chats, palette, *, focus=None,
         hint = fullest_footer(width - end - 3, *hints, "")
         if hint:
             put(y, end + 2, hint, curses.A_DIM)
-        paint_messages(put, y + 1, 0, width - 1, messages, palette)
+        start = y + 1
+        if any(event["kind"] == "prompt" for event in messages):
+            start = y + height - len(messages)
+        paint_messages(put, start, 0, width - 1, messages, palette)
         y += height
     return True
 
