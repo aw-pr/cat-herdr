@@ -4901,14 +4901,15 @@ def feed_line(event, label, label_cells, room, hints=()):
         clock = activity_clock(event["at"])
         parts.append((x, clock, "time"))
         x += len(clock) + 1
-    if hints:
-        # Leave two separators and at least twelve cells for the message.
-        hint = fullest_footer(room - x - 3 - 12, *hints, "")
-        if hint:
-            parts.append((x + 1, hint, "hint"))
-            x += cells(hint) + 3
-    if room - x > 0:
-        parts.append((x, fit(event["text"], room - x), "summary"))
+    if room > x:
+        summary = fit(event["text"], room - x)
+        parts.append((x, summary, "summary"))
+        # Selection must not shift or shorten the message.
+        if hints:
+            end = x + cells(summary) + 2
+            hint = fullest_footer(room - end, *hints, "")
+            if hint:
+                parts.append((end, hint, "hint"))
     return parts
 
 
@@ -4955,19 +4956,18 @@ def paint_feed(put, top, bottom, width, activity, chats, palette, *, focus=None,
         return False
     put(top, 0, feed_heading(activity.paused, back, width), curses.A_DIM)
     y = top + 1
+    x = 2 if width >= 5 else 0
+    room = width - 1 - x
     for key, messages in groups.items():
         row = members[key]
         label = printable(row["name"])
         ink = row_ink(row, palette)
-        x = 0
         hints = ()
         if key == selected:
             hints = feed_actions(row, (records or {}).get(key, {}), pages or {}, can_preview)
             ink |= curses.A_BOLD | curses.A_REVERSE
-            if width >= 5:
-                put(y, 0, "› ", curses.A_BOLD)
-                x = 2
-        room = width - 1 - x
+            if x:
+                put(y, 0, "›", curses.A_BOLD)
         if len(messages) == 1:
             # A single update fits beside its chat without spending a row on a heading.
             styles = {"time": curses.A_DIM, "label": ink, "hint": curses.A_DIM, "summary": 0}
@@ -4985,7 +4985,7 @@ def paint_feed(put, top, bottom, width, activity, chats, palette, *, focus=None,
         hint = fullest_footer(width - end - 3, *hints, "")
         if hint:
             put(y, end + 2, hint, curses.A_DIM)
-        y = paint_messages(put, y + 1, x, room, messages)
+        y = paint_messages(put, y + 1, 0, width - 1, messages)
     return True
 
 

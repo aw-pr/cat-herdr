@@ -190,7 +190,7 @@ class FeedPaintTests(unittest.TestCase):
                 self.assertTrue(screen.line(heading).startswith("─ Activity ─"))
                 lines = [line for line in screen.lines()[heading + 1:] if line]
                 self.assertEqual(lines, ["› alpha  12:00:04  ↵ jump  n:new pane",
-                                         "  ├─ First", "  ├─ Second", "  └─ Third", "beta  12:00:02 Other"])
+                                         "├─ First", "├─ Second", "└─ Third", "  beta  12:00:02 Other"])
                 self.assertTrue(activity.shown and activity.ready)
 
     def test_cramped_feed_keeps_latest_text_without_orphan_headings(self):
@@ -254,12 +254,30 @@ class FeedPaintTests(unittest.TestCase):
             for split, expected in ((False, "↵ jump  n:new pane"), (True, "↵ split  n popup")):
                 screen, _ = paint(pane, rows, feed(pane, events), selected=1, pages=dict(split_agents=split))
                 y = screen.row_of("Selected")
-                self.assertIn(f"› same  12:00:01  {expected}  → chat detail", screen.line(y))
+                self.assertIn(f"› same  12:00:01 Selected  {expected}  → chat detail", screen.line(y))
                 self.assertTrue(screen.cells[y, 2][1] & curses.A_REVERSE)
-                self.assertEqual(screen.line(screen.row_of("Earlier")), "same  12:00:00 Earlier")
+                self.assertEqual(screen.line(screen.row_of("Earlier")), "  same  12:00:00 Earlier")
             loose = dict(key="second", name="loose", status="idle")
             screen, _ = paint(pane, [loose], feed(pane, events))
             self.assertEqual(screen.line(screen.row_of("Selected")), "› loose  12:00:01 Selected")
+
+    def test_selection_never_moves_or_clips_activity_messages(self):
+        rows = [chat("alpha"), chat("beta"), chat("gamma")]
+        events = [step("alpha", "First " + "x" * 170), step("alpha", "Second", 1),
+                  step("beta", "Short", 2), step("gamma", "Long " + "y" * 170, 3)]
+        for pane in PANES:
+            for width in (34, 80, 159):
+                frames = []
+                for selected in range(len(rows)):
+                    screen, _ = paint(pane, rows, feed(pane, events), width=width, selected=selected)
+                    top = screen.row_of("─ Activity")
+                    lines = screen.lines()[top + 1:]
+                    self.assertEqual([line.split()[1] for line in lines if line.startswith("› ")],
+                                     [rows[selected]["name"]])
+                    self.assertTrue(lines[1].startswith("├─ First"))
+                    self.assertTrue(lines[2].startswith("└─ Second"))
+                    frames.append((lines[1], lines[2], lines[3].index("Short"), lines[4][1:]))
+                self.assertEqual(len(set(frames)), 1)
 
     def test_no_steps_paints_no_panel(self):
         for pane in PANES:
@@ -385,7 +403,7 @@ class FeedPaintTests(unittest.TestCase):
                 screen, _ = paint(pane, rows, feed(pane, events), height=20)
                 lines = screen.lines()
                 self.assertIn("No recent activity", screen.text())
-                self.assertIn("  └─ Step 59", lines)
+                self.assertIn("└─ Step 59", lines)
                 self.assertNotIn("Step 0 ", screen.text())
 
     def test_the_tree_shows_the_feed_in_place_of_inline_steps(self):
