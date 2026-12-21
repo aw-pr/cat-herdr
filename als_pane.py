@@ -21,7 +21,7 @@ from als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pan
 from als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
                       run_figures, stage_models)
 from src.cat_herdr import saved
-from src.cat_herdr.quota import quota_header, read_quota
+from src.cat_herdr.quota import quota_header, quota_palette, read_quota
 from src.cat_herdr.als_pane import SAVED_CHATS_HELP, TMUX_HELP, saved_chats_page, open_agent_group
 from src.cat_herdr.als_pane import TimedRead, background_refresh, next_key
 from src.cat_herdr.als_pane import (attach_hint, fold_hint, chat_actions, OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
@@ -2136,6 +2136,7 @@ def terminal_palette():
         if pair < curses.COLOR_PAIRS and colour < curses.COLORS:
             curses.init_pair(pair, colour, -1)
             palette[colour] = curses.color_pair(pair)
+    palette.update(quota_palette(len(colours) + 1))
     palette["orange"] = palette.get(208, palette.get(curses.COLOR_YELLOW, 0))
     palette["faint"] = palette.get(FAINT_GREY, curses.A_DIM)
     palette["pace"] = palette.get(PACE_GREEN, palette.get(curses.COLOR_GREEN, 0) | curses.A_DIM)

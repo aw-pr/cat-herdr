@@ -38,10 +38,14 @@ class QuotaStrip(unittest.TestCase):
     def write(self, name, data):
         (self.folder / name).write_text(data if isinstance(data, str) else json.dumps(data))
 
-    def header(self, width=160, palette=PALETTE):
-        return quota.quota_header(quota.read_quota(NOW), width, palette, NOW)
+    def header(self, width=None, palette=PALETTE):
+        vendors = quota.read_quota(NOW)
+        if width is None:
+            with patch.object(quota, "MAX_BAR_CELLS", 12):
+                return quota.quota_header(vendors, 160, palette, NOW)
+        return quota.quota_header(vendors, width, palette, NOW)
 
-    def text(self, width=160):
+    def text(self, width=None):
         spans = self.header(width)
         return None if spans is None else "".join(text for text, _ in spans)
 
@@ -82,7 +86,7 @@ class QuotaStrip(unittest.TestCase):
         spans = self.header()
         self.assertEqual(spans[:6], [("Claude", 0), (" 5h", 0), ("▕", 0),
                                      (" 75% 2h 3", ORANGE | FILL), ("0m ", 0), ("▏", 0)])
-        self.assertEqual(self.text(), "Claude 5h▕ 75% 2h 30m ▏ wk▕ 34% 1d 6h  ▏ Fable▕ 39% 1d 6h  ▏")
+        self.assertEqual(self.text(), "Claude 5h▕ 75% 2h 30m ▏ wk▕ 34% 1d 6h  ▏ Fable▕    39%     ▏")
 
     def test_colour_thresholds_and_time_left_under_an_hour(self):
         self.write("codex.json", reading(("primary", "5-hour", 45 * 60, 90), ("secondary", "Window", 3 * HOUR, 69.6),
@@ -134,11 +138,55 @@ class QuotaStrip(unittest.TestCase):
         self.write("claude.json", reading(("weekly", "Weekly", DAY + 6 * HOUR, 34),
                                           ("weekly-fable", "Weekly (Fable)", DAY + 6 * HOUR, 39)))
         self.write("codex.json", reading(("primary", "Weekly", 2 * DAY + 6 * HOUR, 62)))
-        self.assertEqual(self.text(80), "Claude wk▕ 34% 1d 6h  ▏ Fable▕ 39% 1d 6h  ▏  Codex wk▕ 62% 2d 6h  ▏")
+        self.assertEqual(self.text(80), "Claude wk▕   34% 1d 6h    ▏ Fable▕      39%       ▏  Codex wk▕   62% 2d 6h    ▏")
         self.assertEqual(self.text(60), "Claude ▕ 34% 1d 6h  ▏ ▕ 39% 1d 6h  ▏  Codex ▕ 62% 2d 6h  ▏")
-        self.assertEqual(self.text(45), "Claude ▕ 39% 1d 6h  ▏  Codex ▕ 62% 2d 6h  ▏")
-        self.assertEqual(self.text(30), "Codex ▕ 62% 2d 6h  ▏")
+        self.assertEqual(self.text(45), "Claude ▕  39% 1d 6h  ▏  Codex ▕  62% 2d 6h  ▏")
+        self.assertEqual(self.text(30), "Codex ▕      62% 2d 6h       ▏")
         self.assertIsNone(self.text(19))
+
+    def test_only_a_visible_matching_weekly_reset_suppresses_fable_countdown(self):
+        self.write("claude.json", reading(("weekly", "Weekly", 6 * DAY, 6),
+                                          ("weekly-fable", "Weekly (Fable)", 5 * DAY, 10)))
+        self.assertIn("10% 5d 0h", self.text(80))
+        self.write("claude.json", reading(("weekly-fable", "Weekly (Fable)", 5 * DAY, 10)))
+        self.assertIn("10% 5d 0h", self.text(80))
+
+    def test_fractional_weekly_bars_in_both_terminal_palettes(self):
+        left = 6 * DAY + 16 * HOUR + 20 * 60
+        self.write("claude.json", reading(("weekly", "Weekly", left, 6),
+                                          ("weekly-fable", "Weekly (Fable)", left, 10)))
+        self.write("codex.json", reading(("primary", "Weekly", 5 * DAY + 14 * HOUR + 20 * 60, 10)))
+        for pane in (als_pane, packaged_pane):
+            pairs = {}
+            with patch.object(curses, "has_colors", return_value=True), patch.object(curses, "use_default_colors"), \
+                 patch.object(curses, "COLORS", 256, create=True), patch.object(curses, "COLOR_PAIRS", 256, create=True), \
+                 patch.object(curses, "init_pair", side_effect=lambda n, fg, bg: pairs.update({n: (fg, bg)})), \
+                 patch.object(curses, "color_pair", side_effect=lambda n: n):
+                palette = pane.terminal_palette()
+            spans = self.header(80, palette)
+            blocks = [(part, pairs[style]) for part, style in spans if style in pairs and part in "▏▎▍▌▋▊▉"]
+            self.assertEqual(blocks, [("▊", (25, 203)), ("▊", (25, 203)), ("▋", (203, 235)),
+                                      ("▋", (25, 65))])
+            self.assertIn((" ", palette[231, 65]), spans)
+            self.assertIn(("10% 5d 14h   ", palette[231, 235]), spans)
+            wide = self.header(159, palette)
+            self.assertEqual(sum(len(t) for t, _ in wide), 139)
+            labels = "".join(t for t, _ in wide)
+            self.assertEqual(labels.count("6d 16h"), 1)
+            self.assertIn("10% 5d 14h", labels)
+            self.assertTrue(any(pairs.get(style) == (231, 235) and "6% 6d 16h" in t for t, style in wide))
+            for width in range(1, 165):
+                spans = self.header(width, palette) or []
+                self.assertLessEqual(sum(len(t) for t, _ in spans), width)
+
+    def test_digit_at_pace_boundary_survives_with_a_visible_gap(self):
+        palette = {(231, bg): bg for bg in (25, 65, 235)}
+        spans = quota.coloured_bar(" 25% 2d 2h  ", .25, .28, 25, palette)
+        self.assertEqual(spans, [(" 2", 25), ("5", 65), ("% 2d 2h  ", 235)])
+
+    def test_colour_pair_shortage_uses_basic_bars(self):
+        with patch.object(curses, "COLORS", 256, create=True), patch.object(curses, "COLOR_PAIRS", 16, create=True):
+            self.assertEqual(quota.quota_palette(12), {})
 
     def test_folder_follows_the_state_home_unless_overridden(self):
         with patch.dict(os.environ, {"XDG_STATE_HOME": "/somewhere/state"}):
@@ -180,7 +228,7 @@ class QuotaStripOnTheDashboard(unittest.TestCase):
         files["codex.json"]["windows"][0]["resets_at"] = iso(time.time() + 6 * DAY + 60)
         for pane in (als_pane, packaged_pane):
             with self.subTest(pane=pane.__name__):
-                self.assertEqual(self.top_row(pane, files), "Codex wk▕ 50% 6d 0h  ▏")
+                self.assertEqual(self.top_row(pane, files), "Codex wk▕" + "50% 6d 0h".center(36) + "▏")
                 self.assertNotIn("▕", self.top_row(pane, {}))
                 self.assertTrue(self.top_row(pane, {}).startswith("AGENTS"))
 

@@ -34,7 +34,7 @@ from .usage import Usage, log_path, records as transcript_records, session_model
 from .config import ConfigError, Settings, config_path, dashboard_settings, load_settings, toggle_integration
 from .list_view import load_list_views, toggle_list_view
 from .subscription_usage import CLAUDE_WINDOWS, SubscriptionUsage
-from .quota import quota_header, read_quota
+from .quota import quota_header, quota_palette, read_quota
 
 
 CCTOP = Path.home() / ".cctop"
@@ -4923,6 +4923,7 @@ def terminal_palette():
         if pair < curses.COLOR_PAIRS and colour < curses.COLORS:
             curses.init_pair(pair, colour, -1)
             palette[colour] = curses.color_pair(pair)
+    palette.update(quota_palette(len(colours) + 1))
     palette["orange"] = palette.get(208, palette.get(curses.COLOR_YELLOW, 0))
     palette["faint"] = palette.get(FAINT_GREY, curses.A_DIM)
     palette["pace"] = palette.get(PACE_GREEN, palette.get(curses.COLOR_GREEN, 0) | curses.A_DIM)

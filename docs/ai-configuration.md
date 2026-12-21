@@ -448,7 +448,10 @@ subscription usage line, and a missing or malformed file shows nothing.
 ```
 
 `utilization` is the percentage used. Every window that has not reset gets a
-bar about 12 cells wide holding the percentage and the time left. A label of
+bar 12 to 36 cells wide showing the percentage and time left. When the
+labelled Fable and weekly bars share a reset, only the weekly bar shows the
+countdown. On 256-colour terminals, partial blocks show fractions of a cell
+where space permits. Digits stay readable over whole cells. A label of
 `5-hour` is shown as `5h`, `Weekly` as `wk`, and `Weekly (Name)` as `Name`.
 The fill is blue, orange from 70% and red from 90%. A window whose label
 starts with `Weekly` also shows pace against a seven-day week: the stretch
