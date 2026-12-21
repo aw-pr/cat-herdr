@@ -378,7 +378,7 @@ AGENTS_HELP = (
         ("[  ]", "scroll the feed one message older or newer. Scrolling back pauses it"),
         ("", "With the preview closed, the feed below the detail follows every listed chat, including "
              "rows scrolled out of view. Each chat shows its latest message time and up to three "
-             "assistant messages, one per line. The most recently updated chat is last."),
+             "assistant messages, one per line. Chats follow the order in Agents."),
         ("", "The highlighted chat follows the Agents selection. Enter and n act on that chat. "
              "Pausing keeps the feed in place while you move through Agents."),
         ("", "The inline view shows up to three messages under each working chat in the flat list. "
@@ -3517,7 +3517,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     footer = bool(heading_y) or (height >= 3 and height - first > minimum)
     selected_page = row_page(pages, page, selected, rows)
     activity_view = activity.view(repo_view) if activity is not None and failure_scroll is None else "off"
-    has_feed = activity_view == "feed" and bool(activity.listed({row["key"] for row in pages["agents"]}))
+    feed_rows = pages.get("agent_rows", pages["agents"]) if activity_view == "feed" else ()
+    has_feed = activity_view == "feed" and bool(activity.listed({row["key"] for row in feed_rows}))
     hint_view = activity_view if has_feed or activity_view == "inline" else "off"
 
     def footer_lines(footer_rows, can_preview, index=selected):
@@ -4018,7 +4019,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     if feeding and content:
         focus = rows[selected] if selected_page == "agents" else None
         activity.shown = paint_feed(put, end + reserved + 1 + len(content), height - int(bool(footer and message)),
-                                    width, activity, pages["agents"], palette, focus=focus,
+                                    width, activity, feed_rows, palette, focus=focus,
                                     records=records, pages=pages, can_preview=can_preview)
     if preview is not None:
         top = height - preview_height
@@ -4734,7 +4735,8 @@ class ActivityFeed:
         self.mode = "feed"
         self.events = []
         self.held = None
-        self.focus = None
+        self.order = []
+        self.start = 0
         self.back = 0
         self.capacity = 1
         self.total = 0
@@ -4773,7 +4775,7 @@ class ActivityFeed:
         return [event for event in (self.held if self.paused else self.events) if event["key"] in members]
 
     def window(self, members, capacity, focus=None):
-        """Newest chats first, with up to three messages each through the scroll position."""
+        """Follow Agents order, keeping the selected group in view with minimal scrolling."""
         events = self.listed(members)
         self.total = len(events)
         # Clamp at the oldest page. A second message adds a heading above the pair.
@@ -4794,23 +4796,38 @@ class ActivityFeed:
             messages = groups.setdefault(event["key"], [])
             if len(messages) < ACTIVITY_LINES:
                 messages.append(event)
-        # Keep the same page while paused, even when the selection moves above it.
+        if not self.paused or not self.order:
+            self.order = list(members)
+        keys = [key for key in self.order if key in groups]
+        # A single message shares its heading. Longer groups need a separate row.
+        heights = [len(groups[key]) + int(len(groups[key]) > 1) for key in keys]
+        start = min(self.start, max(0, len(keys) - 1))
+        if self.back:
+            # Scrolling history follows the message at the cutoff, not the cursor above.
+            focus = next(iter(groups), None)
+        elif self.paused:
+            focus = None
+        if focus in keys:
+            index = keys.index(focus)
+            start = min(start, index)
+            needed = sum(heights[start:index + 1])
+            while start < index and needed > capacity:
+                needed -= heights[start]
+                start += 1
+        needed = sum(heights[start:])
+        while start and needed + heights[start - 1] <= capacity:
+            start -= 1
+            needed += heights[start]
         if not self.paused:
-            self.focus = focus
-        pinned = self.focus if not self.back and self.focus in groups else None
-        order = list(groups)
-        if pinned is not None:
-            order.remove(pinned)
-            order.insert(0, pinned)
-        chosen = {}
-        for key in order:
+            self.start = start
+        visible = {}
+        for key in keys[start:]:
             if capacity <= 0:
                 break
             messages = groups[key]
             count = min(len(messages), max(1, capacity - 1))
-            chosen[key] = messages[:count][::-1]
+            visible[key] = messages[:count][::-1]
             capacity -= count + (count > 1)
-        visible = {key: chosen[key] for key in groups if key in chosen}
         return visible, self.back
 
 
@@ -4898,7 +4915,7 @@ def feed_actions(row, record, pages, can_preview):
 
 def paint_feed(put, top, bottom, width, activity, chats, palette, *, focus=None, records=None,
                pages=None, can_preview=False):
-    """Give each visible chat a single heading, ordered by its latest message."""
+    """Give each visible chat a single heading in the order shown above."""
     if bottom - top < 2 or width < 2:
         return False
     members = {row["key"]: row for row in chats}
@@ -4908,8 +4925,7 @@ def paint_feed(put, top, bottom, width, activity, chats, palette, *, focus=None,
         return False
     put(top, 0, feed_heading(activity.paused, back, width), curses.A_DIM)
     y = top + 1
-    for key in reversed(groups):
-        messages = groups[key]
+    for key, messages in groups.items():
         row = members[key]
         label = printable(row["name"])
         ink = row_ink(row, palette)

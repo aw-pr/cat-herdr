@@ -1380,7 +1380,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     footer = bool(heading_y) or (height >= 3 and height - first > minimum)
     selected_page = row_page(pages, page, selected, rows)
     activity_view = activity.view(repo_view) if activity is not None and failure_scroll is None else "off"
-    has_feed = activity_view == "feed" and bool(activity.listed({row["key"] for row in pages["agents"]}))
+    feed_rows = pages.get("agent_rows", pages["agents"]) if activity_view == "feed" else ()
+    has_feed = activity_view == "feed" and bool(activity.listed({row["key"] for row in feed_rows}))
     hint_view = activity_view if has_feed or activity_view == "inline" else "off"
 
     def footer_lines(footer_rows, can_preview, index=selected):
@@ -1881,7 +1882,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     if feeding and content:
         focus = rows[selected] if selected_page == "agents" else None
         activity.shown = paint_feed(put, end + reserved + 1 + len(content), height - int(bool(footer and message)),
-                                    width, activity, pages["agents"], palette, focus=focus,
+                                    width, activity, feed_rows, palette, focus=focus,
                                     records=records, pages=pages, can_preview=can_preview)
     if preview is not None:
         top = height - preview_height

@@ -189,8 +189,8 @@ class FeedPaintTests(unittest.TestCase):
                 self.assertLess(screen.row_of("No recent activity"), heading)
                 self.assertTrue(screen.line(heading).startswith("─ Activity ─"))
                 lines = [line for line in screen.lines()[heading + 1:] if line]
-                self.assertEqual(lines, ["beta  12:00:02 Other", "› alpha  12:00:04  ↵ jump  n:new pane",
-                                         "  ├─ First", "  ├─ Second", "  └─ Third"])
+                self.assertEqual(lines, ["› alpha  12:00:04  ↵ jump  n:new pane",
+                                         "  ├─ First", "  ├─ Second", "  └─ Third", "beta  12:00:02 Other"])
                 self.assertTrue(activity.shown and activity.ready)
 
     def test_cramped_feed_keeps_latest_text_without_orphan_headings(self):
@@ -198,7 +198,7 @@ class FeedPaintTests(unittest.TestCase):
         events = [step("quiet", "Earlier")] + [step("busy", f"Note{n}", n) for n in range(1, 12)]
         activity = feed(packaged_pane, events)
         for budget in range(1, 8):
-            groups, _ = activity.window({"quiet", "busy"}, budget)
+            groups, _ = activity.window(["quiet", "busy"], budget, "busy")
             used = sum(len(messages) + (len(messages) > 1) for messages in groups.values())
             self.assertLessEqual(used, budget)
             self.assertEqual(groups["busy"][-1]["text"], "Note11")
@@ -214,14 +214,37 @@ class FeedPaintTests(unittest.TestCase):
     def test_live_selection_reveals_an_older_chat_and_pause_keeps_the_window(self):
         events = [step(key, f"{key}{n}", n) for key in ("old", "recent", "new") for n in range(3)]
         activity = feed(packaged_pane, events)
-        members = {"old", "recent", "new"}
+        members = ["old", "recent", "new"]
         shown, _ = activity.window(members, 8, "old")
-        self.assertEqual(list(shown), ["new", "old"])
+        self.assertEqual(list(shown), ["old", "recent"])
         self.assertEqual([e["text"] for e in shown["old"]], ["old0", "old1", "old2"])
         activity.toggle_pause()
-        self.assertEqual(activity.window(members, 8, "recent")[0], shown)
+        self.assertEqual(activity.window(members, 8, "new")[0], shown)
         activity.toggle_pause()
-        self.assertEqual(list(activity.window(members, 8, "recent")[0]), ["new", "recent"])
+        self.assertEqual(list(activity.window(members, 8, "new")[0]), ["recent", "new"])
+        self.assertEqual(list(activity.window(members, 8, "recent")[0]), ["recent", "new"])
+
+    def test_messages_do_not_reorder_agents_and_pause_freezes_the_order(self):
+        activity = feed(packaged_pane, [step("b", "B"), step("a", "A", 1), step("c", "C", 2)])
+        order = ["a", "b", "c"]
+        self.assertEqual(list(activity.window(order, 12)[0]), order)
+        activity.take(activity.events + [step("a", "Latest", 3)])
+        self.assertEqual(list(activity.window(order, 12)[0]), order)
+        activity.toggle_pause()
+        self.assertEqual(list(activity.window(order[::-1], 12)[0]), order)
+        activity.toggle_pause()
+        self.assertEqual(list(activity.window(order[::-1], 12)[0]), order[::-1])
+
+    def test_tree_order_and_folded_groups_control_the_feed(self):
+        chats = [dict(chat(k), section="agents") for k in ("a", "b", "c")]
+        heading = dict(key="repo", name="repo", section="repo_group", folded=False, chat_count=2, folder="/repo")
+        rows = [heading, chats[1], chats[0], dict(heading, key="other", folded=True, chat_count=1)]
+        events = [step(k, "Message-" + k) for k in "abc"]
+        for pane in PANES:
+            screen, _ = paint(pane, rows, feed(pane, events), selected=1, listed=chats,
+                              pages=dict(agent_rows=rows, repo_toggle=True))
+            self.assertLess(screen.row_of("Message-b"), screen.row_of("Message-a"))
+            self.assertNotIn("Message-c", screen.text())
 
     def test_single_line_focus_uses_identity_and_only_offers_available_actions(self):
         rows = [dict(chat(key), name="same") for key in ("first", "second")]
