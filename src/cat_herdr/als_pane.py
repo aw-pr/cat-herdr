@@ -601,6 +601,9 @@ def codex_session_ended(record):
     return True
 
 
+PANE_SCAN_FAILED = "Could not read live tmux panes"
+
+
 def session_snapshot(cctop=True):
     published, empty = cctop_sessions() if cctop else ([], "")
     details = details_for(published) if published else {}
@@ -609,7 +612,9 @@ def session_snapshot(cctop=True):
     for sid in ended:
         del details[sid]
     native = snapshots()
-    panes = agent_panes([*details.values(), *pane_hints(native)])
+    panes = agent_panes([*details.values(), *pane_hints(native)], report_failure=True)
+    if panes is None:
+        panes, empty = [], PANE_SCAN_FAILED
     candidates = {sid: [p for p in panes if pane_matches(p, record)] for sid, record in details.items()}
     counts = Counter(p["key"] for matches in candidates.values() for p in matches)
     records, claimed, rows = {}, set(), []
@@ -3743,6 +3748,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     if header:
         name = "Agents" if page == "agents" else "Runs"
         heading = f"{name.upper()} {len(pages[page])}"
+        if pages.get("stale_panes"):
+            heading += " · stale"
         finished = len(pages["finished"]) if runs_tree else sum(row.get("section") == "finished" for row in rows)
         if page == "runs" and finished:
             heading += f" · {finished} finished"
@@ -5532,6 +5539,12 @@ def run_dashboard(screen, settings, autosave, usage=None):
             if not (forced or timed.discarded):
                 landed = timed.outcome()
             timed = None
+        if landed is not None and landed[0][2] == PANE_SCAN_FAILED and any(row.get("tmux") for row in chats):
+            # A missing process table can turn every pane into an unrelated, unattached chat.
+            # Keep the whole applied snapshot, including selection and autosave, until the next read.
+            pages["stale_panes"] = True
+            refresh_at = time.monotonic() + 2
+            continue
         if forced or landed is not None:
             if usage is not None:
                 usage.read_statusline()

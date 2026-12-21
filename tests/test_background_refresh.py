@@ -258,6 +258,52 @@ class BackgroundRefreshTests(unittest.TestCase):
                 board.quit()
                 self.assertEqual(board.error, [])
 
+    def test_failed_pane_scan_keeps_selected_chat_then_accepts_recovery_and_real_closure(self):
+        for pane in MODULES:
+            with self.subTest(module=pane.__name__):
+                board = Dashboard(self, pane)
+                before = board.screen.press(ord("j"))
+                self.assertIsNotNone(board.screen.first(selected("beta"), before))
+                original = board.feed
+
+                def snapshot(*args):
+                    pages, records, empty = original(*args)
+                    number = len(original.reads)
+                    if number in (2, 4):
+                        pages["agents"] = pages["all_agents"] = []
+                        return pages, {}, pane.PANE_SCAN_FAILED if number == 2 else ""
+                    return pages, records, empty
+
+                pane.dashboard_snapshot.side_effect = snapshot
+                board.clock.advance()
+                stale = board.screen.first(lambda frame: "stale" in frame[0], before)
+                self.assertIsNotNone(stale)
+                self.assertTrue(selected("beta")(stale))
+                self.assertTrue(shows("alpha", 1)(stale))
+                board.clock.advance()
+                recovered = board.screen.first(shows("alpha", 3), before)
+                self.assertIsNotNone(recovered)
+                self.assertTrue(selected("beta")(recovered))
+                self.assertNotIn("stale", recovered[0])
+                board.clock.advance()
+                closed = board.screen.first(lambda frame: frame[0].startswith("AGENTS 0"), before)
+                self.assertIsNotNone(closed)
+                self.assertNotIn("stale", closed[0])
+                board.quit()
+
+    def test_unreadable_process_or_pane_list_is_distinct_from_no_running_agents(self):
+        import als_tmux
+        from src.cat_herdr import als_tmux as packaged_tmux
+        listing = "\t".join(("/sock", "1", "%1", "/dev/ttys1", "demo", "0", "0", "", "/project", "", "0"))
+        for tmux in (als_tmux, packaged_tmux):
+            with self.subTest(module=tmux.__name__):
+                with patch.object(tmux, "output", side_effect=["", listing, "", listing, "10 10 10 ttys1 zsh 1 zsh"]):
+                    self.assertIsNone(tmux.agent_panes(report_failure=True))
+                    self.assertIsNone(tmux.agent_panes(report_failure=True))
+                    self.assertEqual(tmux.agent_panes(report_failure=True), [])
+                with patch.object(tmux, "output", return_value=""):
+                    self.assertEqual(tmux.agent_panes(), [])
+
     def test_a_finished_timed_read_is_painted_without_a_key(self):
         for pane in MODULES:
             with self.subTest(module=pane.__name__):

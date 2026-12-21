@@ -24,7 +24,7 @@ from src.cat_herdr import saved
 from src.cat_herdr.activity import bind_codex_panes
 from src.cat_herdr.quota import quota_header, quota_palette, read_quota
 from src.cat_herdr.als_pane import SAVED_CHATS_HELP, TMUX_HELP, saved_chats_page, open_agent_group
-from src.cat_herdr.als_pane import TimedRead, background_refresh, next_key
+from src.cat_herdr.als_pane import TimedRead, background_refresh, next_key, PANE_SCAN_FAILED
 from src.cat_herdr.als_pane import (ACTIVITY_DETAIL_LINES, ActivityFeed, inline_activity, paint_feed, paint_inline,
                                     read_activity, with_activity_hint, prepare_agents)
 from src.cat_herdr.als_pane import (attach_hint, fold_hint, chat_actions, chat_arrows, repo_arrows, cells, OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
@@ -246,7 +246,9 @@ def session_snapshot(cctop=True):
     for sid in ended:
         del details[sid]
     native = snapshots()
-    panes = agent_panes([*details.values(), *pane_hints(native)])
+    panes = agent_panes([*details.values(), *pane_hints(native)], report_failure=True)
+    if panes is None:
+        panes, empty = [], PANE_SCAN_FAILED
     candidates = {sid: [p for p in panes if pane_matches(p, record)] for sid, record in details.items()}
     counts = Counter(p["key"] for matches in candidates.values() for p in matches)
     records, claimed, rows = {}, set(), []
@@ -1582,6 +1584,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     if header:
         name = "Agents" if page == "agents" else "Runs"
         heading = f"{name.upper()} {len(pages[page])}"
+        if pages.get("stale_panes"):
+            heading += " · stale"
         finished = len(pages["finished"]) if runs_tree else sum(row.get("section") == "finished" for row in rows)
         if page == "runs" and finished:
             heading += f" · {finished} finished"
@@ -2299,6 +2303,12 @@ def run_dashboard(screen, settings, autosave, usage=None):
             if not (forced or timed.discarded):
                 landed = timed.outcome()
             timed = None
+        if landed is not None and landed[0][2] == PANE_SCAN_FAILED and any(row.get("tmux") for row in chats):
+            # A missing process table can turn every pane into an unrelated, unattached chat.
+            # Keep the whole applied snapshot, including selection and autosave, until the next read.
+            pages["stale_panes"] = True
+            refresh_at = time.monotonic() + 2
+            continue
         if forced or landed is not None:
             if usage is not None:
                 usage.read_statusline()
