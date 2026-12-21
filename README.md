@@ -337,8 +337,9 @@ effort from the latest complete assistant turn with a known model in that
 chat’s transcript. As the pane narrows, the token total gives way first, then the model can shorten
 to its family and effort, and the context figure can give way. On the selected
 chat the Enter hint takes the place of its tokens, then its status, then its
-model, so it stays in view. The selected chat's detail shows the full model and
-recorded usage.
+model, so it stays in view. The selected chat’s provider, age, branch, model and token figures share
+one line. Narrow panes shorten the figures or omit fields to keep the feed
+and preview in place. “Fresh” counts uncached tokens.
 
 ### Manage sessions
 

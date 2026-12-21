@@ -845,7 +845,7 @@ class SessionUsageTests(unittest.TestCase):
                         expected[width - 1 - len("↵ tmux") - 1] = " ↵ tmux"
                     self.assertTrue({"↵ tmux", " ↵ tmux"} & set(row.values()))
                     self.assertEqual(row, expected)
-                    self.assertIn("5,098,540 tok · 84% left", shown.values())
+                    self.assertIn("Codex · 5,098,540 tok · 84% left", shown.values())
 
 
 class DashboardTests(unittest.TestCase):
@@ -1341,9 +1341,7 @@ class DashboardTests(unittest.TestCase):
                         self.assertIn("61%", by_row[1])
                         self.assertTrue(all("Experimental" not in text for text in by_row[1]))
                         values = [call.args[2] for call in screen.addstr.call_args_list]
-                        self.assertIn("GPT-6.2 Sol", values)
-                        self.assertIn("46,700,000 tok · 61% left", values)
-                        self.assertIn("3,000 uncached tok", values)
+                        self.assertIn("Codex GPT-6.2 Sol 46,700,000 tok · 61% left 3,000 uncached tok", values)
                     else:
                         self.assertIn(labels[0], picked)
                         self.assertIn(labels[1], by_row[1])

@@ -31,7 +31,7 @@ from src.cat_herdr.als_pane import (attach_hint, fold_hint, chat_actions, chat_a
                                     AgentRepoTree, RunRepoTree, SEAT_ACTIVITY_HELP, agent_list, agent_row_fields,
                                     card_seats, draw_seat_activity, paint_seat_row, seat_card_key,
                                     seat_detail_lines, seat_view,
-                                    caller_client, card_cells, card_detail_lines, card_layout, chat_detail_fields,
+                                    caller_client, card_cells, card_detail_lines, card_layout, chat_detail_line,
                                     card_row_text, card_status, card_try, edge_card_columns, last_turn, list_jump_numbers,
                                     list_name, list_row_gutter, model_span, nested_attach, open_chat_in_tmux, pane_attach, popup_jump, run_row_models,
                                     paint_card_row, fold_all, paint_orchestrator_row, paint_subscription_header, paint_header_spans,
@@ -1179,14 +1179,12 @@ def selection_details(row, record, section, width, limit, show_name, palette, us
                 (f"{alert_time(row, full=True)} · {row.get('summary') or row['kind']}", curses.A_DIM)]
 
     name = printable(row["name"])
-    figures = chat_detail_fields(usage, record if section == "agents" else None, width)
     identity = reopen_identity(record) if section == "agents" and not row.get("tmux") else None
     prompt, reply = last_turn(identity) if identity else ("", "")
     # Leave room for the provider line and both sides of the turn below a long name.
     turn_lines = (2 + bool(reply)) if prompt else 0
-    name_limit = max(0, limit - len(figures) - turn_lines)
+    name_limit = max(0, limit - turn_lines)
     lines = [(line, curses.A_BOLD) for line in wrap_detail(name, width, name_limit)] if show_name else []
-    lines.extend((line, curses.A_DIM) for line in figures)
     models = (record.get("models") or ()) if section == "runs" else ()
     run_info = []
     if models:
@@ -1232,7 +1230,9 @@ def selection_details(row, record, section, width, limit, show_name, palette, us
     branch = record.get("branch")
     meta = (PROVIDERS.get(source, source), age(record.get("last_activity")), branch if not card and branch != "unknown" else "")
     style = curses.A_BOLD if section == "agents" else curses.A_DIM
-    metadata = (" · ".join(filter(None, meta)), style)
+    summary = (chat_detail_line(usage, record, width, meta) if section == "agents"
+               else " · ".join(filter(None, meta)))
+    metadata = (summary, style)
     if ("provider", source) in palette:
         metadata += ((PROVIDERS[source], palette["provider", source] | (style & curses.A_BOLD)),)
     lines.append(metadata)
@@ -1263,11 +1263,10 @@ def selection_details(row, record, section, width, limit, show_name, palette, us
 
 
 def chat_detail_floor(row, record, width, palette, usage):
-    """Detail lines a selected chat keeps beside activity: all of a bounded detail, or the figures,
-    provider line and a line each of its last turn when the turn would fill any room."""
+    """Keep the chat summary and both sides of a saved turn visible beside activity."""
     identity = None if row.get("tmux") else reopen_identity(record)
     if identity and last_turn(identity)[0]:
-        return max(ACTIVITY_DETAIL_LINES, len(chat_detail_fields(usage, record, width)) + 3)
+        return ACTIVITY_DETAIL_LINES
     needed = selection_details(row, record, "agents", width, sys.maxsize, True, palette, usage)
     return max(ACTIVITY_DETAIL_LINES, len(needed))
 

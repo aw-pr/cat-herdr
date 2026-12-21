@@ -3148,14 +3148,12 @@ def selection_details(row, record, section, width, limit, show_name, palette, us
                 (f"{alert_time(row, full=True)} · {row.get('summary') or row['kind']}", curses.A_DIM)]
 
     name = printable(row["name"])
-    figures = chat_detail_fields(usage, record if section == "agents" else None, width)
     identity = reopen_identity(record) if section == "agents" and not row.get("tmux") else None
     prompt, reply = last_turn(identity) if identity else ("", "")
     # Leave room for the provider line and both sides of the turn below a long name.
     turn_lines = (2 + bool(reply)) if prompt else 0
-    name_limit = max(0, limit - len(figures) - turn_lines)
+    name_limit = max(0, limit - turn_lines)
     lines = [(line, curses.A_BOLD) for line in wrap_detail(name, width, name_limit)] if show_name else []
-    lines.extend((line, curses.A_DIM) for line in figures)
     models = (record.get("models") or ()) if section == "runs" else ()
     run_info = []
     if models:
@@ -3201,7 +3199,9 @@ def selection_details(row, record, section, width, limit, show_name, palette, us
     branch = record.get("branch")
     meta = (PROVIDERS.get(source, source), age(record.get("last_activity")), branch if not card and branch != "unknown" else "")
     style = curses.A_BOLD if section == "agents" else curses.A_DIM
-    metadata = (" · ".join(filter(None, meta)), style)
+    summary = (chat_detail_line(usage, record, width, meta) if section == "agents"
+               else " · ".join(filter(None, meta)))
+    metadata = (summary, style)
     if ("provider", source) in palette:
         metadata += ((PROVIDERS[source], palette["provider", source] | (style & curses.A_BOLD)),)
     lines.append(metadata)
@@ -3232,11 +3232,10 @@ def selection_details(row, record, section, width, limit, show_name, palette, us
 
 
 def chat_detail_floor(row, record, width, palette, usage):
-    """Detail lines a selected chat keeps beside activity: all of a bounded detail, or the figures,
-    provider line and a line each of its last turn when the turn would fill any room."""
+    """Keep the chat summary and both sides of a saved turn visible beside activity."""
     identity = None if row.get("tmux") else reopen_identity(record)
     if identity and last_turn(identity)[0]:
-        return max(ACTIVITY_DETAIL_LINES, len(chat_detail_fields(usage, record, width)) + 3)
+        return ACTIVITY_DETAIL_LINES
     needed = selection_details(row, record, "agents", width, sys.maxsize, True, palette, usage)
     return max(ACTIVITY_DETAIL_LINES, len(needed))
 
@@ -5079,14 +5078,28 @@ def model_span(segments):
     return sum(sum(map(cell_width, text)) for text, _ in segments) + 2 * max(0, len(segments) - 1)
 
 
-def chat_detail_fields(usage, record, width):
-    figures = wrap_detail(usage.detail(), width, words=True)
-    model = session_model(record) if record else ""
-    if model:
-        figures.extend(wrap_detail(model, width, words=True))
-    if usage.uncached is not None:
-        figures.extend(wrap_detail(f"{usage.uncached:,} uncached tok", width, words=True))
-    return figures
+def chat_detail_line(usage, record, width, meta):
+    """Keep the preview and feed anchored when model and token readings change."""
+    provider, elapsed, branch = meta
+    model = session_model(record)
+    fresh = f"{usage.uncached:,} uncached tok" if usage.uncached is not None else ""
+    compact_fresh = f"{Usage(usage.uncached).compact()} fresh" if fresh else ""
+    detail = usage.detail()
+    short = usage.compact()
+
+    def join(*parts, sep=" · "):
+        return sep.join(filter(None, parts))
+
+    return fullest_footer(width,
+                          join(provider, elapsed, branch, model, detail, fresh),
+                          join(provider, elapsed, branch, model, detail, fresh, sep=" "),
+                          join(provider, model, detail, fresh, sep=" "),
+                          join(provider, elapsed, branch, model, short, compact_fresh, sep=" "),
+                          join(provider, model, short, compact_fresh, sep=" "),
+                          join(provider, model, detail),
+                          join(provider, model, short, sep=" "),
+                          join(provider, compact_model(model), short, sep=" "),
+                          fit(join(provider, elapsed, branch, model, short), width))
 
 
 def run_model_details(models, width):

@@ -332,6 +332,33 @@ class FeedPaintTests(unittest.TestCase):
                                               height=height, width=width)
                             self.assertNotIn("Note", screen.text(), (height, width, mode))
 
+    def test_usage_and_model_changes_keep_the_feed_at_the_same_height(self):
+        from src.cat_herdr.usage import Usage
+        rows = [chat("one"), chat("two"), chat("three")]
+        events = [step(row["key"], "Update") for row in rows]
+        records = {key: dict(source=source, branch="dev", last_activity="2026-12-20T00:00:00Z")
+                   for key, source in (("one", "cc"), ("two", "codex"), ("three", "cc"))}
+        cases = [(Usage(1328379, None, 52246), "Opus 5.5 M"),
+                 (Usage(63253871, 57, 565514), "GPT-6.3 Astra M"), (Usage(), "")]
+        for pane in PANES:
+            for width in (40, 80, 159):
+                positions = []
+                for i, (usage, model) in enumerate(cases):
+                    screen = Screen(30, width)
+                    pages = dict(agents=rows, runs=[], alerts=[], failures=[])
+                    with patch.object(pane, "session_usage", return_value=usage), \
+                         patch.object(packaged_pane, "session_model", return_value=model):
+                        pane.draw(screen, rows, i, records, "", "", {}, pages, "agents", activity=feed(pane, events))
+                    divider = screen.lines().index("─" * width)
+                    positions.append(screen.row_of("─ Activity"))
+                    self.assertEqual(positions[-1], divider + 3)
+                    line = screen.line(divider + 1)
+                    self.assertTrue(line.startswith("Codex" if i == 1 else "Claude"))
+                    if width == 159 and model:
+                        for part in (model, usage.detail(), f"{usage.uncached:,} uncached tok", "dev"):
+                            self.assertIn(part, line)
+                self.assertEqual(len(set(positions)), 1)
+
     def test_the_selected_chat_keeps_its_detail_above_a_long_feed(self):
         rows = [chat("alpha")]
         events = [step("alpha", f"Step {n}", n) for n in range(60)]
@@ -459,7 +486,7 @@ class InlinePaintTests(unittest.TestCase):
                                 patch.object(packaged_pane, "session_model", return_value="gpt-test-model"):
                             pane.draw(screen, rows, len(rows) - 1, records, "", "", {}, pages, "agents", {},
                                       autometta_available=False, activity=feed(pane, events, mode))
-                        for needle in ["123,456 tok", "gpt-test-model", "60,000 uncached tok", *needles]:
+                        for needle in ["Codex gpt-test-model 123k 70% 60k fresh", *needles]:
                             self.assertIn(needle, screen.text())
                         if mode != "off":
                             self.assertTrue(any(f"N{n}-" in screen.text() for n in range(8)))
