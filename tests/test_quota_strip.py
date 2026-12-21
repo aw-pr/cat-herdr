@@ -165,7 +165,7 @@ class QuotaStrip(unittest.TestCase):
                 palette = pane.terminal_palette()
             spans = self.header(80, palette)
             blocks = [(part, pairs[style]) for part, style in spans if style in pairs and part in "▏▎▍▌▋▊▉"]
-            self.assertEqual(blocks, [("▊", (25, 203)), ("▊", (25, 203)), ("▋", (203, 235)),
+            self.assertEqual(blocks, [("▊", (25, 88)), ("▊", (25, 88)), ("▋", (88, 235)),
                                       ("▋", (25, 65))])
             self.assertIn((" ", palette[231, 65]), spans)
             self.assertIn(("10% 5d 14h   ", palette[231, 235]), spans)
