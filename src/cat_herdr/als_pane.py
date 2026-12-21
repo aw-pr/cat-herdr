@@ -3651,16 +3651,16 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         end += extra
         detail_limit -= extra
     feeding = details and not previewing and activity_view == "feed"
+    feed_detail = 0
     if activity is not None:
         activity.ready = feeding
         activity.shown = False
-        if feeding and selected_page == "agents" and has_feed:
-            row = rows[selected]
-            floor = chat_detail_floor(row, records.get(row["key"], {}), width, palette, selected_usage)
-            trimmed = max(floor, detail_limit // 2)
-            # A chat's detail gives up lines only when the feed gains a heading and two steps from them.
-            if detail_limit - trimmed >= 3:
-                detail_limit = trimmed
+        if feeding and has_feed and selected_page in ("agents", "repo_group"):
+            # All chats share a baseline. An unattached chat may have a prompt and a reply.
+            has_turns = any(not item.get("tmux") and item.get("section") != "repo_group" for item in feed_rows)
+            reserve = 3 if has_turns else 2
+            if detail_limit >= reserve + 2:
+                feed_detail = detail_limit = reserve
     now = datetime.now(timezone.utc)
     ages = {}
     if width >= 48:
@@ -3732,7 +3732,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         row = rows[selected]
         # A name the list clips is given in full in the detail.
         show_name = False
-        if selected_page != "failures":
+        if selected_page != "failures" and not feed_detail:
             label = STATES.get(row.get("status"), UNKNOWN)[0]
             _, _, name_room = row_columns(selected, label)
             show_name = sum(map(cell_width, printable(list_name(row)))) > name_room
@@ -4049,7 +4049,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             put(height - 1, 0, message, ink)
     if feeding and content:
         focus = rows[selected] if selected_page == "agents" else None
-        activity.shown = paint_feed(put, end + reserved + 1 + len(content), height - int(bool(footer and message)),
+        activity.shown = paint_feed(put, end + reserved + 1 + (feed_detail or len(content)), height - int(bool(footer and message)),
                                     width, activity, feed_rows, palette, focus=focus,
                                     records=records, pages=pages, can_preview=can_preview)
     if preview is not None:

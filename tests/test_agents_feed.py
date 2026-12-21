@@ -359,6 +359,24 @@ class FeedPaintTests(unittest.TestCase):
                             self.assertIn(part, line)
                 self.assertEqual(len(set(positions)), 1)
 
+    def test_a_saved_child_with_a_long_turn_does_not_move_the_feed(self):
+        rows = [chat("parent"), dict(key="child", name="long" * 30, status="idle", depth=1)]
+        events = [step("parent", "First"), step("child", "Last")]
+        records = {"parent": dict(source="cc"), "child": dict(source="cc", harness_session_id="child")}
+        pages = dict(agents=rows, runs=[], alerts=[], failures=[])
+        for pane in PANES:
+            positions = []
+            for selected in (0, 1, 0):
+                screen = Screen(30, 80)
+                with patch.object(pane, "last_turn", return_value=("Question " * 80, "Answer " * 80)):
+                    pane.draw(screen, rows, selected, records, "", "", {}, pages, "agents",
+                              activity=feed(pane, events))
+                positions.append(screen.row_of("─ Activity"))
+                if selected == 1:
+                    self.assertIn("You: Question", screen.text())
+                    self.assertIn("Claude: Answer", screen.text())
+            self.assertEqual(len(set(positions)), 1)
+
     def test_the_selected_chat_keeps_its_detail_above_a_long_feed(self):
         rows = [chat("alpha")]
         events = [step("alpha", f"Step {n}", n) for n in range(60)]

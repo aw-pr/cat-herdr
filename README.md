@@ -181,6 +181,12 @@ and highlights its name beside `›`. The hints beside its time show what
 `Enter` and `n` do. Pausing keeps the feed in place while you move the
 selection. A chat without recent messages has no entry to highlight.
 
+The feed stays in place as you move between chats. When a chat has no live
+pane, its last prompt and reply get one line each. Turn Activity off with
+`V` to give the conversation more room. If a background scan cannot read
+the pane list or process table, the heading says `stale` and the last good
+list stays visible until the next successful refresh.
+
 | Key | Action |
 | --- | --- |
 | `V` | Switch between the shared feed, messages under each working chat, and off. The choice lasts until you quit. |
