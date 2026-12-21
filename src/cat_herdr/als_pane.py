@@ -360,7 +360,9 @@ AGENTS_HELP = (
     )),
     NUMBERED_JUMP_HELP,
     ("Preview and sessions", (
-        ("→ l  ← h", "show or hide the live tmux preview"),
+        ("→ l", "show chat detail in the live tmux preview"),
+        ("← h", "close the preview to see the latest messages from all listed chats, inline messages or "
+                "the plain list. In the tree, press again to select the repo heading"),
         ("n", "open the chat in a new split beside the dashboard, or in a popup when jump is split"),
         ("Shift+N", "attach all live agents in tiles with Enter. To pick a few, clear with a, mark with Space, then Enter"),
         ("", "Up to six sessions per window. Agents in the same session share a tile. Esc cancels."),
@@ -3512,6 +3514,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     first = heading_y + int(header)
     footer = bool(heading_y) or (height >= 3 and height - first > minimum)
     selected_page = row_page(pages, page, selected, rows)
+    activity_view = activity.view(repo_view) if activity is not None and failure_scroll is None else "off"
+    has_feed = activity_view == "feed" and bool(activity.listed({row["key"] for row in pages["agents"]}))
+    hint_view = activity_view if has_feed or activity_view == "inline" else "off"
 
     def footer_lines(footer_rows, can_preview, index=selected):
         toggles = (page == "agents" and pages.get("repo_toggle")) or (page == "runs" and autometta_available)
@@ -3523,7 +3528,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             viewer=section == "cards" and bool(card_viewer()), can_preview=can_preview,
             preview_open=preview_open, autometta_available=autometta_available, no_tmux_hint=no_tmux_hint,
             restore_hint=restore_hint, subscription_usage=subscription_usage, jump_numbers=jump_numbers,
-            tree=(repo_view or runs_tree) if toggles else None, wide=width >= 64)
+            tree=(repo_view or runs_tree) if toggles else None, wide=width >= 64, activity_view=hint_view)
         lines = stacked_hints(width - 1, hints, footer_rows)
         return lines if activity is None else with_activity_hint(lines, width - 1)
 
@@ -3597,9 +3602,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     headed = 0 if plain else furniture
     layout = visible_rows(groups, selected, max(1, end - first - headed))
     # An open preview or halt detail takes precedence over activity, which only uses spare lines.
-    feed_view = activity.view(repo_view) if activity is not None and failure_scroll is None else "off"
     inline = {}
-    if details and not previewing and feed_view == "inline":
+    if details and not previewing and activity_view == "inline":
         reserve = ACTIVITY_DETAIL_LINES
         # Other details keep all their lines; a chat keeps its figures and a line each of its last turn.
         row = rows[selected]
@@ -3614,11 +3618,11 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         extra = sum(map(len, inline.values()))
         end += extra
         detail_limit -= extra
-    feeding = details and not previewing and feed_view == "feed"
+    feeding = details and not previewing and activity_view == "feed"
     if activity is not None:
         activity.ready = feeding
         activity.shown = False
-        if feeding and selected_page == "agents" and activity.listed({row["key"] for row in pages["agents"]}):
+        if feeding and selected_page == "agents" and has_feed:
             row = rows[selected]
             floor = chat_detail_floor(row, records.get(row["key"], {}), width, palette, selected_usage)
             trimmed = max(floor, detail_limit // 2)
@@ -3785,6 +3789,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             else:
                 caption = f"{marker} {number} {name} ({row['chat_count']})"
             put(y, 2, caption, ink, limit=room)
+            if i == selected:
+                arrows = hint_line(*repo_arrows(row, runs_tree))
+                if cells(caption) + 2 + cells(arrows) <= room:
+                    put(y, 4 + cells(caption), arrows, muted)
             y += 1
             continue
         if section == "failures":
@@ -3948,10 +3956,11 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         elif hint and (section == "agents" or text_end + 2 + len(hint) < right_edge - 1):
             hint_x = age_x if hide_age else chat_models[i][0] if hide_model else label_x if hide_label else text_end + 2
             put(y, hint_x, hint, muted)
-            if section == "agents" and row.get("tmux") and can_preview:
+            if section == "agents" and (can_preview or repo_view):
                 first_field = min(age_x, chat_models[i][0]) if i in chat_models else age_x
                 for start, extra in chat_actions(suffix_x, first_field, hint_x + len(hint), right_edge,
-                                                 pages, preview_open):
+                                                 pages, chat_arrows(can_preview, preview_open, hint_view, repo_view),
+                                                 bool(row.get("tmux"))):
                     put(y, start, extra, muted)
         if capture is not None:
             prompt_placed = capture.paint(screen, row_prompt, max(1, width - 1), ink)
@@ -3984,7 +3993,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                     if pages.get("split_agents") else
                     ("↵jump n r/a m q" if width < 22 else "↑↓ ↵jump n:split m:manage r/a q"))
         if can_preview:
-            toggle = "← hide preview" if preview_open else "→ preview"
+            toggle = chat_arrows(True, preview_open, hint_view, repo_view)[0]
             keys = f"{toggle}  ? Help  {keys if width >= 56 else ('↵split n m q' if pages.get('split_agents') else '↵jump n m q')}"
         else:
             keys = "? Help  " + keys
@@ -4305,21 +4314,47 @@ def attach_hint(pages, room, autometta_available):
     return fullest_footer(room - len(tabs), ATTACH_ALL, "Shift+N:attach all", "N:attach all", "N:tile", "")
 
 
-def preview_hint(preview_open):
-    return "← hide preview" if preview_open else "→ preview"
+def chat_arrows(can_preview, preview_open, view, tree):
+    """Full and compact hints for actions that change the selected chat's view."""
+    if can_preview and preview_open:
+        if view == "feed":
+            return "← latest (all)", "← latest"
+        if view == "inline":
+            return "← inline", "← inline"
+        return "← hide preview", "← hide"
+    left = "← repo" if tree else ""
+    if not can_preview:
+        return left, left
+    right = "→ chat detail" if view != "off" else "→ preview"
+    return (f"{left} {right}", "←repo →detail") if tree else (right, "→ detail")
 
 
-def chat_actions(name_end, first_field, enter_end, right_edge, pages, preview_open):
-    """Keep the pane action beside Enter and use the name gap for session controls."""
+def repo_arrows(row, runs_tree):
+    if row["folded"]:
+        return ("→ expand",)
+    return "← fold", "→ first run" if runs_tree else "→ first chat"
+
+
+def chat_actions(name_end, first_field, enter_end, right_edge, pages, arrows, attached):
+    """Use the wider of the name gap and the space after Enter before shortening the arrows."""
     room = first_field - name_end - 4
-    pane = "" if pages.get("split_agents") else "[n]ew"
-    # Leave a separator before any token count.
+    pane = "[n]ew" if attached and not pages.get("split_agents") else ""
     if pane and enter_end + 2 + len(pane) < right_edge:
         yield enter_end + 2, pane
+        enter_end += 2 + len(pane)
         pane = ""
-    preview = preview_hint(preview_open)
-    extra = fullest_footer(room, hint_line(pane, preview, "m manage"), hint_line(pane, preview),
-                           pane or ("← hide" if preview_open else "→ show"), "")
+    full, short = arrows
+    manage = "m manage" if attached else ""
+    if cells(hint_line(pane, full)) <= room:
+        extra = fullest_footer(room, hint_line(pane, full, manage), hint_line(pane, full))
+    else:
+        tail_room = right_edge - enter_end - 3
+        tail = fullest_footer(tail_room, full, short, "")
+        if tail:
+            yield enter_end + 2, tail
+            extra = fullest_footer(room, pane, "")
+        else:
+            extra = fullest_footer(room, hint_line(pane, short), pane or short, "")
     if extra:
         yield name_end + 2, extra
 
@@ -4414,7 +4449,7 @@ def stacked_hints(room, hints, rows=1):
 
 
 def footer_hints(page, section, row, record, pages, *, can_open, viewer, can_preview, preview_open, autometta_available,
-                 no_tmux_hint, restore_hint, subscription_usage, jump_numbers, tree, wide=True):
+                 no_tmux_hint, restore_hint, subscription_usage, jump_numbers, tree, wide=True, activity_view="off"):
     """Every key that acts on the selected row, as (text, rank, short) in footer order.
 
     Below 64 columns the restore count is left out, as the compact footer always has."""
@@ -4428,13 +4463,15 @@ def footer_hints(page, section, row, record, pages, *, can_open, viewer, can_pre
     elif section == "failures":
         row_keys = [("↵ inspect failure", 0, "↵ inspect")]
     elif section == "repo_group":
-        row_keys = [("↵ expand" if row.get("folded") else "↵ fold", 0, ""), ("← fold", 2, ""), ("→ open", 2, "")]
-    elif section == "agents" and not row.get("tmux"):
-        row_keys = [("↵ tmux" if can_open else "no tmux pane", 0, "")]
+        row_keys = [("↵ expand" if row.get("folded") else "↵ fold", 0, "")]
+        row_keys.extend((label, 2, "") for label in repo_arrows(row, page == "runs"))
     elif section == "agents":
-        toggle = preview_hint(preview_open) if can_preview else ""
-        row_keys = [(enter_hint(section, row, record, pages), 0, ""), (toggle, 0, "")]
-        row_keys.append(("n:popup", 0, "") if pages.get("split_agents") else ("n:new pane", 0, "n:pane", 4))
+        attached = bool(row.get("tmux"))
+        enter = enter_hint(section, row, record, pages) if attached else ("↵ tmux" if can_open else "no tmux pane")
+        arrows, short = chat_arrows(can_preview, preview_open, activity_view, "agent_rows" in pages)
+        row_keys = [(enter, 0, ""), (arrows, 0, short if activity_view != "off" else "", 1)]
+        if attached:
+            row_keys.append(("n:popup", 0, "") if pages.get("split_agents") else ("n:new pane", 0, "n:pane", 4))
     else:
         row_keys = []
     agents = page == "agents"

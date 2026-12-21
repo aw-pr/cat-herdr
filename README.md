@@ -112,7 +112,8 @@ line.
 | Key | Action |
 | --- | --- |
 | `Enter` | Follow the row hint. `↵ split` opens a pane beside the dashboard, `↵ jump` opens the chat, and `↵ tmux` offers to reopen it. On a repo heading, toggle the group. |
-| `→` `l`, `←` `h` | Show or hide the live tmux preview. |
+| `→` `l` | Show the selected chat’s live tmux preview (`→ chat detail`). |
+| `←` `h` | Close the preview. `← latest (all)` returns to updates from all listed chats, `← inline` to messages under working chats. In the tree, `← repo` selects the heading. |
 | `n` | Open the chat in a new split beside the dashboard. With `jump = "split"`, `n` opens the popup instead and the row hint shows `n popup`. |
 | `Shift+N` | Open the picker for tiled agent windows. Enter opens all live sessions. |
 | `m` | Manage tmux sessions, starting on the chat's session. |

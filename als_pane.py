@@ -26,7 +26,7 @@ from src.cat_herdr.als_pane import SAVED_CHATS_HELP, TMUX_HELP, saved_chats_page
 from src.cat_herdr.als_pane import TimedRead, background_refresh, next_key
 from src.cat_herdr.als_pane import (ACTIVITY_DETAIL_LINES, ActivityFeed, inline_activity, paint_feed, paint_inline,
                                     read_activity, with_activity_hint)
-from src.cat_herdr.als_pane import (attach_hint, fold_hint, chat_actions, OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
+from src.cat_herdr.als_pane import (attach_hint, fold_hint, chat_actions, chat_arrows, repo_arrows, cells, OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
                                     AgentRepoTree, RunRepoTree, SEAT_ACTIVITY_HELP, agent_list, agent_row_fields,
                                     card_seats, draw_seat_activity, paint_seat_row, seat_card_key,
                                     seat_detail_lines, seat_view,
@@ -1379,6 +1379,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     first = heading_y + int(header)
     footer = bool(heading_y) or (height >= 3 and height - first > minimum)
     selected_page = row_page(pages, page, selected, rows)
+    activity_view = activity.view(repo_view) if activity is not None and failure_scroll is None else "off"
+    has_feed = activity_view == "feed" and bool(activity.listed({row["key"] for row in pages["agents"]}))
+    hint_view = activity_view if has_feed or activity_view == "inline" else "off"
 
     def footer_lines(footer_rows, can_preview, index=selected):
         toggles = (page == "agents" and pages.get("repo_toggle")) or (page == "runs" and autometta_available)
@@ -1390,7 +1393,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             viewer=section == "cards" and bool(card_viewer()), can_preview=can_preview,
             preview_open=preview_open, autometta_available=autometta_available, no_tmux_hint=no_tmux_hint,
             restore_hint=restore_hint, subscription_usage=subscription_usage, jump_numbers=jump_numbers,
-            tree=(repo_view or runs_tree) if toggles else None, wide=width >= 64)
+            tree=(repo_view or runs_tree) if toggles else None, wide=width >= 64, activity_view=hint_view)
         lines = stacked_hints(width - 1, hints, footer_rows)
         return lines if activity is None else with_activity_hint(lines, width - 1)
 
@@ -1464,9 +1467,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     headed = 0 if plain else furniture
     layout = visible_rows(groups, selected, max(1, end - first - headed))
     # An open preview or halt detail takes precedence over activity, which only uses spare lines.
-    feed_view = activity.view(repo_view) if activity is not None and failure_scroll is None else "off"
     inline = {}
-    if details and not previewing and feed_view == "inline":
+    if details and not previewing and activity_view == "inline":
         reserve = ACTIVITY_DETAIL_LINES
         # Other details keep all their lines; a chat keeps its figures and a line each of its last turn.
         row = rows[selected]
@@ -1481,11 +1483,11 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         extra = sum(map(len, inline.values()))
         end += extra
         detail_limit -= extra
-    feeding = details and not previewing and feed_view == "feed"
+    feeding = details and not previewing and activity_view == "feed"
     if activity is not None:
         activity.ready = feeding
         activity.shown = False
-        if feeding and selected_page == "agents" and activity.listed({row["key"] for row in pages["agents"]}):
+        if feeding and selected_page == "agents" and has_feed:
             row = rows[selected]
             floor = chat_detail_floor(row, records.get(row["key"], {}), width, palette, selected_usage)
             trimmed = max(floor, detail_limit // 2)
@@ -1652,6 +1654,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             else:
                 caption = f"{marker} {number} {name} ({row['chat_count']})"
             put(y, 2, caption, ink, limit=room)
+            if i == selected:
+                arrows = hint_line(*repo_arrows(row, runs_tree))
+                if cells(caption) + 2 + cells(arrows) <= room:
+                    put(y, 4 + cells(caption), arrows, muted)
             y += 1
             continue
         if section == "failures":
@@ -1815,10 +1821,11 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         elif hint and (section == "agents" or text_end + 2 + len(hint) < right_edge - 1):
             hint_x = age_x if hide_age else chat_models[i][0] if hide_model else label_x if hide_label else text_end + 2
             put(y, hint_x, hint, muted)
-            if section == "agents" and row.get("tmux") and can_preview:
+            if section == "agents" and (can_preview or repo_view):
                 first_field = min(age_x, chat_models[i][0]) if i in chat_models else age_x
                 for start, extra in chat_actions(suffix_x, first_field, hint_x + len(hint), right_edge,
-                                                 pages, preview_open):
+                                                 pages, chat_arrows(can_preview, preview_open, hint_view, repo_view),
+                                                 bool(row.get("tmux"))):
                     put(y, start, extra, muted)
         if capture is not None:
             prompt_placed = capture.paint(screen, row_prompt, max(1, width - 1), ink)
@@ -1851,7 +1858,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                     if pages.get("split_agents") else
                     ("↵jump n r/a m q" if width < 22 else "↑↓ ↵jump n:split m:manage r/a q"))
         if can_preview:
-            toggle = "← hide preview" if preview_open else "→ preview"
+            toggle = chat_arrows(True, preview_open, hint_view, repo_view)[0]
             keys = f"{toggle}  ? Help  {keys if width >= 56 else ('↵split n m q' if pages.get('split_agents') else '↵jump n m q')}"
         else:
             keys = "? Help  " + keys

@@ -4192,6 +4192,55 @@ class FooterHintTests(unittest.TestCase):
             loose = list_frame(pane, rows, 2, pages, (30, 120))
             self.assertNotIn("[n]ew", loose["lines"][3])
 
+    def test_chat_arrows_name_the_destination_on_the_selected_row_and_footer(self):
+        rows = chat_rows(2, ())
+        rows[0]["name"] = "long-research-chat"
+        pages = dict(agents=rows, runs=[], alerts=[], failures=[], repo_toggle=True)
+        for pane in PANES:
+            activity = pane.ActivityFeed()
+            activity.take([dict(key="c01", kind="text", text="Checking", at=1)])
+            for mode, opened, expected in (("feed", False, "→ chat detail"), ("feed", True, "← latest (all)"),
+                                           ("inline", True, "← inline"), ("off", True, "← hide preview")):
+                activity.mode = mode
+                for width in (80, 159):
+                    with self.subTest(module=pane.__name__, mode=mode, opened=opened, width=width):
+                        frame = list_frame(pane, rows, 0, pages, (30, width), preview_open=opened, activity=activity)
+                        self.assertIn(expected, frame["lines"][1])
+                        self.assertIn(expected, frame["footer"])
+                        self.assertNotIn(expected, frame["lines"][2])
+                        self.assertIn("↵ jump  [n]ew", frame["lines"][1])
+                        self.assertIn("idle", frame["lines"][1])
+            activity.mode = "feed"
+            for opened, hint in ((False, "→ detail"), (True, "← latest")):
+                frame = list_frame(pane, rows, 0, pages, (30, 34), preview_open=opened, activity=activity)
+                self.assertIn(hint, frame["footer"])
+            activity.take([])
+            empty = list_frame(pane, rows, 0, pages, (30, 80), preview_open=True, activity=activity)
+            self.assertIn("← hide preview", empty["footer"])
+            self.assertNotIn("latest", empty["footer"])
+
+    def test_tree_arrows_follow_repo_folding_and_preview_state(self):
+        chats = [dict(row, section="agents") for row in chat_rows(1, ())]
+        heading = dict(key="repo", section="repo_group", name="sample", folder="sample", folded=False, chat_count=1)
+        rows = [heading, *chats]
+        pages = dict(agents=chats, agent_rows=rows, runs=[], alerts=[], failures=[], repo_toggle=True)
+        for pane in PANES:
+            activity = pane.ActivityFeed()
+            activity.mode = "inline"
+            activity.take([dict(key="c00", kind="text", text="Ready", at=1)])
+            for selected, opened, expected in ((0, False, "← fold  → first chat"), (1, False, "← repo → chat detail"),
+                                                (1, True, "← latest (all)")):
+                frame = list_frame(pane, rows, selected, pages, (30, 159), activity=activity, preview_open=opened)
+                self.assertIn(expected, frame["lines"][selected + 1])
+                self.assertIn(expected, frame["footer"])
+                if opened:
+                    self.assertNotIn("← repo", frame["footer"])
+            folded = [dict(heading, folded=True)]
+            frame = list_frame(pane, folded, 0, dict(pages, agent_rows=folded), (30, 80), activity=activity)
+            for line in (frame["lines"][1], frame["footer"]):
+                self.assertIn("→ expand", line)
+                self.assertNotIn("← fold", line)
+
     def test_pane_action_stays_with_enter_across_chat_names(self):
         rows = chat_rows(2, ())
         rows[0].update(name="emerge-logistic-mandlebrot-clf", status="working")
