@@ -662,6 +662,52 @@ class SessionUsageTests(unittest.TestCase):
                              [("one", "Claude Opus 5.5", None), ("two", "Claude Sonnet 5.5", "low")])
         self.assertNotIn(b"/fixture/private", path.read_bytes())
 
+    def test_claude_transcript_model_and_turn_effort_follow_complete_main_chat_messages(self):
+        project = self.home / ".claude/projects/example"
+        project.mkdir(parents=True)
+        path = project / "one.jsonl"
+        record = dict(source="cc", harness_session_id="one")
+
+        def assistant(model, **fields):
+            return json.dumps(dict(type="assistant", message=dict(model=model), **fields))
+
+        path.write_text(assistant("claude-fable-5-2", sessionId="one", effort="medium", perTurnEffort="xhigh") + "\n")
+        self.assertEqual(session_model(record), "Fable 5.2 xH")
+        self.assertEqual(session_model(dict(record, harness_session_id="other")), "")
+        with path.open("a") as stream:
+            for fields in (dict(isSidechain=True), dict(isApiErrorMessage=True), dict(sessionId="other")):
+                print(assistant("claude-haiku-4-5", **fields), file=stream)
+            print(assistant("<synthetic>"), file=stream)
+            print(assistant("claude-opus-5-5\x1b[0m"), file=stream)
+            stream.write(assistant("claude-sonnet-5-5", effort="medium"))
+        self.assertEqual(session_model(record), "Fable 5.2 xH")
+        with path.open("a") as stream:
+            stream.write("\n")
+        self.assertEqual(session_model(record), "Sonnet 5.5 M")
+        with path.open("a") as stream:
+            print(assistant("claude-opus-4-5-20251101"), file=stream)
+        self.assertEqual(session_model(record), "Opus 4.5")
+        payload = dict(session_id="one", model=dict(display_name="Claude Opus 5.5"), effort=dict(level="high"))
+        with patch("sys.stdin", new=io.StringIO(json.dumps(payload))):
+            native.statusline_claude()
+        self.assertEqual(session_model(record), "Opus 5.5 H")
+
+    def test_claude_model_and_effort_without_statusline_render_in_both_dashboards(self):
+        project = self.home / ".claude/projects/example"
+        project.mkdir(parents=True)
+        rows = chat_rows(3, ())
+        records = {}
+        for row, family, effort in zip(rows, ("fable-5-2", "opus-5-5", "sonnet-5-5"), ("xhigh", "high", "medium")):
+            key = row["key"]
+            records[key] = dict(source="cc", harness_session_id=key)
+            event = dict(type="assistant", message=dict(model="claude-" + family), effort=effort)
+            (project / f"{key}.jsonl").write_text(json.dumps(event) + "\n")
+        pages = dict(agents=rows, runs=[], alerts=[], failures=[])
+        for pane in PANES:
+            frame = list_frame(pane, rows, 0, pages, (30, 158), records=records)
+            for i, expected in enumerate(("Fable 5.2 xH", "Opus 5.5 H", "Sonnet 5.5 M")):
+                self.assertIn(expected, frame["lines"][i + 1])
+
     def test_open_agents_dashboard_picks_up_complete_turns_and_keeps_sessions_separate(self):
         def turn(**payload):
             return json.dumps(dict(type="turn_context", payload=payload))

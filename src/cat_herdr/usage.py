@@ -12,6 +12,7 @@ from .native import claude_context_left, claude_model, model_observation, publis
 
 
 NO_MODEL = ("", None)
+CLAUDE_MODEL = re.compile(r"claude-(opus|sonnet|haiku|fable)-(\d{1,2})(?:-(\d{1,2}))?(?:-\d{8})?(?:\[1m\])?")
 CODEX_MODEL = re.compile(r"gpt-(\d+(?:\.\d+)*)(?:-(astra|sol|terra|luna))?")
 
 
@@ -108,12 +109,27 @@ CLAUDE_COUNTS = ("input_tokens", "cache_creation_input_tokens", "cache_read_inpu
 CLAUDE_UNCACHED = ("input_tokens", "cache_creation_input_tokens", "output_tokens")
 
 
-def claude_usage(stream):
+def claude_readings(stream, sid):
+    """Read the last observed turn alongside token totals in the same cached pass."""
     by_message, fresh = {}, {}
-    for record in records(stream):
+    model = NO_MODEL
+    for line in stream:
+        record = read_record(line)
+        if not record:
+            continue
         message = record.get("message")
         if record.get("type") != "assistant" or not isinstance(message, dict):
             continue
+        if (line.endswith(b"\n") and record.get("sessionId", sid) == sid
+                and not record.get("isSidechain") and not record.get("isApiErrorMessage")
+                and not record.get("error")):
+            effort = record.get("perTurnEffort") or record.get("effort")
+            name, level = model_observation(message.get("model"), effort)
+            match = CLAUDE_MODEL.fullmatch(name)
+            if match:
+                family, major, minor = match.groups()
+                version = f"{major}.{minor}" if minor else major
+                model = (f"{family.title()} {version}", level)
         message_id, usage = message.get("id"), message.get("usage")
         if not isinstance(message_id, str) or not message_id or not isinstance(usage, dict):
             continue
@@ -121,9 +137,8 @@ def claude_usage(stream):
         if counts and all(type(count) is int and count >= 0 for count in counts):
             by_message[message_id] = sum(counts)
             fresh[message_id] = sum(usage.get(key, 0) for key in CLAUDE_UNCACHED)
-    if not by_message:
-        return Usage()
-    return Usage(sum(by_message.values()), None, sum(fresh.values()))
+    usage = Usage(sum(by_message.values()), None, sum(fresh.values())) if by_message else Usage()
+    return usage, model
 
 
 @lru_cache(maxsize=256)
@@ -136,7 +151,7 @@ def log_path(root, pattern):
 def read_log(source, path, modified, size):
     with path.open("rb") as stream:
         if source == "cc":
-            return claude_usage(stream), NO_MODEL
+            return claude_readings(stream, path.stem)
         # The usual case has both cumulative usage and a turn near the end.
         # Fall back to the whole log for sparse rollouts.
         if size > 65536:
@@ -197,6 +212,8 @@ def session_model(record):
     source, sid = identity
     if source == "cc":
         model, effort = claude_model(sid)
+        if not model:
+            _, (model, effort) = session_log(source, sid)
     else:
         _, (model, effort) = session_log(source, sid)
         match = CODEX_MODEL.fullmatch(model)
