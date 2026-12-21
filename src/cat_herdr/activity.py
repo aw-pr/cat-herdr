@@ -96,7 +96,7 @@ def complete_lines(data, cut):
     return lines[1:] if cut else lines
 
 
-def transcript_steps(provider, data, cut):
+def transcript_steps(provider, data, cut, *, text_only=False):
     """(at, kind, text) for the newest STEP_LIMIT steps of the complete, dated records in data, oldest first."""
     steps_of = claude_steps if provider == "cc" else codex_steps
     steps = []
@@ -107,6 +107,8 @@ def transcript_steps(provider, data, cut):
         if at is None:
             continue
         for kind, text in steps_of(entry):
+            if text_only and kind != "text":
+                continue
             text = safe_line(text)
             if not text:
                 continue
@@ -133,15 +135,15 @@ def read_tail(path, size):
         return stream.read(size - start), start > 0
 
 
-def file_steps(provider, path):
+def file_steps(provider, path, *, text_only=False):
     """The steps of one transcript, read again only after it is appended to, replaced or truncated."""
     stat = path.stat()
-    key = (provider, str(path), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    key = (provider, str(path), text_only, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
     if key in _cache:
         _cache.move_to_end(key)
         return _cache[key]
     data, cut = read_tail(path, stat.st_size)
-    steps = transcript_steps(provider, data, cut)
+    steps = transcript_steps(provider, data, cut, text_only=text_only)
     _cache[key] = steps
     while len(_cache) > CACHED_FILES:
         _cache.popitem(last=False)
@@ -161,12 +163,12 @@ def transcript_path(identity):
         return None
 
 
-def chat_steps(identity):
+def chat_steps(identity, *, text_only=False):
     path = transcript_path(identity)
     if path is None:
         return ()
     try:
-        return file_steps(identity[0], path)
+        return file_steps(identity[0], path, text_only=text_only)
     except FileNotFoundError:
         # A found transcript has moved or gone, so its remembered path is stale.
         log_path.cache_clear()
@@ -212,7 +214,7 @@ def identities(rows, records):
     return found
 
 
-def collect(rows, records):
+def collect(rows, records, *, text_only=False):
     """The newest STEP_LIMIT steps of the rows' chats, oldest first, as dicts of key, at, kind and text.
 
     Steps sort by transcript time, a chat's own steps keep their order on a tie and chats tie in row order.
@@ -224,6 +226,7 @@ def collect(rows, records):
         if identity is None or identity in seen:
             continue
         seen.add(identity)
-        steps.extend(dict(key=row["key"], at=at, kind=kind, text=text) for at, kind, text in chat_steps(identity))
+        steps.extend(dict(key=row["key"], at=at, kind=kind, text=text)
+                     for at, kind, text in chat_steps(identity, text_only=text_only))
     steps.sort(key=lambda step: step["at"])
     return steps[-STEP_LIMIT:]

@@ -77,6 +77,16 @@ class TailBoundaryTest(ChatActivityCase):
         bare = line(second, type="assistant", message=message, pad="")
         return line(second, type="assistant", message=message, pad="x" * (length - len(bare)))
 
+    def test_tool_traffic_does_not_evict_messages_or_mix_cached_views(self):
+        tools = "".join(line(n, type="response_item", payload=dict(type="function_call", name="exec_command"))
+                        for n in range(3, 210))
+        self.codex(CODEX_ONE, codex_text(1, "Ready") + tools)
+        records = {"a": dict(source="codex", harness_session_id=CODEX_ONE)}
+        for _ in range(2):
+            self.assertEqual(activity.collect([row("a")], records)[-1]["kind"], "tool")
+            self.assertEqual(shown(activity.collect([row("a")], records, text_only=True)),
+                             [("a", "text", "Ready")])
+
     def test_a_record_cut_by_the_tail_is_left_out(self):
         last = claude_text(3, "last")
         middle = self.padded(2, "cut", activity.TAIL_BYTES - len(last) + 100)

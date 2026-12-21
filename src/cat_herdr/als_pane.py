@@ -370,18 +370,18 @@ AGENTS_HELP = (
         SUBSCRIPTION_HELP,
     )),
     ("Activity", (
-        ("V", "switch the activity view: a shared feed, steps under each working chat, or off. "
+        ("V", "switch the activity view: a shared feed, messages under each working chat, or off. "
               "The choice lasts until you quit"),
-        ("P", "pause the shared feed, or resume it at the newest step"),
-        ("[  ]", "scroll the feed one step older or newer. Scrolling back pauses it"),
+        ("P", "pause the shared feed, or resume it at the newest message"),
+        ("[  ]", "scroll the feed one message older or newer. Scrolling back pauses it"),
         ("", "With the preview closed, the feed below the detail follows every listed chat, including "
-             "rows scrolled out of view, newest last. Each line has the time, the chat and its step. "
-             "• marks a tool, ✓ a finished turn and ✗ an error."),
-        ("", "The inline view shows up to two recent steps under each working chat in the flat list. "
+             "rows scrolled out of view. Each chat shows its latest message time and up to three "
+             "assistant messages, one per line. The most recently updated chat is last."),
+        ("", "The inline view shows up to three messages under each working chat in the flat list. "
              "The tree shows the feed instead. An open preview takes the space first, and a short pane "
              "drops the activity before any row or key."),
-        ("", "Anyone who can see the screen can read reply text on one line and tool names. Prompts, "
-             "tool arguments and error text are never shown. Press V until it is off to hide them."),
+        ("", "Activity omits prompts, tools and automatic status markers. Anyone who can see your "
+             "screen can read replies. Press V until activity is off to hide them."),
     )),
     ("What Enter does", (
         ("", "↵ split opens a pane beside the dashboard and n opens the popup. ↵ jump opens the original pane or a popup. A chat without a pane offers y/n to fork or resume it."),
@@ -4659,16 +4659,15 @@ def draw_seat_activity(screen, view, live, offset, palette, message):
 
 
 ACTIVITY_MODES = ("feed", "inline", "off")
-ACTIVITY_MESSAGES = {"feed": "Activity: shared feed", "inline": "Activity: steps under working chats",
+ACTIVITY_MESSAGES = {"feed": "Activity: shared feed", "inline": "Activity: messages under working chats",
                      "off": "Activity: off"}
 ACTIVITY_HINT = "V:activity"
-ACTIVITY_INLINE_STEPS = 2
+ACTIVITY_LINES = 3
 # Lines a selected chat's detail keeps above the shared feed or below inline steps.
 ACTIVITY_DETAIL_LINES = 4
 ACTIVITY_LABEL_CELLS = 16
 # Below this many cells a feed line leaves out its time.
 ACTIVITY_CLOCK_ROOM = 32
-ACTIVITY_MARKS = {"tool": "• ", "done": "✓ ", "error": "✗ "}
 ACTIVITY_LOCK = Lock()
 
 
@@ -4679,7 +4678,7 @@ def read_activity(rows, records):
     overtaken background read may still be running when a foreground one starts."""
     with ACTIVITY_LOCK:
         try:
-            return collect(rows, records)
+            return collect(rows, records, text_only=True)
         except (OSError, subprocess.SubprocessError):
             return None
 
@@ -4710,7 +4709,7 @@ class ActivityFeed:
 
     def take(self, events):
         if events is not None:
-            self.events = list(events)
+            self.events = [e for e in events if e["kind"] == "text" and e["text"].strip()]
 
     @property
     def paused(self):
@@ -4732,40 +4731,56 @@ class ActivityFeed:
         return [event for event in (self.held if self.paused else self.events) if event["key"] in members]
 
     def window(self, members, capacity):
-        """The shared feed's steps for `capacity` lines, newest last, and how many newer ones it leaves out."""
+        """Newest chats first, with up to three messages each through the scroll position."""
         events = self.listed(members)
-        self.capacity, self.total = max(1, capacity), len(events)
+        self.total = len(events)
+        # Clamp at the oldest page. A second message adds a heading above the pair.
+        counts = Counter()
+        room = max(1, capacity)
+        self.capacity = 0
+        for event in events:
+            key = event["key"]
+            cost = 2 if counts[key] == 1 else 1
+            if room < cost or counts[key] == ACTIVITY_LINES:
+                break
+            room -= cost
+            counts[key] += 1
+            self.capacity += 1
         self.back = max(0, min(self.back, self.total - self.capacity))
-        end = self.total - self.back
-        return events[max(0, end - self.capacity):end], self.back
+        groups = {}
+        for event in reversed(events[:self.total - self.back]):
+            messages = groups.setdefault(event["key"], [])
+            if len(messages) < ACTIVITY_LINES:
+                messages.append(event)
+        visible = {}
+        for key, messages in groups.items():
+            if capacity <= 0:
+                break
+            count = min(len(messages), max(1, capacity - 1))
+            visible[key] = messages[:count][::-1]
+            capacity -= count + (count > 1)
+        return visible, self.back
 
 
-def inline_steps(events, keys, budget, limit=ACTIVITY_INLINE_STEPS):
-    """Each chat's newest steps, oldest first, keyed by chat, within `budget` lines in all.
+def inline_steps(events, keys, budget):
+    """Each chat's newest messages, oldest first, keyed by chat, within `budget` lines in all.
 
     Every chat gets one step before any gets a second, so a tight list shrinks them evenly."""
-    newest = {key: [event for event in events if event["key"] == key][-limit:] for key in keys}
+    newest = {key: [] for key in keys}
+    for event in events:
+        if event["key"] in newest:
+            newest[event["key"]].append(event)
     granted = dict.fromkeys(keys, 0)
-    for step in range(limit):
+    for step in range(ACTIVITY_LINES):
         for key in keys:
             if budget > 0 and granted[key] == step < len(newest[key]):
                 granted[key] += 1
                 budget -= 1
-    return {key: newest[key][len(newest[key]) - count:] for key, count in granted.items() if count}
+    return {key: newest[key][-count:] for key, count in granted.items() if count}
 
 
 def activity_clock(at):
     return time.strftime("%H:%M:%S", time.localtime(at))
-
-
-def activity_summary(event):
-    """A step on one line: a reply's text, or a marked tool name, finished turn or error."""
-    return ACTIVITY_MARKS.get(event["kind"], "") + printable(event["text"])
-
-
-def activity_ink(kind, palette):
-    return {"tool": curses.A_DIM, "done": palette.get(curses.COLOR_GREEN, 0),
-            "error": palette.get(curses.COLOR_RED, 0) | curses.A_BOLD}.get(kind, 0)
 
 
 def row_ink(row, palette):
@@ -4779,16 +4794,16 @@ def feed_line(event, label, label_cells, room):
     The label gives way before the summary, and the time goes in a narrow pane."""
     parts = []
     x = 0
-    if room >= ACTIVITY_CLOCK_ROOM:
-        clock = activity_clock(event["at"])
-        parts.append((0, clock, "time"))
-        x = len(clock) + 1
-    label_cells = min(label_cells, ACTIVITY_LABEL_CELLS, (room - x) // 4)
+    label_cells = min(label_cells, ACTIVITY_LABEL_CELLS, room // 4)
     if label_cells >= 3 and label:
         parts.append((x, fit(label, label_cells), "label"))
         x += label_cells + 2
+    if room >= ACTIVITY_CLOCK_ROOM:
+        clock = activity_clock(event["at"])
+        parts.append((x, clock, "time"))
+        x += len(clock) + 1
     if room - x > 0:
-        parts.append((x, fit(activity_summary(event), room - x), "summary"))
+        parts.append((x, fit(event["text"], room - x), "summary"))
     return parts
 
 
@@ -4801,31 +4816,56 @@ def feed_heading(paused, back, width):
     return heading.ljust(width, "─")
 
 
+def paint_messages(put, y, x, room, messages):
+    for index, event in enumerate(messages):
+        last = index == len(messages) - 1
+        indent = 3 if room > 4 else 0
+        if indent:
+            put(y, x, "└─ " if last else "├─ ", curses.A_DIM)
+        if room > indent:
+            put(y, x + indent, fit(event["text"], room - indent), 0)
+        y += 1
+    return y
+
+
 def paint_feed(put, top, bottom, width, activity, chats, palette):
-    """The shared feed between lines `top` and `bottom`, newest last; nothing when it has no steps."""
+    """Give each visible chat a single heading, ordered by its latest message."""
+    if bottom - top < 2 or width < 2:
+        return False
     members = {row["key"]: row for row in chats}
-    events, back = activity.window(members, bottom - top - 1)
-    if bottom - top < 2 or not events:
+    groups, back = activity.window(members, bottom - top - 1)
+    if not groups:
         return False
     room = width - 1
-    labels = {event["key"]: printable(members[event["key"]]["name"]) for event in events}
-    label_cells = max(map(cells, labels.values()))
     put(top, 0, feed_heading(activity.paused, back, width), curses.A_DIM)
-    for y, event in enumerate(events, top + 1):
-        for x, text, part in feed_line(event, labels[event["key"]], label_cells, room):
-            style = (curses.A_DIM if part == "time" else row_ink(members[event["key"]], palette) if part == "label"
-                     else activity_ink(event["kind"], palette))
-            put(y, x, text, style)
+    y = top + 1
+    for key in reversed(groups):
+        messages = groups[key]
+        row = members[key]
+        label = printable(row["name"])
+        ink = row_ink(row, palette)
+        if len(messages) == 1:
+            # A single update fits beside its chat without spending a row on a heading.
+            for x, text, part in feed_line(messages[0], label, cells(label), room):
+                put(y, x, text, curses.A_DIM if part == "time" else ink if part == "label" else 0)
+            y += 1
+            continue
+        clock = activity_clock(messages[-1]["at"]) if room >= ACTIVITY_CLOCK_ROOM else ""
+        name = fit(label, room - len(clock) - (2 if clock else 0))
+        put(y, 0, name, ink)
+        if clock:
+            put(y, cells(name) + 2, clock, curses.A_DIM)
+        y = paint_messages(put, y + 1, 0, room, messages)
     return True
 
 
 def paint_inline(put, y, x, width, events, palette):
-    """A working chat's recent steps on the lines under its row, from column `x`. Returns the line after them."""
-    for event in events:
-        for offset, text, part in feed_line(event, "", 0, width - 1 - x):
-            put(y, x + offset, text, curses.A_DIM if part == "time" else activity_ink(event["kind"], palette))
-        y += 1
-    return y
+    """Use the agent row as the parent, with one timestamp beside its newest message."""
+    room = width - 1 - x
+    if events and room >= ACTIVITY_CLOCK_ROOM:
+        put(y + len(events) - 1, x + room - 8, activity_clock(events[-1]["at"]), curses.A_DIM)
+        room -= 10
+    return paint_messages(put, y, x, room, events)
 
 
 def inline_activity(activity, rows, layout, chats, is_chat, budget):

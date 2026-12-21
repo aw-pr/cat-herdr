@@ -163,26 +163,25 @@ The selected row says, dimmed, what `Enter` does there: `↵ jump`, `↵ tmux`,
 With the preview closed, Agents uses the space below the selected row's detail
 for an **Activity** feed. It follows every chat Agents lists, including rows
 scrolled out of view, and leaves out chats that `u` hides and the Autometta
-section. Each line gives the local time, the chat in its row colour and one
-line for the step, newest at the bottom. A reply shows as its text, `•` marks a
-tool, `✓` a finished turn and `✗` an error. The feed updates with each refresh
-and shows nothing until a chat has activity.
+section. Each chat appears once with the local time of its latest
+assistant message. Up to three messages appear below the name, oldest first.
+A single message fits beside the name. The most recently updated chat is
+last. Tool calls, prompts and automatic status markers stay out of the feed.
 
 | Key | Action |
 | --- | --- |
-| `V` | Switch between the shared feed, steps under each working chat, and off. The choice lasts until you quit. |
-| `P` | Pause the feed, or resume it at the newest step. A paused feed says so in its heading. |
-| `[` `]` | Scroll the feed one step older or newer. Scrolling back pauses it. |
+| `V` | Switch between the shared feed, messages under each working chat, and off. The choice lasts until you quit. |
+| `P` | Pause the feed, or resume it at the newest message. A paused feed says so in its heading. |
+| `[` `]` | Scroll the feed one message older or newer. Scrolling back pauses it. |
 
-The inline view puts up to two recent steps under each working chat in the
-flat list, oldest first, and leaves idle chats on one line. Inline steps cannot
+The inline view puts up to three messages under each working chat in the
+flat list, oldest first, and leaves idle chats on one line. Inline messages cannot
 be selected or clicked. The repo tree shows the feed instead and returns to
-inline steps when you switch back to flat. An open preview takes the space
+inline messages when you switch back to flat. An open preview takes the space
 first. Closing it brings back the view and any pause. A short pane shrinks or
 drops the activity before any row, detail or key.
 
-Anyone who can see your screen can read the feed. It shows reply text on one
-line and tool names. Prompts, tool arguments and error text are never shown.
+Anyone who can see your screen can read these messages.
 Press `V` until activity is off to hide it.
 
 Chats without a tmux pane appear once a status feed reports them (see

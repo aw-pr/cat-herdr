@@ -97,29 +97,29 @@ class FeedStateTests(unittest.TestCase):
         activity.take([step("a", "one"), step("a", "two", 1)])
         activity.take(None)
         shown, back = activity.window({"a"}, 5)
-        self.assertEqual(([event["text"] for event in shown], back), (["one"], 0))
+        self.assertEqual(([event["text"] for event in shown["a"]], back), (["one"], 0))
         self.assertTrue(activity.paused)
         activity.toggle_pause()
-        self.assertEqual([event["text"] for event in activity.window({"a"}, 5)[0]], ["one", "two"])
+        self.assertEqual([event["text"] for event in activity.window({"a"}, 5)[0]["a"]], ["one", "two"])
         self.assertFalse(activity.paused)
 
     def test_scrolling_back_pauses_and_both_directions_clamp(self):
         activity = packaged_pane.ActivityFeed()
         activity.take([step("a", f"s{n}", n) for n in range(6)])
-        activity.window({"a"}, 3)
+        activity.window({"a"}, 4)
         activity.scroll(-1)
         self.assertFalse(activity.paused, "newer at the tail does nothing")
         activity.scroll(1)
         self.assertTrue(activity.paused)
-        self.assertEqual([event["text"] for event in activity.window({"a"}, 3)[0]], ["s2", "s3", "s4"])
+        self.assertEqual([event["text"] for event in activity.window({"a"}, 4)[0]["a"]], ["s2", "s3", "s4"])
         for _ in range(10):
             activity.scroll(1)
-        shown, back = activity.window({"a"}, 3)
-        self.assertEqual(([event["text"] for event in shown], back), (["s0", "s1", "s2"], 3))
+        shown, back = activity.window({"a"}, 4)
+        self.assertEqual(([event["text"] for event in shown["a"]], back), (["s0", "s1", "s2"], 3))
         for _ in range(10):
             activity.scroll(-1)
-        shown, back = activity.window({"a"}, 3)
-        self.assertEqual(([event["text"] for event in shown], back), (["s3", "s4", "s5"], 0))
+        shown, back = activity.window({"a"}, 4)
+        self.assertEqual(([event["text"] for event in shown["a"]], back), (["s3", "s4", "s5"], 0))
         self.assertTrue(activity.paused, "only P resumes")
 
     def test_a_hidden_chat_leaves_a_paused_feed_at_once_and_the_scroll_stays_in_range(self):
@@ -129,9 +129,9 @@ class FeedStateTests(unittest.TestCase):
         for _ in range(5):
             activity.scroll(1)
         self.assertEqual(activity.window({"a", "b"}, 2)[1], 5)
-        shown, back = activity.window({"a"}, 2)
-        self.assertEqual(([event["text"] for event in shown], back), (["s1", "s3"], 2))
-        self.assertEqual(activity.window({"a"}, 2), activity.window({"a"}, 2), "stable for the same chats")
+        shown, back = activity.window({"a"}, 3)
+        self.assertEqual(([event["text"] for event in shown["a"]], back), (["s1", "s3"], 2))
+        self.assertEqual(activity.window({"a"}, 3), activity.window({"a"}, 3), "stable for the same chats")
 
     def test_v_cycles_feed_inline_off_and_the_tree_shows_the_feed_for_inline(self):
         activity = packaged_pane.ActivityFeed()
@@ -164,41 +164,57 @@ class FeedLineTests(unittest.TestCase):
                 self.assertEqual(any(part == "time" for _, _, part in parts), room >= 32)
                 self.assertTrue(any(part == "summary" and len(text) for _, text, part in parts))
 
-    def test_the_label_gives_way_before_the_message_and_kinds_are_marked(self):
+    def test_the_label_gives_way_before_the_message(self):
         clock = packaged_pane.activity_clock(NOON)
         self.assertEqual(clock, "12:00:00")
-        parts = packaged_pane.feed_line(step("a", "Read", kind="tool"), "alpha", 5, 80)
-        self.assertEqual(parts, [(0, clock, "time"), (9, "alpha", "label"), (16, "• Read", "summary")])
+        parts = packaged_pane.feed_line(step("a", "Ready"), "alpha", 5, 80)
+        self.assertEqual(parts, [(0, "alpha", "label"), (7, clock, "time"), (16, "Ready", "summary")])
         narrow = packaged_pane.feed_line(step("a", "a long reply that keeps going"), "a-very-long-chat", 16, 20)
         label = next(text for _, text, part in narrow if part == "label")
         summary = next(text for _, text, part in narrow if part == "summary")
         self.assertLess(packaged_pane.cells(label), packaged_pane.cells(summary))
-        self.assertEqual([packaged_pane.activity_summary(step("a", text, kind=kind)) for kind, text in
-                          (("done", "Done"), ("error", "Error"), ("text", "Hi\x1b"))],
-                         ["✓ Done", "✗ Error", "Hi "])
 
 
 class FeedPaintTests(unittest.TestCase):
-    def test_the_feed_lists_steps_below_the_detail_newest_last_with_time_and_chat(self):
+    def test_each_chat_has_one_name_latest_text_time_and_three_messages(self):
         rows = [chat("alpha"), chat("beta", status="idle")]
-        events = [step("alpha", "First"), step("beta", "Second", 1), step("alpha", "Third", 2)]
+        events = [step("alpha", "Old"), step("alpha", "First", 1), step("beta", "Other", 2),
+                  step("alpha", "Second", 3), step("alpha", "Third", 4),
+                  step("alpha", "exec_command", 5, "tool"), step("beta", "Done", 6, "done")]
         for pane in PANES:
             with self.subTest(module=pane.__name__):
                 activity = feed(pane, events)
                 screen, _ = paint(pane, rows, activity)
-                lines = screen.lines()
                 heading = screen.row_of("Activity")
                 self.assertLess(screen.row_of("No recent activity"), heading)
-                self.assertTrue(lines[heading].startswith("─ Activity ─"))
-                self.assertEqual([line.split()[2] for line in lines[heading + 1:heading + 4]],
-                                 ["First", "Second", "Third"])
-                self.assertEqual(lines[heading + 2].split()[:2], ["12:00:01", "beta"])
+                self.assertTrue(screen.line(heading).startswith("─ Activity ─"))
+                lines = [line for line in screen.lines()[heading + 1:] if line]
+                self.assertEqual(lines, ["beta  12:00:02 Other", "alpha  12:00:04",
+                                         "├─ First", "├─ Second", "└─ Third"])
                 self.assertTrue(activity.shown and activity.ready)
+
+    def test_cramped_feed_keeps_latest_text_without_orphan_headings(self):
+        chats = [chat("quiet"), chat("busy")]
+        events = [step("quiet", "Earlier")] + [step("busy", f"Note{n}", n) for n in range(1, 12)]
+        activity = feed(packaged_pane, events)
+        for budget in range(1, 8):
+            groups, _ = activity.window({"quiet", "busy"}, budget)
+            used = sum(len(messages) + (len(messages) > 1) for messages in groups.values())
+            self.assertLessEqual(used, budget)
+            self.assertEqual(groups["busy"][-1]["text"], "Note11")
+            self.assertLessEqual(len(groups["busy"]), 3)
+        for width in (12, 32, 40, 80):
+            put = Mock()
+            packaged_pane.paint_feed(put, 5, 11, width, activity, chats, {})
+            for call in put.call_args_list:
+                y, x, part = call.args[:3]
+                self.assertTrue(5 <= y < 11)
+                self.assertLessEqual(x + packaged_pane.cells(part), width)
 
     def test_no_steps_paints_no_panel(self):
         for pane in PANES:
             with self.subTest(module=pane.__name__):
-                for events in ([], [step("gone", "Hidden")]):
+                for events in ([], [step("gone", "Hidden")], [step("alpha", "exec", kind="tool")]):
                     activity = feed(pane, events)
                     screen, _ = paint(pane, [chat("alpha")], activity)
                     self.assertNotIn("Activity", screen.text())
@@ -218,10 +234,10 @@ class FeedPaintTests(unittest.TestCase):
                 self.assertIn("Offscreen", text)
                 self.assertNotIn("Hidden", text)
 
-    def test_labels_take_their_row_colour_and_steps_their_kind(self):
+    def test_labels_keep_row_colours_and_automatic_events_are_hidden(self):
         rows = [chat("green", attached="1"), chat("orange", attached="0"), chat("plain")]
-        events = [step("green", "Reply"), step("orange", "Bash", 1, "tool"), step("plain", "Done", 2, "done"),
-                  step("green", "Error", 3, "error")]
+        events = [step("orange", "Hello"), step("plain", "Hi"), step("green", "Reply"),
+                  step("orange", "Bash", 1, "tool"), step("plain", "Done", 2, "done"), step("green", "Error", 3, "error")]
         for pane in PANES:
             with self.subTest(module=pane.__name__):
                 screen, _ = paint(pane, rows, feed(pane, events), palette=PALETTE)
@@ -234,9 +250,8 @@ class FeedPaintTests(unittest.TestCase):
                 self.assertEqual(style("orange "), PALETTE["orange"])
                 self.assertEqual(style("plain "), 0)
                 self.assertEqual(style("Reply"), 0)
-                self.assertEqual(style("• Bash"), curses.A_DIM)
-                self.assertEqual(style("✓ Done"), PALETTE[curses.COLOR_GREEN])
-                self.assertEqual(style("✗ Error"), PALETTE[curses.COLOR_RED] | curses.A_BOLD)
+                for marker in ("Bash", "Done", "Error"):
+                    self.assertNotIn(marker, screen.text())
                 self.assertEqual(style("12:00:00"), curses.A_DIM)
 
     def test_an_open_preview_and_a_halt_detail_take_precedence(self):
@@ -275,7 +290,7 @@ class FeedPaintTests(unittest.TestCase):
                 screen, _ = paint(pane, rows, feed(pane, events), height=20)
                 lines = screen.lines()
                 self.assertIn("No recent activity", screen.text())
-                self.assertIn("Step 59", lines[-1])
+                self.assertIn("└─ Step 59", lines)
                 self.assertNotIn("Step 0 ", screen.text())
 
     def test_the_tree_shows_the_feed_in_place_of_inline_steps(self):
@@ -294,26 +309,27 @@ class FeedPaintTests(unittest.TestCase):
 class InlinePaintTests(unittest.TestCase):
     def test_inline_steps_sit_under_working_chats_and_are_never_selection_targets(self):
         rows = [chat("alpha"), chat("idle", status="idle"), chat("beta")]
-        events = [step("alpha", "A1"), step("alpha", "A2", 1), step("alpha", "A3", 2), step("idle", "I1", 3),
-                  step("beta", "B1", 4)]
+        events = [step("alpha", "A0"), step("alpha", "A1"), step("alpha", "A2", 1), step("alpha", "A3", 2),
+                  step("idle", "I1", 3), step("beta", "B1", 4), step("alpha", "exec_command", 5, "tool")]
         for pane in PANES:
             with self.subTest(module=pane.__name__):
                 off, off_hits = paint(pane, rows, feed(pane, events, "off"))
                 screen, hits = paint(pane, rows, feed(pane, events, "inline"))
                 lines = screen.lines()
                 alpha = screen.row_of(" alpha")
-                self.assertEqual([lines[alpha + 1].split()[-1], lines[alpha + 2].split()[-1]], ["A2", "A3"])
-                self.assertIn(" idle", lines[alpha + 3])
-                self.assertIn(" beta", lines[alpha + 4])
-                self.assertIn("B1", lines[alpha + 5])
-                self.assertNotIn("I1", screen.text())
-                self.assertNotIn("A1", screen.text())
+                self.assertEqual([line.strip() for line in lines[alpha + 1:alpha + 3]], ["├─ A1", "├─ A2"])
+                self.assertEqual(lines[alpha + 3].split(), ["└─", "A3", "12:00:02"])
+                self.assertIn(" idle", lines[alpha + 4])
+                self.assertIn(" beta", lines[alpha + 5])
+                self.assertIn("B1", lines[alpha + 6])
+                for hidden in ("A0", "I1", "exec_command"):
+                    self.assertNotIn(hidden, screen.text())
                 self.assertNotIn("Activity", screen.text().replace("V:activity", ""))
                 self.assertEqual(sorted(hits.values()), sorted(off_hits.values()))
-                self.assertEqual({hits[y] for y in (alpha, alpha + 3, alpha + 4)}, {0, 1, 2})
-                for y in (alpha + 1, alpha + 2, alpha + 5):
+                self.assertEqual({hits[y] for y in (alpha, alpha + 4, alpha + 5)}, {0, 1, 2})
+                for y in (alpha + 1, alpha + 2, alpha + 3, alpha + 6):
                     self.assertNotIn(y, hits)
-                self.assertGreater(lines[alpha + 1].index("A2"), lines[alpha].index("alpha"))
+                self.assertGreater(lines[alpha + 2].index("A2"), lines[alpha].index("alpha"))
                 self.assertNotIn("A2", off.text())
 
     def test_a_tight_list_shrinks_inline_steps_evenly_then_drops_them(self):
