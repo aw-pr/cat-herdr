@@ -379,6 +379,8 @@ AGENTS_HELP = (
         ("", "With the preview closed, the feed below the detail follows every listed chat, including "
              "rows scrolled out of view. Each chat shows its latest message time and up to three "
              "assistant messages, one per line. The most recently updated chat is last."),
+        ("", "The highlighted chat follows the Agents selection. Enter and n act on that chat. "
+             "Pausing keeps the feed in place while you move through Agents."),
         ("", "The inline view shows up to three messages under each working chat in the flat list. "
              "The tree shows the feed instead. An open preview takes the space first, and a short pane "
              "drops the activity before any row or key."),
@@ -4014,8 +4016,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             # A message keeps the pane's last line, under the detail or preview.
             put(height - 1, 0, message, ink)
     if feeding and content:
+        focus = rows[selected] if selected_page == "agents" else None
         activity.shown = paint_feed(put, end + reserved + 1 + len(content), height - int(bool(footer and message)),
-                                    width, activity, pages["agents"], palette)
+                                    width, activity, pages["agents"], palette, focus=focus,
+                                    records=records, pages=pages, can_preview=can_preview)
     if preview is not None:
         top = height - preview_height
         geometry = (top, height, width) if preview_height else None
@@ -4730,6 +4734,7 @@ class ActivityFeed:
         self.mode = "feed"
         self.events = []
         self.held = None
+        self.focus = None
         self.back = 0
         self.capacity = 1
         self.total = 0
@@ -4767,7 +4772,7 @@ class ActivityFeed:
     def listed(self, members):
         return [event for event in (self.held if self.paused else self.events) if event["key"] in members]
 
-    def window(self, members, capacity):
+    def window(self, members, capacity, focus=None):
         """Newest chats first, with up to three messages each through the scroll position."""
         events = self.listed(members)
         self.total = len(events)
@@ -4789,13 +4794,23 @@ class ActivityFeed:
             messages = groups.setdefault(event["key"], [])
             if len(messages) < ACTIVITY_LINES:
                 messages.append(event)
-        visible = {}
-        for key, messages in groups.items():
+        # Keep the same page while paused, even when the selection moves above it.
+        if not self.paused:
+            self.focus = focus
+        pinned = self.focus if not self.back and self.focus in groups else None
+        order = list(groups)
+        if pinned is not None:
+            order.remove(pinned)
+            order.insert(0, pinned)
+        chosen = {}
+        for key in order:
             if capacity <= 0:
                 break
+            messages = groups[key]
             count = min(len(messages), max(1, capacity - 1))
-            visible[key] = messages[:count][::-1]
+            chosen[key] = messages[:count][::-1]
             capacity -= count + (count > 1)
+        visible = {key: chosen[key] for key in groups if key in chosen}
         return visible, self.back
 
 
@@ -4825,7 +4840,7 @@ def row_ink(row, palette):
     return curses.A_DIM if row.get("listening") is False else attachment_ink(row.get("preview"), palette)
 
 
-def feed_line(event, label, label_cells, room):
+def feed_line(event, label, label_cells, room, hints=()):
     """(x, text, part) for a feed line's time, chat label and summary, within `room` cells.
 
     The label gives way before the summary, and the time goes in a narrow pane."""
@@ -4839,6 +4854,12 @@ def feed_line(event, label, label_cells, room):
         clock = activity_clock(event["at"])
         parts.append((x, clock, "time"))
         x += len(clock) + 1
+    if hints:
+        # Leave two separators and at least twelve cells for the message.
+        hint = fullest_footer(room - x - 3 - 12, *hints, "")
+        if hint:
+            parts.append((x + 1, hint, "hint"))
+            x += cells(hint) + 3
     if room - x > 0:
         parts.append((x, fit(event["text"], room - x), "summary"))
     return parts
@@ -4865,15 +4886,26 @@ def paint_messages(put, y, x, room, messages):
     return y
 
 
-def paint_feed(put, top, bottom, width, activity, chats, palette):
+def feed_actions(row, record, pages, can_preview):
+    """Action choices shared with the selected agent row, longest first."""
+    enter = enter_hint("agents", row, record, pages)
+    if not row.get("tmux"):
+        return (enter,)
+    pane = "n popup" if pages.get("split_agents") else "n:new pane"
+    detail = chat_arrows(True, False, "feed", False)[0] if can_preview else ""
+    return hint_line(enter, pane, detail), hint_line(enter, pane), enter
+
+
+def paint_feed(put, top, bottom, width, activity, chats, palette, *, focus=None, records=None,
+               pages=None, can_preview=False):
     """Give each visible chat a single heading, ordered by its latest message."""
     if bottom - top < 2 or width < 2:
         return False
     members = {row["key"]: row for row in chats}
-    groups, back = activity.window(members, bottom - top - 1)
+    selected = (focus.get("chat") or focus["key"]) if focus else None
+    groups, back = activity.window(members, bottom - top - 1, selected)
     if not groups:
         return False
-    room = width - 1
     put(top, 0, feed_heading(activity.paused, back, width), curses.A_DIM)
     y = top + 1
     for key in reversed(groups):
@@ -4881,18 +4913,33 @@ def paint_feed(put, top, bottom, width, activity, chats, palette):
         row = members[key]
         label = printable(row["name"])
         ink = row_ink(row, palette)
+        x = 0
+        hints = ()
+        if key == selected:
+            hints = feed_actions(row, (records or {}).get(key, {}), pages or {}, can_preview)
+            ink |= curses.A_BOLD | curses.A_REVERSE
+            if width >= 5:
+                put(y, 0, "› ", curses.A_BOLD)
+                x = 2
+        room = width - 1 - x
         if len(messages) == 1:
             # A single update fits beside its chat without spending a row on a heading.
-            for x, text, part in feed_line(messages[0], label, cells(label), room):
-                put(y, x, text, curses.A_DIM if part == "time" else ink if part == "label" else 0)
+            styles = {"time": curses.A_DIM, "label": ink, "hint": curses.A_DIM, "summary": 0}
+            for offset, text, part in feed_line(messages[0], label, cells(label), room, hints):
+                put(y, x + offset, text, styles[part])
             y += 1
             continue
         clock = activity_clock(messages[-1]["at"]) if room >= ACTIVITY_CLOCK_ROOM else ""
         name = fit(label, room - len(clock) - (2 if clock else 0))
-        put(y, 0, name, ink)
+        put(y, x, name, ink)
+        end = x + cells(name)
         if clock:
-            put(y, cells(name) + 2, clock, curses.A_DIM)
-        y = paint_messages(put, y + 1, 0, room, messages)
+            put(y, end + 2, clock, curses.A_DIM)
+            end += 2 + len(clock)
+        hint = fullest_footer(width - end - 3, *hints, "")
+        if hint:
+            put(y, end + 2, hint, curses.A_DIM)
+        y = paint_messages(put, y + 1, x, room, messages)
     return True
 
 

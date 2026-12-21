@@ -189,8 +189,8 @@ class FeedPaintTests(unittest.TestCase):
                 self.assertLess(screen.row_of("No recent activity"), heading)
                 self.assertTrue(screen.line(heading).startswith("─ Activity ─"))
                 lines = [line for line in screen.lines()[heading + 1:] if line]
-                self.assertEqual(lines, ["beta  12:00:02 Other", "alpha  12:00:04",
-                                         "├─ First", "├─ Second", "└─ Third"])
+                self.assertEqual(lines, ["beta  12:00:02 Other", "› alpha  12:00:04  ↵ jump  n:new pane",
+                                         "  ├─ First", "  ├─ Second", "  └─ Third"])
                 self.assertTrue(activity.shown and activity.ready)
 
     def test_cramped_feed_keeps_latest_text_without_orphan_headings(self):
@@ -210,6 +210,33 @@ class FeedPaintTests(unittest.TestCase):
                 y, x, part = call.args[:3]
                 self.assertTrue(5 <= y < 11)
                 self.assertLessEqual(x + packaged_pane.cells(part), width)
+
+    def test_live_selection_reveals_an_older_chat_and_pause_keeps_the_window(self):
+        events = [step(key, f"{key}{n}", n) for key in ("old", "recent", "new") for n in range(3)]
+        activity = feed(packaged_pane, events)
+        members = {"old", "recent", "new"}
+        shown, _ = activity.window(members, 8, "old")
+        self.assertEqual(list(shown), ["new", "old"])
+        self.assertEqual([e["text"] for e in shown["old"]], ["old0", "old1", "old2"])
+        activity.toggle_pause()
+        self.assertEqual(activity.window(members, 8, "recent")[0], shown)
+        activity.toggle_pause()
+        self.assertEqual(list(activity.window(members, 8, "recent")[0]), ["new", "recent"])
+
+    def test_single_line_focus_uses_identity_and_only_offers_available_actions(self):
+        rows = [dict(chat(key), name="same") for key in ("first", "second")]
+        rows[1]["preview"] = dict(attached="1", windows={"%1": ("%1", 0, 0, 80, 24)})
+        events = [step("first", "Earlier"), step("second", "Selected", 1)]
+        for pane in PANES:
+            for split, expected in ((False, "↵ jump  n:new pane"), (True, "↵ split  n popup")):
+                screen, _ = paint(pane, rows, feed(pane, events), selected=1, pages=dict(split_agents=split))
+                y = screen.row_of("Selected")
+                self.assertIn(f"› same  12:00:01  {expected}  → chat detail", screen.line(y))
+                self.assertTrue(screen.cells[y, 2][1] & curses.A_REVERSE)
+                self.assertEqual(screen.line(screen.row_of("Earlier")), "same  12:00:00 Earlier")
+            loose = dict(key="second", name="loose", status="idle")
+            screen, _ = paint(pane, [loose], feed(pane, events))
+            self.assertEqual(screen.line(screen.row_of("Selected")), "› loose  12:00:01 Selected")
 
     def test_no_steps_paints_no_panel(self):
         for pane in PANES:
@@ -246,7 +273,7 @@ class FeedPaintTests(unittest.TestCase):
                 def style(needle):
                     y = next(y for y in range(feed_top, screen.height) if needle in screen.line(y))
                     return screen.cells[y, screen.line(y).index(needle)][1]
-                self.assertEqual(style("green "), PALETTE[curses.COLOR_GREEN])
+                self.assertEqual(style("green "), PALETTE[curses.COLOR_GREEN] | curses.A_BOLD | curses.A_REVERSE)
                 self.assertEqual(style("orange "), PALETTE["orange"])
                 self.assertEqual(style("plain "), 0)
                 self.assertEqual(style("Reply"), 0)
@@ -290,7 +317,7 @@ class FeedPaintTests(unittest.TestCase):
                 screen, _ = paint(pane, rows, feed(pane, events), height=20)
                 lines = screen.lines()
                 self.assertIn("No recent activity", screen.text())
-                self.assertIn("└─ Step 59", lines)
+                self.assertIn("  └─ Step 59", lines)
                 self.assertNotIn("Step 0 ", screen.text())
 
     def test_the_tree_shows_the_feed_in_place_of_inline_steps(self):
@@ -477,6 +504,21 @@ class DashboardKeyTests(unittest.TestCase):
              patch.object(pane.time, "monotonic", side_effect=lambda: clock[0]):
             pane.run_dashboard(screen, pane.Settings(autometta=False), Mock(refresh=Mock(return_value=(0, ""))))
         return frames, reader
+
+    def test_moving_selection_highlights_the_same_chat_enter_and_n_open(self):
+        events = [step("beta", "BetaNote"), step("alpha", "AlphaNote", 1)]
+        for pane in PANES:
+            rows = [chat("alpha"), chat("beta")]
+            with patch.object(pane, "focus_session", return_value="") as jump, \
+                 patch.object(pane, "split_session", return_value="") as split:
+                frames, _ = self.run_keys(pane, [ord("j"), 10, ord("n"), ord("q")], rows, [events] * 6)
+                for frame, name in zip(frames, ("alpha", "beta", "beta", "beta")):
+                    heading = next(i for i, line in enumerate(frame) if "─ Activity" in line)
+                    marked = [line for line in frame[heading + 1:] if line.startswith("› ")]
+                    self.assertEqual(len(marked), 1)
+                    self.assertTrue(marked[0].startswith("› " + name + "  "))
+                self.assertEqual(jump.call_args.args[0]["key"], "beta")
+                self.assertEqual(split.call_args.args[0]["key"], "beta")
 
     def test_feed_keys_never_move_the_selection_and_a_paused_feed_ignores_new_steps(self):
         rows = [chat("alpha"), chat("beta")]

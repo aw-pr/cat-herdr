@@ -1879,8 +1879,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             # A message keeps the pane's last line, under the detail or preview.
             put(height - 1, 0, message, ink)
     if feeding and content:
+        focus = rows[selected] if selected_page == "agents" else None
         activity.shown = paint_feed(put, end + reserved + 1 + len(content), height - int(bool(footer and message)),
-                                    width, activity, pages["agents"], palette)
+                                    width, activity, pages["agents"], palette, focus=focus,
+                                    records=records, pages=pages, can_preview=can_preview)
     if preview is not None:
         top = height - preview_height
         geometry = (top, height, width) if preview_height else None

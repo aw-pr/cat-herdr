@@ -169,6 +169,11 @@ assistant message. Up to three messages appear below the name, oldest first.
 A single message fits beside the name. The most recently updated chat is
 last. Tool calls, prompts and automatic status markers stay out of the feed.
 
+As you move through Agents, the feed brings the selected chat into view
+and highlights its name beside `›`. The hints beside its time show what
+`Enter` and `n` do. Pausing keeps the feed in place while you move the
+selection. A chat without recent messages has no entry to highlight.
+
 | Key | Action |
 | --- | --- |
 | `V` | Switch between the shared feed, messages under each working chat, and off. The choice lasts until you quit. |
