@@ -107,6 +107,12 @@ line.
 | `PgUp`, `PgDn` | A whole screen up or down. |
 | Click | Select a row. On Agents and on a card a click only selects; elsewhere it acts as `Enter` does. A click on a view name in the top line opens that view. |
 
+Working chats and chats waiting for input keep priority. Idle chats show
+the most recently active first, with child chats under their parents.
+For Codex in tmux, Cat Herdr matches the thread to its status feed and uses
+recent transcript activity if the feed has no time. A dash means no time
+could be established.
+
 ### Act on the selected chat
 
 | Key | Action |

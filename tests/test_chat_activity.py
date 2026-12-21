@@ -13,7 +13,8 @@ else:
     import _isolated_environment  # noqa: F401
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from src.cat_herdr import activity, saved
+import als_pane
+from src.cat_herdr import activity, saved, als_pane as packaged_pane
 from src.cat_herdr.usage import log_path
 
 CLAUDE_ONE = "1a1a1a1a-1111-4111-8111-111111111111"
@@ -68,6 +69,72 @@ class ChatActivityCase(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
         return path
+
+
+class CodexPaneActivity(ChatActivityCase):
+    def snapshot(self, pane, panes, native=(), published=(), details=None):
+        with patch.object(pane, "agent_panes", return_value=panes), \
+             patch.object(pane, "cctop_sessions", return_value=(published, "")), \
+             patch.object(pane, "details_for", return_value=details or {}), \
+             patch.object(pane, "snapshots", return_value=native), \
+             patch.object(pane, "fallback_state", return_value="idle"):
+            pages, records, _ = pane.dashboard_snapshot(set(), pane.Settings(autometta=False))
+        return pane.agent_list(pages["agents"], True), records
+
+    def pane(self, key, sid):
+        return dict(key=key, name=key, address=key, source="codex", pane="%" + key,
+                    pid=123, socket="server", tty="tty", args=["codex", "resume", sid])
+
+    def test_server_hook_without_coordinates_supplies_age_on_the_exact_resumed_pane(self):
+        native = dict(provider="codex", sid=CODEX_ONE, label="working", pane="", socket="", pid=0,
+                      activity="2026-12-20T10:00:23Z")
+        for pane in (als_pane, packaged_pane):
+            target = self.pane("1", CODEX_ONE)
+            rows, records = self.snapshot(pane, [target], [native])
+            self.assertEqual([(r["key"], r["status"]) for r in rows], [("1", "working")])
+            self.assertIs(rows[0]["tmux"], target)
+            self.assertEqual(records["1"]["last_activity"], native["activity"])
+
+    def test_shared_server_record_keeps_newer_time_and_the_real_jump_target(self):
+        published = [dict(cctop_session_id="published", name="different", status="working")]
+        native = dict(provider="codex", sid=CODEX_ONE, label="working", pane="", socket="", pid=0,
+                      activity="2026-12-20T10:00:01Z")
+        for pane in (als_pane, packaged_pane):
+            record = dict(source="codex", harness_session_id=CODEX_ONE, last_activity="2026-12-20T10:01:23Z",
+                          pid=999, terminal=dict(multiplexer=dict(name="tmux", socket="server", pane_id="%0")))
+            target = self.pane("1", CODEX_ONE)
+            rows, records = self.snapshot(pane, [target], [native], published, {"published": record})
+            self.assertEqual([r["key"] for r in rows], ["1"])
+            self.assertIs(rows[0]["tmux"], target)
+            self.assertEqual(records["1"]["last_activity"], "2026-12-20T10:01:23Z")
+            self.assertNotIn("published", records)
+
+    def test_unresolved_duplicate_and_ended_threads_do_not_steal_a_hook(self):
+        for label in ("idle", "ended"):
+            native = dict(provider="codex", sid=CODEX_ONE, label=label, pane="", socket="", pid=0,
+                          activity="2026-12-20T10:00:23Z")
+            panes = [self.pane("1", CODEX_ONE)]
+            if label == "idle":
+                panes.append(self.pane("2", CODEX_ONE))
+            rows, records = self.snapshot(packaged_pane, panes, [native])
+            self.assertEqual(sum(bool(r["tmux"]) for r in rows), len(panes))
+            for target in panes:
+                self.assertNotIn("harness_session_id", records[target["key"]])
+                self.assertNotIn("last_activity", records[target["key"]])
+
+    def test_transcript_fallback_interleaves_providers_and_keeps_status_priority(self):
+        self.codex(CODEX_ONE, codex_text(9, "Latest") + codex_text(20, "Partial").rstrip())
+        self.codex(CODEX_TWO, codex_text(1, "Earlier"))
+        for pane in (als_pane, packaged_pane):
+            panes = [self.pane("1", CODEX_TWO), self.pane("2", CODEX_ONE)]
+            rows, records = self.snapshot(pane, panes)
+            self.assertEqual([r["key"] for r in rows], ["2", "1"])
+            self.assertEqual(records["2"]["last_activity"], "2026-12-20T10:00:09+00:00")
+            rows.extend(dict(key=k, name=k, status=status, tmux={"session": k}) for k, status in
+                        (("unknown", "idle"), ("claude", "idle"), ("busy", "working"), ("waiting", "waiting_input")))
+            records["claude"] = dict(source="cc", last_activity="2026-12-20T10:00:05Z")
+            ordered = pane.agent_list(pane.prepare_agents(rows, records), False)
+            self.assertEqual([r["key"] for r in ordered], ["busy", "waiting", "2", "claude", "1", "unknown"])
 
 
 class TailBoundaryTest(ChatActivityCase):

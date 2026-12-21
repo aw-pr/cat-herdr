@@ -2,7 +2,7 @@
 
 import os
 import re
-from collections import OrderedDict
+from collections import Counter, OrderedDict, defaultdict
 from pathlib import Path
 
 from . import saved
@@ -212,6 +212,39 @@ def identities(rows, records):
         for index, (sid, _) in saved.open_file_chats(wanted).items():
             found[index] = checked("codex", sid)
     return found
+
+
+def bind_codex_panes(rows, records, native, ended_ids):
+    """Match server-side Codex hooks by thread, since they lack per-client pane coordinates."""
+    candidates = [row for row in rows if row.get("tmux") and records[row["key"]].get("source") == "codex"
+                  and not published_identity(records[row["key"]])]
+    if not candidates:
+        return
+    resolved = identities(candidates, records)
+    published = defaultdict(list)
+    for row in rows:
+        identity = published_identity(records[row["key"]])
+        if identity:
+            published[identity].append(row)
+    unavailable = ended_ids | {("codex", item["sid"]) for item in native
+                               if item["provider"] == "codex" and item["label"] in ("ended", "detached")}
+    counts = Counter(resolved)
+    for row, identity in zip(candidates, resolved):
+        if not identity or counts[identity] != 1 or identity in unavailable:
+            continue
+        matches = published.get(identity, ())
+        if matches:
+            # A shared app-server can report its own pane instead of the client's.
+            # Keep the live pane's key and jump target, and only absorb a single loose record.
+            if len(matches) != 1 or matches[0].get("tmux") or row.get("cctop_session_id"):
+                continue
+            other = matches[0]
+            records[row["key"]] = records.pop(other["key"])
+            row["cctop_session_id"] = other["cctop_session_id"]
+            row["status"] = other["status"]
+            rows.remove(other)
+        else:
+            records[row["key"]]["harness_session_id"] = identity[1]
 
 
 def collect(rows, records, *, text_only=False):

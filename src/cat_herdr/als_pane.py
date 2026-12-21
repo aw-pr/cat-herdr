@@ -25,7 +25,7 @@ from threading import Event, Lock, Thread
 from typing import NamedTuple
 
 from . import saved
-from .activity import collect
+from .activity import bind_codex_panes, chat_steps, collect
 from .als_alerts import LABELS, controller_home, current_alerts, current_notices
 from .als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pane_matches
 from .als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
@@ -629,6 +629,7 @@ def session_snapshot(cctop=True):
             continue
         rows.append(dict(key=key, name=pane["name"], tmux=pane))
         records[key] = dict(source=pane["source"], last_tool_detail=f"tmux · {pane['address']}")
+    bind_codex_panes(rows, records, native, ended_ids)
     merge_rows(rows, records, native, ended_ids, activity_time)
     link_parents(rows, records)
     native_pids = {item["sid"]: item["pid"] for item in native if item["provider"] == "claude" and item["pid"]}
@@ -2622,10 +2623,34 @@ def wrap_detail(text, width, limit=None, *, words=False):
     return lines
 
 
-def dashboard_snapshot(known_managed, settings=Settings()):
-    agents, records, empty = session_snapshot(settings.cctop)
+def prepare_agents(agents, records):
+    """Use the transcript when a Codex pane has no hook time. Only idle chats sort by recency."""
     for row in agents:
         row["section"] = "agents"
+        record = records.get(row["key"], {})
+        if row.get("tmux") and record.get("source") == "codex" and not activity_time(record.get("last_activity")):
+            identity = published_identity(record)
+            if not identity:
+                continue
+            with ACTIVITY_LOCK:
+                steps = chat_steps(identity)
+            if steps:
+                record["last_activity"] = datetime.fromtimestamp(steps[-1][0], timezone.utc).isoformat()
+
+    # The stable activity-band sort in agent_families keeps working chats in their original order.
+    oldest = datetime.min.replace(tzinfo=timezone.utc)
+
+    def idle_time(row):
+        if row.get("status") == "idle":
+            return activity_time(records.get(row["key"], {}).get("last_activity")) or oldest
+        return oldest
+
+    return sorted(agents, key=idle_time, reverse=True)
+
+
+def dashboard_snapshot(known_managed, settings=Settings()):
+    agents, records, empty = session_snapshot(settings.cctop)
+    agents = prepare_agents(agents, records)
     if not settings.autometta:
         known_managed.clear()
         return ({"agents": agents, "all_agents": agents, "runs": [], "finished": [], "alerts": [],
@@ -2679,8 +2704,8 @@ def dashboard_snapshot(known_managed, settings=Settings()):
 def registered_chat(session, agents, records):
     """The key of the chat behind a registered session, preferring its tmux row.
 
-    Codex chats in tmux share one app-server process and carry no session id,
-    so a session's hook record leads to its tmux row by name: the tmux session
+    Some Codex clients share an app server and expose no thread id.
+    For those, the hook record leads to its tmux row by name: the tmux session
     name that starts it, or the pane title a renamed thread puts before " | ",
     less the spinner Codex prefixes while it works.
     """

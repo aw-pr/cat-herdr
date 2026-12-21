@@ -21,11 +21,12 @@ from als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pan
 from als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
                       run_figures, stage_models)
 from src.cat_herdr import saved
+from src.cat_herdr.activity import bind_codex_panes
 from src.cat_herdr.quota import quota_header, quota_palette, read_quota
 from src.cat_herdr.als_pane import SAVED_CHATS_HELP, TMUX_HELP, saved_chats_page, open_agent_group
 from src.cat_herdr.als_pane import TimedRead, background_refresh, next_key
 from src.cat_herdr.als_pane import (ACTIVITY_DETAIL_LINES, ActivityFeed, inline_activity, paint_feed, paint_inline,
-                                    read_activity, with_activity_hint)
+                                    read_activity, with_activity_hint, prepare_agents)
 from src.cat_herdr.als_pane import (attach_hint, fold_hint, chat_actions, chat_arrows, repo_arrows, cells, OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
                                     AgentRepoTree, RunRepoTree, SEAT_ACTIVITY_HELP, agent_list, agent_row_fields,
                                     card_seats, draw_seat_activity, paint_seat_row, seat_card_key,
@@ -265,6 +266,7 @@ def session_snapshot(cctop=True):
             continue
         rows.append(dict(key=key, name=pane["name"], tmux=pane))
         records[key] = dict(source=pane["source"], last_tool_detail=f"tmux · {pane['address']}")
+    bind_codex_panes(rows, records, native, ended_ids)
     merge_rows(rows, records, native, ended_ids, activity_time)
     link_parents(rows, records)
     native_pids = {item["sid"]: item["pid"] for item in native if item["provider"] == "claude" and item["pid"]}
@@ -865,8 +867,7 @@ def wrap_detail(text, width, limit=None, *, words=False):
 
 def dashboard_snapshot(known_managed, settings=Settings()):
     agents, records, empty = session_snapshot(settings.cctop)
-    for row in agents:
-        row["section"] = "agents"
+    agents = prepare_agents(agents, records)
     if not settings.autometta:
         known_managed.clear()
         return ({"agents": agents, "all_agents": agents, "runs": [], "finished": [], "alerts": [],
