@@ -1,0 +1,229 @@
+"""Recent assistant steps across several Claude Code and Codex chats, newest last."""
+
+import os
+import re
+from collections import OrderedDict
+from pathlib import Path
+
+from . import saved
+from .native import identifier, published_identity
+from .usage import log_path, read_record
+
+
+TAIL_BYTES = 262144
+STEP_LIMIT = 200
+TEXT_LIMIT = 512
+# A step's text is cut to this many characters before it is cleaned, so one huge reply stays cheap.
+RAW_TEXT_LIMIT = 4 * TEXT_LIMIT
+CACHED_FILES = 32
+LABELS = dict(done="Done", error="Error")
+SUPPORTED = ("cc", "codex")
+TERMINAL_CONTROL = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])"
+                              r"|\x9b[0-?]*[ -/]*[@-~]")
+FRACTION = re.compile(r"T\d\d:\d\d:\d\d(\.\d+)")
+
+_cache = OrderedDict()
+
+
+def safe_line(text):
+    """One terminal-safe line of at most TEXT_LIMIT characters: no escape sequences or control characters."""
+    return saved.plain_line(TERMINAL_CONTROL.sub(" ", text[:RAW_TEXT_LIMIT]), TEXT_LIMIT)
+
+
+def moment(value):
+    """UTC epoch seconds of a record's timestamp, keeping its fraction; None when it is not a time."""
+    whole = saved.iso_epoch(value)
+    if whole is None:
+        return None
+    fraction = FRACTION.search(value)
+    return whole + float(fraction[1]) if fraction else whole
+
+
+def claude_steps(entry):
+    if entry.get("type") != "assistant":
+        return []
+    message = entry.get("message")
+    if entry.get("isApiErrorMessage") is True or entry.get("error"):
+        # The text of an error record is the raw error payload.
+        return [("error", LABELS["error"])]
+    if not isinstance(message, dict):
+        return []
+    content = message.get("content")
+    if isinstance(content, str):
+        content = [dict(type="text", text=content)]
+    steps = []
+    for block in content if isinstance(content, list) else ():
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "text" and isinstance(block.get("text"), str):
+            steps.append(("text", block["text"]))
+        elif block.get("type") == "tool_use" and isinstance(block.get("name"), str):
+            steps.append(("tool", block["name"]))
+    if message.get("stop_reason") == "end_turn":
+        steps.append(("done", LABELS["done"]))
+    return steps
+
+
+def codex_steps(entry):
+    payload = entry.get("payload")
+    if not isinstance(payload, dict):
+        return []
+    kind = payload.get("type")
+    if entry.get("type") == "event_msg":
+        if kind == "task_complete":
+            return [("done", LABELS["done"])]
+        if kind == "error":
+            return [("error", LABELS["error"])]
+        return []
+    if entry.get("type") != "response_item":
+        return []
+    if kind == "message" and payload.get("role") == "assistant":
+        content = payload.get("content")
+        if not isinstance(content, list):
+            return []
+        return [("text", " ".join(block["text"] for block in content if isinstance(block, dict)
+                                  and block.get("type") == "output_text" and isinstance(block.get("text"), str)))]
+    if kind in ("function_call", "custom_tool_call") and isinstance(payload.get("name"), str):
+        return [("tool", payload["name"])]
+    if kind == "local_shell_call":
+        return [("tool", "shell")]
+    return []
+
+
+def complete_lines(data, cut):
+    """The newline-terminated lines of data; with cut, the first line is the tail of a record and is left out."""
+    lines = data.split(b"\n")[:-1]
+    return lines[1:] if cut else lines
+
+
+def transcript_steps(provider, data, cut):
+    """(at, kind, text) for the newest STEP_LIMIT steps of the complete, dated records in data, oldest first."""
+    steps_of = claude_steps if provider == "cc" else codex_steps
+    steps = []
+    claude_done = done_at = None
+    for line in complete_lines(data, cut):
+        entry = read_record(line)
+        at = moment(entry.get("timestamp")) if entry else None
+        if at is None:
+            continue
+        for kind, text in steps_of(entry):
+            text = safe_line(text)
+            if not text:
+                continue
+            if provider == "cc" and kind == "done":
+                # Claude repeats a message's stop reason on each record that carries one of its blocks,
+                # so a message is done once, after its last block.
+                message_id = entry["message"].get("id")
+                if message_id is not None and message_id == claude_done and done_at is not None:
+                    del steps[done_at]
+                claude_done, done_at = message_id, len(steps)
+            steps.append((at, kind, text))
+    steps.sort(key=lambda step: step[0])
+    return tuple(steps[-STEP_LIMIT:])
+
+
+def read_tail(path, size):
+    """At most the last TAIL_BYTES of the first `size` bytes, and whether a record may be cut at their start.
+
+    A cut tail's first byte stands in for the byte before a record, so a record just after it is whole.
+    """
+    start = max(0, size - TAIL_BYTES)
+    with path.open("rb") as stream:
+        stream.seek(start)
+        return stream.read(size - start), start > 0
+
+
+def file_steps(provider, path):
+    """The steps of one transcript, read again only after it is appended to, replaced or truncated."""
+    stat = path.stat()
+    key = (provider, str(path), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    if key in _cache:
+        _cache.move_to_end(key)
+        return _cache[key]
+    data, cut = read_tail(path, stat.st_size)
+    steps = transcript_steps(provider, data, cut)
+    _cache[key] = steps
+    while len(_cache) > CACHED_FILES:
+        _cache.popitem(last=False)
+    return steps
+
+
+def transcript_path(identity):
+    """The transcript of a chat, after its id is checked so that it cannot widen the search; None when there is none."""
+    provider, sid = identity
+    if provider not in SUPPORTED or not identifier(sid):
+        return None
+    try:
+        if provider == "cc":
+            return log_path(Path.home() / ".claude/projects", f"*/{sid}.jsonl")
+        return log_path(saved.codex_sessions_dir(), f"**/rollout-*-{sid}.jsonl")
+    except (StopIteration, OSError):
+        return None
+
+
+def chat_steps(identity):
+    path = transcript_path(identity)
+    if path is None:
+        return ()
+    try:
+        return file_steps(identity[0], path)
+    except FileNotFoundError:
+        # A found transcript has moved or gone, so its remembered path is stale.
+        log_path.cache_clear()
+    except OSError:
+        pass
+    return ()
+
+
+def checked(provider, sid):
+    provider = "cc" if provider == "claude" else provider
+    sid = identifier(sid)
+    return (provider, sid) if provider in SUPPORTED and sid else None
+
+
+def identities(rows, records):
+    """The (provider, session id) of each row, or None when it names no readable chat.
+
+    A published identity comes first. A chat in tmux falls back to its pane's saved-chat resolution, reading
+    the pane marks once and the open Codex session files once for every row that still has no id.
+    """
+    found = [None] * len(rows)
+    unnamed = {}
+    for index, row in enumerate(rows):
+        record = records.get(row.get("key"))
+        record = record if isinstance(record, dict) else {}
+        identity = published_identity(record)
+        if identity and identity[0] in SUPPORTED:
+            found[index] = identity
+        elif isinstance(row.get("tmux"), dict):
+            provider, sid, _ = saved.row_chat(row, record)
+            found[index] = checked(provider, sid)
+            if found[index] is None and provider in ("claude", "codex"):
+                unnamed[index] = (provider, record)
+    if unnamed:
+        marks = saved.pane_marks()
+        for index, (_, record) in unnamed.items():
+            found[index] = checked(*saved.row_chat(rows[index], record, marks)[:2])
+    wanted = [(index, rows[index]["tmux"]) for index, (provider, _) in unnamed.items()
+              if found[index] is None and provider == "codex" and saved.process_ids(rows[index]["tmux"])]
+    if wanted:
+        for index, (sid, _) in saved.open_file_chats(wanted).items():
+            found[index] = checked("codex", sid)
+    return found
+
+
+def collect(rows, records):
+    """The newest STEP_LIMIT steps of the rows' chats, oldest first, as dicts of key, at, kind and text.
+
+    Steps sort by transcript time, a chat's own steps keep their order on a tie and chats tie in row order.
+    A chat shown by several rows counts once, under the first.
+    """
+    seen = set()
+    steps = []
+    for row, identity in zip(rows, identities(rows, records)):
+        if identity is None or identity in seen:
+            continue
+        seen.add(identity)
+        steps.extend(dict(key=row["key"], at=at, kind=kind, text=text) for at, kind, text in chat_steps(identity))
+    steps.sort(key=lambda step: step["at"])
+    return steps[-STEP_LIMIT:]

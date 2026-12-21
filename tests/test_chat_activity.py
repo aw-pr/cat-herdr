@@ -1,0 +1,409 @@
+import json
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import ExitStack
+from pathlib import Path
+from unittest.mock import patch
+
+if __package__:
+    from . import _isolated_environment  # noqa: F401
+else:
+    import _isolated_environment  # noqa: F401
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.cat_herdr import activity, saved
+from src.cat_herdr.usage import log_path
+
+CLAUDE_ONE = "1a1a1a1a-1111-4111-8111-111111111111"
+CLAUDE_TWO = "1b1b1b1b-1111-4111-8111-111111111111"
+CODEX_ONE = "2a2a2a2a-2222-4222-8222-222222222222"
+CODEX_TWO = "2b2b2b2b-2222-4222-8222-222222222222"
+CODEX_THREE = "2c2c2c2c-2222-4222-8222-222222222222"
+
+
+def line(second, fraction="", **data):
+    return json.dumps(dict(timestamp=f"2026-12-20T10:{second // 60:02d}:{second % 60:02d}{fraction}Z", **data)) + "\n"
+
+
+def claude_text(second, text, fraction="", **message):
+    return line(second, fraction, type="assistant", message=dict(content=[dict(type="text", text=text)], **message))
+
+
+def codex_text(second, text, fraction=""):
+    return line(second, fraction, type="response_item", payload=dict(
+        type="message", role="assistant", content=[dict(type="output_text", text=text)]))
+
+
+def row(key, **tmux):
+    return dict(key=key, name=key, **(dict(tmux=tmux) if tmux else {}))
+
+
+def shown(events):
+    return [(event["key"], event["kind"], event["text"]) for event in events]
+
+
+class ChatActivityCase(unittest.TestCase):
+    def setUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.home = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.stack.enter_context(patch.dict(os.environ, HOME=str(self.home), CODEX_HOME=str(self.home / ".codex")))
+        # No test may ask a real tmux server for its pane marks.
+        self.marks = self.stack.enter_context(patch.object(saved, "pane_marks", return_value={}))
+        activity._cache.clear()
+        log_path.cache_clear()
+        self.addCleanup(activity._cache.clear)
+        self.addCleanup(log_path.cache_clear)
+
+    def claude(self, sid, text):
+        path = self.home / ".claude/projects/demo" / f"{sid}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def codex(self, sid, text):
+        path = self.home / ".codex/sessions/2026/12/20" / f"rollout-2026-12-20T10-00-00-{sid}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+
+class TailBoundaryTest(ChatActivityCase):
+    def padded(self, second, text, length):
+        """A dated Claude record exactly `length` bytes long, newline included."""
+        message = dict(content=[dict(type="text", text=text)])
+        bare = line(second, type="assistant", message=message, pad="")
+        return line(second, type="assistant", message=message, pad="x" * (length - len(bare)))
+
+    def test_a_record_cut_by_the_tail_is_left_out(self):
+        last = claude_text(3, "last")
+        middle = self.padded(2, "cut", activity.TAIL_BYTES - len(last) + 100)
+        self.claude(CLAUDE_ONE, claude_text(1, "early") + middle + last)
+        events = activity.collect([row("a")], {"a": dict(source="cc", harness_session_id=CLAUDE_ONE)})
+        self.assertEqual(shown(events), [("a", "text", "last")])
+
+    def test_a_whole_record_starting_the_tail_is_kept(self):
+        last = claude_text(3, "last")
+        middle = self.padded(2, "whole", activity.TAIL_BYTES - 1 - len(last))
+        self.claude(CLAUDE_ONE, claude_text(1, "early") + middle + last)
+        events = activity.collect([row("a")], {"a": dict(source="cc", harness_session_id=CLAUDE_ONE)})
+        self.assertEqual(shown(events), [("a", "text", "whole"), ("a", "text", "last")])
+
+
+class OrderTest(ChatActivityCase):
+    def test_ties_keep_chat_order_and_row_order(self):
+        self.claude(CLAUDE_ONE, line(5, type="assistant", message=dict(content=[
+            dict(type="text", text="first"), dict(type="tool_use", name="Bash")])) + claude_text(5, "second"))
+        self.codex(CODEX_ONE, codex_text(5, "other") + codex_text(4, "earlier"))
+        records = {"a": dict(source="codex", harness_session_id=CODEX_ONE),
+                   "b": dict(source="cc", harness_session_id=CLAUDE_ONE)}
+        events = activity.collect([row("a"), row("b")], records)
+        self.assertEqual(shown(events), [("a", "text", "earlier"), ("a", "text", "other"), ("b", "text", "first"),
+                                         ("b", "tool", "Bash"), ("b", "text", "second")])
+        self.assertEqual(shown(activity.collect([row("b"), row("a")], records))[1:4],
+                         [("b", "text", "first"), ("b", "tool", "Bash"), ("b", "text", "second")])
+
+    def test_fractions_of_a_second_order_chats(self):
+        self.claude(CLAUDE_ONE, claude_text(5, "later", ".900"))
+        self.codex(CODEX_ONE, codex_text(5, "sooner", ".100"))
+        events = activity.collect([row("a"), row("b")], {"a": dict(source="cc", harness_session_id=CLAUDE_ONE),
+                                                         "b": dict(source="codex", harness_session_id=CODEX_ONE)})
+        self.assertEqual(shown(events), [("b", "text", "sooner"), ("a", "text", "later")])
+        self.assertAlmostEqual(events[0]["at"] % 60, 5.1, places=3)
+
+    def test_a_chat_shown_twice_counts_once(self):
+        self.claude(CLAUDE_ONE, claude_text(1, "once"))
+        record = dict(source="cc", harness_session_id=CLAUDE_ONE)
+        events = activity.collect([row("a"), row("b")], {"a": record, "b": record})
+        self.assertEqual(shown(events), [("a", "text", "once")])
+
+
+class IdentifierTest(ChatActivityCase):
+    def test_an_invalid_published_id_never_globs(self):
+        self.claude(CLAUDE_ONE, claude_text(1, "hidden"))
+        self.codex(CODEX_ONE, codex_text(1, "hidden"))
+        for sid in ("*", "?" * 36, "../demo/" + CLAUDE_ONE, "", None, 7):
+            for source in ("cc", "codex"):
+                with self.subTest(sid=sid, source=source):
+                    self.assertEqual(activity.collect([row("a")], {"a": dict(source=source, harness_session_id=sid)}), [])
+        self.assertIsNone(activity.transcript_path(("cc", "*")))
+
+    def test_an_invalid_registry_or_mark_id_is_refused(self):
+        self.claude(CLAUDE_ONE, claude_text(1, "hidden"))
+        self.codex(CODEX_ONE, codex_text(1, "hidden"))
+        registry = self.home / ".claude/sessions/4242.json"
+        registry.parent.mkdir(parents=True)
+        registry.write_text(json.dumps(dict(sessionId="*")))
+        self.marks.return_value = {"%1": "claude:*", "%2": "codex:*"}
+        rows = [row("a", pane="%1", pid=4242), row("b", pane="%2")]
+        events = activity.collect(rows, {"a": dict(source="cc"), "b": dict(source="codex")})
+        self.assertEqual(events, [])
+
+    def test_folder_and_title_are_never_used(self):
+        self.claude(CLAUDE_ONE, claude_text(1, "hidden"))
+        rows = [dict(key="a", name=CLAUDE_ONE, title=CLAUDE_ONE, folder=str(self.home / ".claude/projects/demo"),
+                     tmux=dict(pane="%1", session=CLAUDE_ONE, path=str(self.home)))]
+        self.assertEqual(activity.collect(rows, {"a": dict(source="cc", project_path=str(self.home))}), [])
+
+
+class FallbackTest(ChatActivityCase):
+    def test_tmux_rows_resolve_from_saved_chat_sources_with_one_lookup_each(self):
+        self.claude(CLAUDE_ONE, claude_text(1, "registry"))
+        self.claude(CLAUDE_TWO, claude_text(2, "claude mark"))
+        self.codex(CODEX_ONE, codex_text(3, "resume"))
+        self.codex(CODEX_TWO, codex_text(4, "codex mark"))
+        self.codex(CODEX_THREE, codex_text(5, "open file"))
+        registry = self.home / ".claude/sessions/4242.json"
+        registry.parent.mkdir(parents=True)
+        registry.write_text(json.dumps(dict(sessionId=CLAUDE_ONE)))
+        self.marks.return_value = {"%2": f"claude:{CLAUDE_TWO}", "%4": f"codex:{CODEX_TWO}",
+                                   "%6": f"claude:{CODEX_TWO}"}
+        sessions = saved.codex_sessions_dir() / "2026/12/20"
+        held = {500: [str(sessions / f"rollout-x-{CODEX_THREE}.jsonl")],
+                600: [str(sessions / f"rollout-x-{CODEX_ONE}.jsonl"), str(sessions / f"rollout-x-{CODEX_TWO}.jsonl")]}
+        rows = [row("registry", pane="%1", pid=4242), row("claude mark", pane="%2"),
+                row("resume", pane="%3", args=["codex", "resume", CODEX_ONE]), row("codex mark", pane="%4"),
+                row("open file", pane="%5", pid=500), row("ambiguous", pane="%7", pid=600),
+                row("wrong provider", pane="%6"), row("no tmux")]
+        records = {key: dict(source="cc" if key in ("registry", "claude mark", "wrong provider") else "codex")
+                   for key in (r["key"] for r in rows)}
+        with patch.object(saved, "open_session_files", return_value=held) as files:
+            events = activity.collect(rows, records)
+        self.assertEqual(shown(events), [("registry", "text", "registry"), ("claude mark", "text", "claude mark"),
+                                         ("resume", "text", "resume"), ("codex mark", "text", "codex mark"),
+                                         ("open file", "text", "open file")])
+        self.assertEqual(self.marks.call_count, 1)
+        files.assert_called_once_with([500, 600])
+
+    def test_published_rows_need_no_lookup(self):
+        self.codex(CODEX_ONE, codex_text(1, "published"))
+        with patch.object(saved, "open_session_files") as files:
+            events = activity.collect([row("a", pane="%1", pid=500)],
+                                      {"a": dict(source="codex", harness_session_id=CODEX_ONE)})
+        self.assertEqual(shown(events), [("a", "text", "published")])
+        self.marks.assert_not_called()
+        files.assert_not_called()
+
+
+class StatusTest(ChatActivityCase):
+    def test_claude_end_turn_and_errors(self):
+        self.claude(CLAUDE_ONE, "".join((
+            claude_text(1, "working", stop_reason="tool_use", id="m1"),
+            claude_text(2, "idle, not done", stop_reason=None, id="m2"),
+            claude_text(3, "finished", stop_reason="end_turn", id="m3"),
+            line(3, type="assistant", message=dict(content=[dict(type="tool_use", name="Read")],
+                                                   stop_reason="end_turn", id="m3")),
+            line(4, type="assistant", isApiErrorMessage=True,
+                 message=dict(content=[dict(type="text", text="API Error: PRIVATE")], stop_reason="end_turn")),
+            line(5, type="assistant", error="rate_limit",
+                 message=dict(content=[dict(type="text", text="PRIVATE limit")])),
+            claude_text(6, "again", stop_reason="end_turn", id="m4"),
+        )))
+        events = activity.collect([row("a")], {"a": dict(source="cc", harness_session_id=CLAUDE_ONE)})
+        self.assertEqual(shown(events), [
+            ("a", "text", "working"), ("a", "text", "idle, not done"), ("a", "text", "finished"),
+            ("a", "tool", "Read"), ("a", "done", "Done"), ("a", "error", "Error"), ("a", "error", "Error"),
+            ("a", "text", "again"), ("a", "done", "Done")])
+        self.assertNotIn("PRIVATE", str(events))
+
+    def test_codex_statuses_carry_only_labels(self):
+        self.codex(CODEX_ONE, "".join((
+            line(1, type="event_msg", payload=dict(type="task_started")),
+            line(2, type="event_msg", payload=dict(type="task_complete", last_agent_message="PRIVATE")),
+            line(3, type="event_msg", payload=dict(type="error", message="PRIVATE")),
+            line(4, type="event_msg", payload=dict(type="turn_aborted", reason="PRIVATE")),
+        )))
+        events = activity.collect([row("a")], {"a": dict(source="codex", harness_session_id=CODEX_ONE)})
+        self.assertEqual(shown(events), [("a", "done", "Done"), ("a", "error", "Error")])
+
+
+class ContentTest(ChatActivityCase):
+    def test_repeated_messages_stay_and_mirrors_do_not(self):
+        self.codex(CODEX_ONE, "".join((
+            line(1, type="response_item", payload=dict(type="message", role="user",
+                                                       content=[dict(type="input_text", text="PRIVATE prompt")])),
+            line(1, type="response_item", payload=dict(type="reasoning", summary=[dict(text="PRIVATE")])),
+            codex_text(2, "Checking"),
+            line(2, type="event_msg", payload=dict(type="agent_message", message="Checking")),
+            line(3, type="response_item", payload=dict(type="function_call", name="shell", arguments="PRIVATE")),
+            line(4, type="response_item", payload=dict(type="function_call_output", output="PRIVATE")),
+            line(5, type="response_item", payload=dict(type="custom_tool_call", name="apply_patch", input="PRIVATE")),
+            line(6, type="response_item", payload=dict(type="local_shell_call", action=dict(command=["PRIVATE"]))),
+            codex_text(7, "Checking"),
+        )))
+        self.claude(CLAUDE_ONE, "".join((
+            line(1, type="user", message=dict(content="PRIVATE prompt")),
+            line(2, type="user", message=dict(content=[dict(type="tool_result", content="PRIVATE")])),
+            line(8, type="assistant", message=dict(content=[dict(type="thinking", thinking="PRIVATE"),
+                                                            dict(type="text", text="Same")])),
+            claude_text(9, "Same"),
+        )))
+        events = activity.collect([row("a"), row("b")], {"a": dict(source="codex", harness_session_id=CODEX_ONE),
+                                                         "b": dict(source="cc", harness_session_id=CLAUDE_ONE)})
+        self.assertEqual(shown(events), [
+            ("a", "text", "Checking"), ("a", "tool", "shell"), ("a", "tool", "apply_patch"), ("a", "tool", "shell"),
+            ("a", "text", "Checking"), ("b", "text", "Same"), ("b", "text", "Same")])
+        self.assertNotIn("PRIVATE", str(events))
+
+    def test_terminal_controls_are_stripped(self):
+        self.claude(CLAUDE_ONE, "".join((
+            claude_text(1, "\x1b[31mred\x1b[0m\r\n\tline\x07 \x1b]0;PRIVATE title\x07end \x9b2Jclear\u200bx"),
+            line(2, type="assistant", message=dict(content=[dict(type="tool_use", name="Bash\x1b[2K\n")])),
+            line(3, type="assistant", message=dict(content=[dict(type="tool_use", name="\x1b[0m \n")])),
+        )))
+        events = activity.collect([row("a")], {"a": dict(source="cc", harness_session_id=CLAUDE_ONE)})
+        self.assertEqual(shown(events), [("a", "text", "red line end clear x"), ("a", "tool", "Bash")])
+        for event in events:
+            self.assertTrue(event["text"].isprintable())
+
+    def test_malformed_undated_and_partial_records_are_ignored(self):
+        self.claude(CLAUDE_ONE, "".join((
+            "not json\n", "[1, 2]\n",
+            json.dumps(dict(type="assistant", message=dict(content=[dict(type="text", text="undated")]))) + "\n",
+            line(1, type="assistant", message=dict(content=[dict(type="text", text="dated")])).replace(
+                "2026-12-20T10:00:01Z", "yesterday"),
+            claude_text(2, "kept"),
+            claude_text(3, "partial").rstrip("\n"),
+        )))
+        events = activity.collect([row("a")], {"a": dict(source="cc", harness_session_id=CLAUDE_ONE)})
+        self.assertEqual(shown(events), [("a", "text", "kept")])
+        self.assertEqual(events[0]["at"], 1797760802)
+
+
+class SkippedChatTest(ChatActivityCase):
+    def test_unsupported_missing_and_unreadable_chats_are_skipped_alone(self):
+        self.codex(CODEX_ONE, codex_text(1, "readable"))
+        (self.home / ".claude/projects/demo" / f"{CLAUDE_ONE}.jsonl").mkdir(parents=True)
+        rows = [row("pi"), row("unreadable"), row("missing"), row("readable"), row("unknown")]
+        records = {"pi": dict(source="pi", harness_session_id=CODEX_ONE),
+                   "unreadable": dict(source="cc", harness_session_id=CLAUDE_ONE),
+                   "missing": dict(source="codex", harness_session_id=CODEX_TWO),
+                   "readable": dict(source="codex", harness_session_id=CODEX_ONE)}
+        self.assertEqual(shown(activity.collect(rows, records)), [("readable", "text", "readable")])
+
+
+class CacheTest(ChatActivityCase):
+    def test_a_missing_chat_keeps_other_paths_cached(self):
+        self.codex(CODEX_ONE, codex_text(1, "present"))
+        rows = [row("present"), row("missing")]
+        records = {"present": dict(source="codex", harness_session_id=CODEX_ONE),
+                   "missing": dict(source="cc", harness_session_id=CLAUDE_ONE)}
+        self.assertEqual(shown(activity.collect(rows, records)), [("present", "text", "present")])
+        before = log_path.cache_info()
+        self.assertEqual(shown(activity.collect(rows, records)), [("present", "text", "present")])
+        after = log_path.cache_info()
+        self.assertEqual((after.hits - before.hits, after.currsize), (1, before.currsize))
+
+    def test_a_moved_transcript_is_found_again(self):
+        path = self.codex(CODEX_ONE, codex_text(1, "here"))
+        self.assertEqual(self.collect(), [("a", "text", "here")])
+        moved = path.parent.parent / "21" / path.name
+        moved.parent.mkdir()
+        path.rename(moved)
+        self.assertEqual(self.collect(), [])
+        self.assertEqual(self.collect(), [("a", "text", "here")])
+
+
+    def collect(self):
+        return shown(activity.collect([row("a")], {"a": dict(source="codex", harness_session_id=CODEX_ONE)}))
+
+    def test_unchanged_files_are_not_read_again(self):
+        self.codex(CODEX_ONE, codex_text(1, "one"))
+        with patch.object(activity, "read_tail", wraps=activity.read_tail) as reads:
+            for _ in range(3):
+                self.assertEqual(self.collect(), [("a", "text", "one")])
+        self.assertEqual(reads.call_count, 1)
+
+    def test_a_dozen_chats_stay_cached(self):
+        rows, records = [], {}
+        for number in range(12):
+            sid = f"{number:08x}-2222-4222-8222-222222222222"
+            self.codex(sid, codex_text(number, f"chat {number}"))
+            rows.append(row(sid))
+            records[sid] = dict(source="codex", harness_session_id=sid)
+        with patch.object(activity, "read_tail", wraps=activity.read_tail) as reads:
+            first = activity.collect(rows, records)
+            self.assertEqual(activity.collect(rows, records), first)
+        self.assertEqual(len(first), 12)
+        self.assertEqual(reads.call_count, 12)
+
+    def test_append_replacement_and_truncation_are_read_again(self):
+        path = self.codex(CODEX_ONE, codex_text(1, "one"))
+        self.assertEqual(self.collect(), [("a", "text", "one")])
+        with path.open("a") as stream:
+            stream.write(codex_text(2, "two"))
+        self.assertEqual(self.collect(), [("a", "text", "one"), ("a", "text", "two")])
+        stat = path.stat()
+        replacement = path.with_name("replacement")
+        replacement.write_text(codex_text(1, "ONE") + codex_text(2, "TWO"))
+        os.utime(replacement, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        os.replace(replacement, path)
+        self.assertEqual(path.stat().st_size, stat.st_size)
+        self.assertEqual(self.collect(), [("a", "text", "ONE"), ("a", "text", "TWO")])
+        with path.open("r+") as stream:
+            stream.truncate(len(codex_text(1, "ONE")))
+        self.assertEqual(self.collect(), [("a", "text", "ONE")])
+
+    def test_the_cache_is_bounded(self):
+        for number in range(activity.CACHED_FILES + 5):
+            sid = f"{number:08x}-2222-4222-8222-222222222222"
+            self.codex(sid, codex_text(1, "x"))
+            activity.collect([row("a")], {"a": dict(source="codex", harness_session_id=sid)})
+        self.assertEqual(len(activity._cache), activity.CACHED_FILES)
+
+
+class BoundsTest(ChatActivityCase):
+    def test_steps_and_text_are_bounded(self):
+        self.claude(CLAUDE_ONE, "".join(claude_text(second, f"claude {second}") for second in range(150)))
+        self.codex(CODEX_ONE, "".join(codex_text(second, f"codex {second} " + "word " * 300)
+                                      for second in range(150)))
+        events = activity.collect([row("a"), row("b")], {"a": dict(source="cc", harness_session_id=CLAUDE_ONE),
+                                                         "b": dict(source="codex", harness_session_id=CODEX_ONE)})
+        self.assertEqual(len(events), activity.STEP_LIMIT)
+        self.assertEqual(events[0]["at"], events[1]["at"])
+        self.assertEqual((events[0]["text"], events[-1]["text"].split()[:2]), ("claude 50", ["codex", "149"]))
+        self.assertTrue(all(len(event["text"]) <= activity.TEXT_LIMIT for event in events))
+        self.assertEqual(max(len(event["text"]) for event in events), activity.TEXT_LIMIT)
+
+    def test_one_transcript_keeps_its_newest_steps(self):
+        self.claude(CLAUDE_ONE, "".join(claude_text(second, f"step {second}") for second in range(300)))
+        events = activity.collect([row("a")], {"a": dict(source="cc", harness_session_id=CLAUDE_ONE)})
+        self.assertEqual([event["text"] for event in events], [f"step {second}" for second in range(100, 300)])
+
+    def assert_newest_by_time_kept(self, provider, sid, write, text_of):
+        seconds = [201, *range(200)]
+        path = write(sid, "".join(text_of(second, f"step {second}") for second in seconds))
+        self.assertLess(path.stat().st_size, activity.TAIL_BYTES)
+        records = {"a": dict(source=provider, harness_session_id=sid)}
+        expected = [f"step {second}" for second in [*range(1, 200), 201]]
+        for _ in range(2):
+            self.assertEqual([event["text"] for event in activity.collect([row("a")], records)], expected)
+
+    def test_claude_keeps_its_newest_steps_by_time_not_file_order(self):
+        self.assert_newest_by_time_kept("cc", CLAUDE_ONE, self.claude, claude_text)
+
+    def test_codex_keeps_its_newest_steps_by_time_not_file_order(self):
+        self.assert_newest_by_time_kept("codex", CODEX_ONE, self.codex, codex_text)
+
+    def test_reads_stay_within_the_tail(self):
+        path = self.claude(CLAUDE_ONE, claude_text(0, "old") + "".join(
+            claude_text(second, "x" * 1000) for second in range(1, 400)))
+        sizes = []
+        real = activity.read_tail
+
+        def measured(path, size):
+            data, cut = real(path, size)
+            sizes.append(len(data))
+            return data, cut
+
+        with patch.object(activity, "read_tail", side_effect=measured):
+            events = activity.collect([row("a")], {"a": dict(source="cc", harness_session_id=CLAUDE_ONE)})
+        self.assertGreater(path.stat().st_size, activity.TAIL_BYTES)
+        self.assertEqual(sizes, [activity.TAIL_BYTES])
+        self.assertNotIn("old", [event["text"] for event in events])
+
+
+if __name__ == "__main__":
+    unittest.main()
