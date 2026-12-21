@@ -4091,6 +4091,7 @@ class PopupJumpTests(unittest.TestCase):
                  patch.object(pane, "tmux_sessions", return_value=({}, set())), \
                  patch.object(pane, "paint_window", return_value={}), \
                  patch.object(pane, "output", side_effect=["$1 @1", "$2 @2", "$1 @1", "$1 @2"]), \
+                 patch.object(pane.saved, "pane_marks", return_value={}), \
                  patch.object(pane.subprocess, "run", return_value=Mock(returncode=0)) as launch, \
                  patch.object(pane, "focus_session", return_value="") as focus:
                 pane.run(screen, settings)

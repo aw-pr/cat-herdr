@@ -24,6 +24,8 @@ from src.cat_herdr import saved
 from src.cat_herdr.quota import quota_header, quota_palette, read_quota
 from src.cat_herdr.als_pane import SAVED_CHATS_HELP, TMUX_HELP, saved_chats_page, open_agent_group
 from src.cat_herdr.als_pane import TimedRead, background_refresh, next_key
+from src.cat_herdr.als_pane import (ACTIVITY_DETAIL_LINES, ActivityFeed, inline_activity, paint_feed, paint_inline,
+                                    read_activity, with_activity_hint)
 from src.cat_herdr.als_pane import (attach_hint, fold_hint, chat_actions, OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
                                     AgentRepoTree, RunRepoTree, SEAT_ACTIVITY_HELP, agent_list, agent_row_fields,
                                     card_seats, draw_seat_activity, paint_seat_row, seat_card_key,
@@ -1259,6 +1261,16 @@ def selection_details(row, record, section, width, limit, show_name, palette, us
     return lines[:limit]
 
 
+def chat_detail_floor(row, record, width, palette, usage):
+    """Detail lines a selected chat keeps beside activity: all of a bounded detail, or the figures,
+    provider line and a line each of its last turn when the turn would fill any room."""
+    identity = None if row.get("tmux") else reopen_identity(record)
+    if identity and last_turn(identity)[0]:
+        return max(ACTIVITY_DETAIL_LINES, len(chat_detail_fields(usage, record, width)) + 3)
+    needed = selection_details(row, record, "agents", width, sys.maxsize, True, palette, usage)
+    return max(ACTIVITY_DETAIL_LINES, len(needed))
+
+
 TURN_NOISE = re.compile(r"<(system-reminder|local-command-caveat|command-message|oai-mem-citation)>"
                         r".*?</\1>\s*", re.S)
 SKILL_BLOCK = re.compile(r"<skill>.*?<name>\s*([^<]*?)\s*</name>.*?(?:</skill>|\Z)", re.S)
@@ -1334,7 +1346,7 @@ def paint_detail(put, divider, width, content):
 
 def draw(screen, rows, selected, records, message, empty, palette, pages, page, preview=None, *,
          preview_open=False, autometta_available=True, failure_scroll=None, no_tmux_hint="", restore_hint="",
-         subscription_usage=None, jump_numbers=None, row_prompt="", quota=()):
+         subscription_usage=None, jump_numbers=None, row_prompt="", quota=(), activity=None):
     if jump_numbers is None:
         jump_numbers = list_jump_numbers(pages, page, rows)
     height, width = screen.getmaxyx()
@@ -1379,7 +1391,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             preview_open=preview_open, autometta_available=autometta_available, no_tmux_hint=no_tmux_hint,
             restore_hint=restore_hint, subscription_usage=subscription_usage, jump_numbers=jump_numbers,
             tree=(repo_view or runs_tree) if toggles else None, wide=width >= 64)
-        return stacked_hints(width - 1, hints, footer_rows)
+        lines = stacked_hints(width - 1, hints, footer_rows)
+        return lines if activity is None else with_activity_hint(lines, width - 1)
 
     listing = footer and not message and not row_prompt and failure_scroll is None
     # A footer too long for one row takes a second when the pane is tall enough to spare it. Any
@@ -1450,6 +1463,35 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         plain = end + preview_height - first - furniture < needed
     headed = 0 if plain else furniture
     layout = visible_rows(groups, selected, max(1, end - first - headed))
+    # An open preview or halt detail takes precedence over activity, which only uses spare lines.
+    feed_view = activity.view(repo_view) if activity is not None and failure_scroll is None else "off"
+    inline = {}
+    if details and not previewing and feed_view == "inline":
+        reserve = ACTIVITY_DETAIL_LINES
+        # Other details keep all their lines; a chat keeps its figures and a line each of its last turn.
+        row = rows[selected]
+        if selected_page in ("cards", "finished", "runs", "failures"):
+            reserve = max(reserve, len(selection_details(row, records.get(row["key"], {}), selected_page, width,
+                                                         detail_limit, True, palette, selected_usage)))
+        elif selected_page == "agents":
+            reserve = chat_detail_floor(row, records.get(row["key"], {}), width, palette, selected_usage)
+        inline = inline_activity(activity, rows, layout, pages["agents"],
+                                 lambda i: row_page(pages, page, i, rows) == "agents",
+                                 detail_limit - reserve)
+        extra = sum(map(len, inline.values()))
+        end += extra
+        detail_limit -= extra
+    feeding = details and not previewing and feed_view == "feed"
+    if activity is not None:
+        activity.ready = feeding
+        activity.shown = False
+        if feeding and selected_page == "agents" and activity.listed({row["key"] for row in pages["agents"]}):
+            row = rows[selected]
+            floor = chat_detail_floor(row, records.get(row["key"], {}), width, palette, selected_usage)
+            trimmed = max(floor, detail_limit // 2)
+            # A chat's detail gives up lines only when the feed gains a heading and two steps from them.
+            if detail_limit - trimmed >= 3:
+                detail_limit = trimmed
     now = datetime.now(timezone.utc)
     ages = {}
     if width >= 48:
@@ -1781,7 +1823,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         if capture is not None:
             prompt_placed = capture.paint(screen, row_prompt, max(1, width - 1), ink)
             capture = None
-        y = faint_rules(i, y + 1)
+        y = faint_rules(i, paint_inline(put, y + 1, row_name_x + 2, width, inline.get(i, ()), palette))
     # The keys sit right under the list, so the detail and preview start below them.
     if content:
         paint_detail(put, end + reserved, width, content)
@@ -1829,6 +1871,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         if message:
             # A message keeps the pane's last line, under the detail or preview.
             put(height - 1, 0, message, ink)
+    if feeding and content:
+        activity.shown = paint_feed(put, end + reserved + 1 + len(content), height - int(bool(footer and message)),
+                                    width, activity, pages["agents"], palette)
     if preview is not None:
         top = height - preview_height
         geometry = (top, height, width) if preview_height else None
@@ -2204,6 +2249,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
     records = {}
     background = background_refresh(screen)
     timed = None
+    activity = ActivityFeed()
 
     def remember(snapshot):
         pages, records, _ = snapshot
@@ -2215,8 +2261,13 @@ def run_dashboard(screen, settings, autosave, usage=None):
             timed.discard()
         return remember(dashboard_snapshot(known_managed, settings))
 
-    def timed_read(managed):
-        return dashboard_snapshot(managed, settings), managed, tmux_sessions()
+    def timed_read(managed, shown, wanted):
+        snapshot = dashboard_snapshot(managed, settings)
+        events = read_activity(agent_list(snapshot[0]["agents"], shown), snapshot[1]) if wanted else None
+        return snapshot, managed, tmux_sessions(), events
+
+    def wants_activity():
+        return page == "agents" and activity.mode != "off"
 
     def saved_chats(snapshot):
         current, latest, _ = snapshot
@@ -2241,10 +2292,11 @@ def run_dashboard(screen, settings, autosave, usage=None):
         if forced or landed is not None:
             if usage is not None:
                 usage.read_statusline()
+            events = None
             if landed is None:
                 pages, records, empty = take_snapshot()
             else:
-                snapshot, managed, (sessions, _) = landed
+                snapshot, managed, (sessions, _), events = landed
                 known_managed.clear()
                 known_managed.update(managed)
                 pages, records, empty = remember(snapshot)
@@ -2261,6 +2313,9 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 if item:
                     row["preview"] = item
             chats = pages["agents"]
+            if landed is None and wants_activity():
+                events = read_activity(agent_list(chats, show_without_tmux), records)
+            activity.take(events)
             by_key = {row["key"]: row for row in chats}
             orch_rows = {scope: orchestrator_row(scope, owner, by_key.get(owner["chat"]), records)
                          for scope, owner in pages.get("orchestrators", {}).items()}
@@ -2274,7 +2329,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
                                  if page == "notices" and autometta_available else [])
             refresh_at = time.monotonic() + 2
         elif due and timed is None:
-            timed = TimedRead(timed_read, set(known_managed))
+            timed = TimedRead(timed_read, set(known_managed), show_without_tmux, wants_activity())
         pages["agents"] = agent_list(chats, show_without_tmux)
         hidden_count = len(chats) - len(pages["agents"])
         if page in ("card", "seat"):
@@ -2377,7 +2432,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
                                            no_tmux_hint=hint if hidden_count or show_without_tmux else "",
                                            restore_hint=f"s:restore {restorable}" if restorable else "",
                                            subscription_usage=usage, jump_numbers=jump_numbers, quota=quota,
-                                           row_prompt=OPEN_PROMPT if pending_chat and not autosave_error else "")
+                                           row_prompt=OPEN_PROMPT if pending_chat and not autosave_error else "",
+                                           activity=activity if page == "agents" else None)
         timeout = 2000 if timed is not None else max(1, int((refresh_at - time.monotonic()) * 1000))
         if page == "agents" and repo_tree.active and repo_tree.pending:
             timeout = min(timeout, 125)
@@ -2497,7 +2553,17 @@ def run_dashboard(screen, settings, autosave, usage=None):
             count, count_origin, message = 0, None, ""
         if key == ord("q"):
             return
-        if key == ord("U") and usage is not None and page in LIST_PAGES:
+        if page == "agents" and key == ord("V"):
+            if activity.mode == "off":
+                refresh_at = 0
+            message = activity.cycle()
+        elif page == "agents" and key == ord("P") and activity.ready and (activity.shown or activity.paused):
+            activity.toggle_pause()
+            message = ""
+        elif page == "agents" and key in (ord("["), ord("]")) and activity.shown:
+            activity.scroll(1 if key == ord("[") else -1)
+            message = ""
+        elif key == ord("U") and usage is not None and page in LIST_PAGES:
             preview.clear()
             screen.clearok(True)
             if show_subscription_usage(screen, usage):

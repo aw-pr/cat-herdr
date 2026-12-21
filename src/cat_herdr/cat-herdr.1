@@ -378,6 +378,37 @@ The header shortens as the pane narrows.
 .BR "?, s, ,"
 Press ? for the current page's Help. In Help, s opens Hook Setup and
 a comma opens Settings.
+.SS Chat activity
+With the preview closed, Agents uses the space below the selected row's
+detail for an Activity feed. It follows every chat Agents lists, including
+rows scrolled out of view, and leaves out chats that u hides and the
+Autometta section. Each line gives the local time, the chat in its row
+colour and one line for the step, newest at the bottom. A reply shows as
+its text; a bullet marks a tool, a tick a finished turn and a cross an
+error. The feed updates with each refresh and shows nothing until a chat
+has activity.
+.TP
+.B V
+Switch between the shared feed, steps under each working chat, and off.
+The choice lasts until you quit.
+.TP
+.B P
+Pause the feed, or resume it at the newest step. A paused feed says so in
+its heading.
+.TP
+.BR "[, ]"
+Scroll the feed one step older or newer. Scrolling back pauses it.
+.PP
+The inline view puts up to two recent steps under each working chat in the
+flat list, oldest first, and leaves idle chats on one line. Inline steps
+cannot be selected or clicked. The repo tree shows the feed instead and
+returns to inline steps when you switch back to flat. An open preview takes
+the space first. Closing it brings back the view and any pause. A short pane
+shrinks or drops the activity before any row, detail or key.
+.PP
+Anyone who can see the screen can read the feed. It shows reply text on one
+line and tool names. Prompts, tool arguments and error text are never
+shown. Press V until activity is off to hide it.
 .SS List navigation
 Type a count before a move to repeat it. For example, 3j or 3 then Down
 moves three rows. On Agents and Runs, 1 through 9 jump to a labelled
