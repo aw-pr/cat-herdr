@@ -25,7 +25,7 @@ from threading import Event, Lock, Thread
 from typing import NamedTuple
 
 from . import saved
-from .activity import bind_codex_panes, chat_steps, collect
+from .activity import ACTIVITY_LINES, bind_codex_panes, chat_steps, collect
 from .als_alerts import LABELS, controller_home, current_alerts, current_notices
 from .als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pane_matches
 from .als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
@@ -4735,7 +4735,6 @@ ACTIVITY_MODES = ("feed", "inline", "off")
 ACTIVITY_MESSAGES = {"feed": "Activity: shared feed", "inline": "Activity: messages under working chats",
                      "off": "Activity: off"}
 ACTIVITY_HINT = "V:activity"
-ACTIVITY_LINES = 3
 # Lines a selected chat's detail keeps above the shared feed or below inline steps.
 ACTIVITY_DETAIL_LINES = 4
 ACTIVITY_LABEL_CELLS = 16

@@ -154,6 +154,45 @@ class TailBoundaryTest(ChatActivityCase):
             self.assertEqual(shown(activity.collect([row("a")], records, text_only=True)),
                              [("a", "text", "Ready")])
 
+    def test_feed_keeps_replies_across_large_tool_results_for_both_providers(self):
+        for source, sid, write, text in (("cc", CLAUDE_ONE, self.claude, claude_text),
+                                         ("codex", CODEX_ONE, self.codex, codex_text)):
+            with self.subTest(source=source):
+                records = {"chat": dict(source=source, harness_session_id=sid)}
+                noise = line(4, type="user", output="x" * (activity.TAIL_BYTES * 7))
+                path = write(sid, text(1, "first") + text(2, "second") + noise + text(3, "third") + noise)
+                self.assertEqual(activity.collect([row("chat")], records), [])
+
+                def messages():
+                    return [e["text"] for e in activity.collect([row("chat")], records, text_only=True)]
+                self.assertEqual(messages(), ["first", "second", "third"])
+                with patch.object(Path, "open", side_effect=AssertionError("uncached read")):
+                    self.assertEqual(messages(), ["first", "second", "third"])
+                with path.open("a") as stream:
+                    stream.write(text(5, "last") + text(6, "partial").rstrip())
+                self.assertEqual(messages()[-3:], ["second", "third", "last"])
+                path.write_text(text(7, "replacement"))
+                self.assertEqual(messages(), ["replacement"])
+
+    def test_feed_looks_past_a_partial_write_but_stops_at_the_lookback_limit(self):
+        padding = line(1, type="user", output="a" * (activity.TAIL_BYTES + 50))
+        fragment = codex_text(3, "x" * (activity.TAIL_BYTES + 1)).rstrip()
+        self.codex(CODEX_ONE, codex_text(0, "outside") + padding + codex_text(2, "inside") + fragment)
+        records = {"chat": dict(source="codex", harness_session_id=CODEX_ONE)}
+        with patch.object(activity, "FEED_LOOKBACK", activity.TAIL_BYTES * 2):
+            events = activity.collect([row("chat")], records, text_only=True)
+        self.assertEqual(shown(events), [("chat", "text", "inside")])
+
+    def test_quiet_chat_is_not_displaced_by_another_chats_history(self):
+        self.claude(CLAUDE_ONE, "".join(claude_text(n, f"quiet {n}") for n in range(4)))
+        self.codex(CODEX_ONE, "".join(codex_text(n, f"busy {n}") for n in range(4, 220)))
+        records = {"a": dict(source="cc", harness_session_id=CLAUDE_ONE),
+                   "b": dict(source="codex", harness_session_id=CODEX_ONE)}
+        events = activity.collect([row("a"), row("b")], records, text_only=True)
+        self.assertEqual(len(events), activity.STEP_LIMIT)
+        self.assertEqual([e["text"] for e in events if e["key"] == "a"], ["quiet 1", "quiet 2", "quiet 3"])
+        self.assertEqual(events[-1]["text"], "busy 219")
+
     def test_a_record_cut_by_the_tail_is_left_out(self):
         last = claude_text(3, "last")
         middle = self.padded(2, "cut", activity.TAIL_BYTES - len(last) + 100)

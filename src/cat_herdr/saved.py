@@ -1740,18 +1740,20 @@ def typed_prompt(provider, line):
     return "", False
 
 
-def lines_from_end(stream):
-    """The lines of a file open in binary, last first. Each read doubles, so one long line is not read over and over."""
-    position, block, rest = stream.seek(0, os.SEEK_END), ARCHIVE_TAIL_BLOCK, b""
-    while position:
-        size = min(block, position)
+def lines_from_end(stream, *, start=0, end=None):
+    """Read binary lines backwards, dropping a possibly cut first line in a bounded range."""
+    position = stream.seek(0, os.SEEK_END) if end is None else end
+    block, rest = ARCHIVE_TAIL_BLOCK, b""
+    while position > start:
+        size = min(block, position - start)
         position -= size
         stream.seek(position)
         lines = (stream.read(size) + rest).split(b"\n")
         rest = lines.pop(0)
         yield from reversed(lines)
         block *= 2
-    yield rest
+    if not start:
+        yield rest
 
 
 def last_message_epoch(provider, path):

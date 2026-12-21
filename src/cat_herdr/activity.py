@@ -11,6 +11,8 @@ from .usage import log_path, read_record
 
 
 TAIL_BYTES = 262144
+FEED_LOOKBACK = 8 * 1024 * 1024
+ACTIVITY_LINES = 3
 STEP_LIMIT = 200
 TEXT_LIMIT = 512
 # A step's text is cut to this many characters before it is cleaned, so one huge reply stays cheap.
@@ -135,6 +137,29 @@ def read_tail(path, size):
         return stream.read(size - start), start > 0
 
 
+def earlier_messages(provider, path, size, tail, missing):
+    """Look behind a tool-heavy tail for just the missing lines of the chat summary."""
+    start = max(0, size - FEED_LOOKBACK)
+    # Include the record crossing the left edge, never an unfinished write at the right.
+    first_break = tail.find(b"\n")
+    end = size - len(tail) + first_break if first_break >= 0 else size
+    batches = []
+    with path.open("rb") as stream:
+        lines = saved.lines_from_end(stream, start=start, end=end)
+        if first_break < 0:
+            next(lines, None)
+        for raw in lines:
+            if b'"assistant"' not in raw:
+                continue
+            messages = transcript_steps(provider, raw + b"\n", False, text_only=True)
+            if messages:
+                batches.append(messages)
+                missing -= len(messages)
+                if missing <= 0:
+                    break
+    return tuple(event for batch in reversed(batches) for event in batch)
+
+
 def file_steps(provider, path, *, text_only=False):
     """The steps of one transcript, read again only after it is appended to, replaced or truncated."""
     stat = path.stat()
@@ -144,6 +169,9 @@ def file_steps(provider, path, *, text_only=False):
         return _cache[key]
     data, cut = read_tail(path, stat.st_size)
     steps = transcript_steps(provider, data, cut, text_only=text_only)
+    if text_only and cut and len(steps) < ACTIVITY_LINES:
+        earlier = earlier_messages(provider, path, stat.st_size, data, ACTIVITY_LINES - len(steps))
+        steps = tuple(sorted(earlier + steps, key=lambda step: step[0])[-ACTIVITY_LINES:])
     _cache[key] = steps
     while len(_cache) > CACHED_FILES:
         _cache.popitem(last=False)
@@ -262,4 +290,14 @@ def collect(rows, records, *, text_only=False):
         steps.extend(dict(key=row["key"], at=at, kind=kind, text=text)
                      for at, kind, text in chat_steps(identity, text_only=text_only))
     steps.sort(key=lambda step: step["at"])
+    if text_only and len(steps) > STEP_LIMIT:
+        # Reserve each chat's latest messages before filling the remaining scrollback.
+        counts = Counter()
+        slots = [[] for _ in range(ACTIVITY_LINES + 1)]
+        for index in reversed(range(len(steps))):
+            key = steps[index]["key"]
+            slots[min(counts[key], ACTIVITY_LINES)].append(index)
+            counts[key] += 1
+        keep = [index for slot in slots for index in slot][:STEP_LIMIT]
+        return [steps[index] for index in sorted(keep)]
     return steps[-STEP_LIMIT:]
