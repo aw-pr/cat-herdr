@@ -1,4 +1,4 @@
-"""Recent assistant steps across several Claude Code and Codex chats, newest last."""
+"""Recent messages and assistant steps across several Claude Code and Codex chats, newest last."""
 
 import os
 import re
@@ -11,7 +11,7 @@ from .usage import log_path, read_record
 
 
 TAIL_BYTES = 262144
-FEED_LOOKBACK = 8 * 1024 * 1024
+FEED_LOOKBACK = 16 * 1024 * 1024
 ACTIVITY_LINES = 3
 STEP_LIMIT = 200
 TEXT_LIMIT = 512
@@ -98,6 +98,25 @@ def complete_lines(data, cut):
     return lines[1:] if cut else lines
 
 
+def feed_prompt(provider, entry):
+    """Use human message records, avoiding model inputs that include injected context."""
+    if provider == "cc":
+        attachment = entry.get("attachment")
+        if entry.get("type") == "attachment" and isinstance(attachment, dict):
+            origin = attachment.get("origin")
+            if (attachment.get("type") == "queued_command" and attachment.get("commandMode") == "prompt"
+                    and isinstance(origin, dict) and origin.get("kind") == "human"):
+                return saved.block_text(attachment.get("prompt"), "text")
+        return saved.typed_prompt("claude", entry)[0]
+    record, kind, payload = saved.codex_message(entry)
+    if record == "event_msg":
+        item = payload.get("item")
+        if kind == "item_completed" and isinstance(item, dict) and item.get("type") == "UserMessage":
+            return saved.block_text(item.get("content"), "text")
+        return saved.typed_prompt("codex", entry)[0]
+    return ""
+
+
 def transcript_steps(provider, data, cut, *, text_only=False):
     """(at, kind, text) for the newest STEP_LIMIT steps of the complete, dated records in data, oldest first."""
     steps_of = claude_steps if provider == "cc" else codex_steps
@@ -108,6 +127,11 @@ def transcript_steps(provider, data, cut, *, text_only=False):
         at = moment(entry.get("timestamp")) if entry else None
         if at is None:
             continue
+        if text_only:
+            prompt = safe_line(feed_prompt(provider, entry))
+            if prompt:
+                steps.append((at, "prompt", prompt))
+                continue
         for kind, text in steps_of(entry):
             if text_only and kind != "text":
                 continue
@@ -123,6 +147,10 @@ def transcript_steps(provider, data, cut, *, text_only=False):
                 claude_done, done_at = message_id, len(steps)
             steps.append((at, kind, text))
     steps.sort(key=lambda step: step[0])
+    if text_only and len(steps) > STEP_LIMIT and not any(e[1] == "prompt" for e in steps[-STEP_LIMIT:]):
+        for event in reversed(steps[:-STEP_LIMIT]):
+            if event[1] == "prompt":
+                return (event, *steps[1 - STEP_LIMIT:])
     return tuple(steps[-STEP_LIMIT:])
 
 
@@ -137,26 +165,37 @@ def read_tail(path, size):
         return stream.read(size - start), start > 0
 
 
-def earlier_messages(provider, path, size, tail, missing):
-    """Look behind a tool-heavy tail for just the missing lines of the chat summary."""
+def earlier_messages(provider, path, size, tail, steps):
+    """Fill the three visible slots across tool-heavy transcript boundaries."""
+    find_prompt = not any(event[1] == "prompt" for event in steps)
+    missing = ACTIVITY_LINES - int(not find_prompt) - sum(event[1] == "text" for event in steps)
+    if not find_prompt and missing <= 0:
+        return ()
     start = max(0, size - FEED_LOOKBACK)
     # Include the record crossing the left edge, never an unfinished write at the right.
     first_break = tail.find(b"\n")
     end = size - len(tail) + first_break if first_break >= 0 else size
+    markers = (b'"user"', b'"queued_command"') if provider == "cc" else (b'"user_message"', b'"UserMessage"')
     batches = []
     with path.open("rb") as stream:
         lines = saved.lines_from_end(stream, start=start, end=end)
         if first_break < 0:
             next(lines, None)
         for raw in lines:
-            if b'"assistant"' not in raw:
+            if not ((find_prompt and any(marker in raw for marker in markers))
+                    or (missing > 0 and b'"assistant"' in raw)):
                 continue
             messages = transcript_steps(provider, raw + b"\n", False, text_only=True)
-            if messages:
-                batches.append(messages)
-                missing -= len(messages)
-                if missing <= 0:
-                    break
+            if not messages:
+                continue
+            if messages[0][1] == "prompt":
+                if not find_prompt:
+                    continue
+                find_prompt = False
+            batches.append(messages)
+            missing -= len(messages)
+            if not find_prompt and missing <= 0:
+                break
     return tuple(event for batch in reversed(batches) for event in batch)
 
 
@@ -169,9 +208,10 @@ def file_steps(provider, path, *, text_only=False):
         return _cache[key]
     data, cut = read_tail(path, stat.st_size)
     steps = transcript_steps(provider, data, cut, text_only=text_only)
-    if text_only and cut and len(steps) < ACTIVITY_LINES:
-        earlier = earlier_messages(provider, path, stat.st_size, data, ACTIVITY_LINES - len(steps))
-        steps = tuple(sorted(earlier + steps, key=lambda step: step[0])[-ACTIVITY_LINES:])
+    if text_only and cut:
+        earlier = earlier_messages(provider, path, stat.st_size, data, steps)
+        if earlier:
+            steps = tuple(sorted(earlier + steps, key=lambda step: step[0]))
     _cache[key] = steps
     while len(_cache) > CACHED_FILES:
         _cache.popitem(last=False)
@@ -293,10 +333,16 @@ def collect(rows, records, *, text_only=False):
     if text_only and len(steps) > STEP_LIMIT:
         # Reserve each chat's latest messages before filling the remaining scrollback.
         counts = Counter()
+        prompts = set()
         slots = [[] for _ in range(ACTIVITY_LINES + 1)]
         for index in reversed(range(len(steps))):
             key = steps[index]["key"]
-            slots[min(counts[key], ACTIVITY_LINES)].append(index)
+            if steps[index]["kind"] == "prompt" and key not in prompts:
+                prompts.add(key)
+                priority = min(counts[key], 1)
+            else:
+                priority = min(counts[key], ACTIVITY_LINES)
+            slots[priority].append(index)
             counts[key] += 1
         keep = [index for slot in slots for index in slot][:STEP_LIMIT]
         return [steps[index] for index in sorted(keep)]

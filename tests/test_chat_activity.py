@@ -336,6 +336,47 @@ class StatusTest(ChatActivityCase):
 
 
 class ContentTest(ChatActivityCase):
+    def test_feed_reads_human_prompts_but_not_tools_context_or_model_input(self):
+        self.claude(CLAUDE_ONE, "".join((
+            line(1, type="user", message=dict(content="Start")),
+            line(2, type="user", isMeta=True, message=dict(content="Injected")),
+            line(3, type="user", message=dict(content=[dict(type="tool_result", content="Output")])),
+            line(4, type="attachment", attachment=dict(type="queued_command", commandMode="prompt",
+                                                       origin=dict(kind="human"), prompt="Next\nstep")),
+            line(5, type="attachment", attachment=dict(type="queued_command", commandMode="prompt",
+                                                       origin=dict(kind="agent"), prompt="Ignored")),
+        )))
+        self.codex(CODEX_ONE, "".join((
+            line(6, type="event_msg", payload=dict(type="user_message", message="Earlier")),
+            line(7, type="response_item", payload=dict(type="message", role="user", content="Instructions")),
+            line(8, type="event_msg", payload=dict(type="item_completed", item=dict(
+                type="UserMessage", content=[dict(type="text", text="Build\x1b[0m")]))),
+        )))
+        records = {"a": dict(source="cc", harness_session_id=CLAUDE_ONE),
+                   "b": dict(source="codex", harness_session_id=CODEX_ONE)}
+        self.assertEqual(shown(activity.collect([row("a"), row("b")], records, text_only=True)),
+                         [("a", "prompt", "Start"), ("a", "prompt", "Next step"),
+                          ("b", "prompt", "Earlier"), ("b", "prompt", "Build")])
+
+    def test_prompt_keeps_previous_replies_across_a_large_tool_result(self):
+        padding = line(3, type="response_item", payload=dict(type="function_call_output", output="x" * activity.TAIL_BYTES))
+        prompt = line(4, type="event_msg", payload=dict(type="user_message", message="Next"))
+        for tail in (padding + prompt, prompt + padding):
+            path = self.codex(CODEX_ONE, codex_text(1, "A") + codex_text(2, "B") + tail)
+            events = activity.file_steps("codex", path, text_only=True)
+            self.assertEqual([text for _, _, text in events], ["A", "B", "Next"])
+
+    def test_prompt_survives_a_large_tool_result_and_busy_chat(self):
+        prompt = line(1, type="event_msg", payload=dict(type="user_message", message="Keep me"))
+        padding = line(2, type="response_item", payload=dict(type="function_call_output", output="x"*activity.TAIL_BYTES))
+        records = {"a": dict(source="codex", harness_session_id=CODEX_ONE)}
+        for noise in ("", padding):
+            self.codex(CODEX_ONE, prompt + noise + "".join(codex_text(i, str(i)) for i in range(3, 211)))
+            events = activity.collect([row("a")], records, text_only=True)
+            self.assertEqual(len(events), activity.STEP_LIMIT)
+            self.assertEqual(events[0]["text"], "Keep me")
+            self.assertEqual(events[-1]["text"], "210")
+
     def test_repeated_messages_stay_and_mirrors_do_not(self):
         self.codex(CODEX_ONE, "".join((
             line(1, type="response_item", payload=dict(type="message", role="user",

@@ -385,14 +385,22 @@ With the preview closed, Agents uses the space below the selected row's
 detail for an Activity feed. It follows every chat Agents lists, including
 rows scrolled out of view, and leaves out chats that u hides and the
 Autometta section. Each chat appears once with the local time of its latest
-assistant message. Up to three messages appear below the name, oldest first.
-A single message fits beside the name. Chats follow the order in Agents,
+message. While the feed is live, a status symbol beside the time
+shows ongoing work even between replies. Wider panes also show the status name.
+A new prompt appears in cyan below the last two replies. Each new reply
+moves the prompt up one line until it reaches the top. It stays there
+above the latest two replies until you send another prompt.
+If no prompt is available in the recent transcript, up to three replies appear.
+The feed stays in memory and reads existing transcripts without saving a copy.
+A new chat shows just “Waiting for first prompt…” below its heading.
+Once messages arrive, the chat reserves three lines and leaves unused lines blank.
+A lone reply with no prompt fits beside the name. Chats follow the order in Agents,
 including the repo tree. Folding a repo hides its chats from the feed.
-Tool calls, prompts and automatic status markers stay out of the feed.
+Tool calls and automatic status markers stay out of the feed.
 .PP
-The live feed brings the selected chat into view and highlights its name
-when it has messages. Messages stay aligned as you move. Hints for Enter
-and n appear beside the time or after a single message if space permits.
+The live feed brings the selected chat into view and highlights its name.
+Messages stay aligned as you move. Hints for Enter
+and n appear beside the time or after a lone reply if space permits.
 Pausing keeps the feed in place as you move the selection.
 .TP
 .B V
@@ -406,7 +414,7 @@ its heading.
 .BR "[, ]"
 Scroll the feed one message older or newer. Scrolling back pauses it.
 .PP
-The inline view puts up to three messages under each working chat in the
+The inline view puts up to three replies under each working chat in the
 flat list, oldest first, and leaves idle chats on one line. Inline messages
 cannot be selected or clicked. The repo tree shows the feed instead and
 returns to inline messages when you switch back to flat. An open preview takes

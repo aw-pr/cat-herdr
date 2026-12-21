@@ -189,9 +189,74 @@ class FeedPaintTests(unittest.TestCase):
                 self.assertLess(screen.row_of("No recent activity"), heading)
                 self.assertTrue(screen.line(heading).startswith("─ Activity ─"))
                 lines = [line for line in screen.lines()[heading + 1:] if line]
-                self.assertEqual(lines, ["› alpha  12:00:04  ↵ jump  n:new pane",
+                self.assertEqual(lines, ["› alpha  12:00:04 ● working  ↵ jump  n:new pane",
                                          "├─ First", "├─ Second", "└─ Third", "  beta  12:00:02 Other"])
                 self.assertTrue(activity.shown and activity.ready)
+
+    def test_latest_prompt_pins_two_replies_and_starts_a_fresh_turn(self):
+        events = [step("a", "Previous"), step("a", "Build it", 1, "prompt"),
+                  step("a", "First", 2), step("a", "Second", 3), step("a", "Third", 4)]
+        for pane in PANES:
+            activity = feed(pane, events)
+            screen, _ = paint(pane, [chat("a")], activity)
+            lines = screen.lines()
+            start = screen.row_of("Prompt: Build it")
+            self.assertEqual(lines[start:start + 3], ["├─ Prompt: Build it", "├─ Second", "└─ Third"])
+            self.assertEqual([e["text"] for e in activity.window(["a"], 3)[0]["a"]], ["Build it", "Third"])
+            activity.toggle_pause()
+            activity.take(events + [step("a", "Now what?", 5, "prompt")])
+            self.assertEqual(activity.window(["a"], 4)[0]["a"][-1]["text"], "Third")
+            activity.toggle_pause()
+            screen, _ = paint(pane, [chat("a")], activity)
+            self.assertIn("12:00:05 ● working", screen.text())
+            self.assertIn("└─ Prompt: Now what?", screen.text())
+            self.assertIn("├─ Third", screen.text())
+            activity.scroll(1)
+            self.assertEqual(activity.window(["a"], 4)[0]["a"][-1]["text"], "Third")
+
+    def test_new_prompt_rises_then_stays_above_the_latest_two_replies(self):
+        before = [step("a", "Old", 0, "prompt"), step("a", "A", 1), step("a", "B", 2)]
+        updates = [step("a", "New", 3, "prompt"), step("a", "C", 4), step("a", "D", 5), step("a", "E", 6)]
+        for pane in PANES:
+            activity = feed(pane, before)
+            for n, expected in enumerate((["A", "B", "Prompt: New"], ["B", "Prompt: New", "C"],
+                                          ["Prompt: New", "C", "D"], ["Prompt: New", "D", "E"]), 1):
+                activity.take(before + updates[:n])
+                screen, _ = paint(pane, [chat("a")], activity)
+                start = screen.row_of("─ Activity") + 2
+                self.assertEqual([line[3:] for line in screen.lines()[start:start + 3]], expected)
+            activity.take(before + updates[:1] + [step("a", "Correction", 4, "prompt")])
+            self.assertEqual([e["text"] for e in activity.window(["a"], 4)[0]["a"]], ["A", "B", "Correction"])
+
+    def test_prompt_label_and_body_share_colour_without_tinting_replies(self):
+        for pane in PANES:
+            for replies in ([], [step("a", "Answer", 1)]):
+                activity = feed(pane, [step("a", "Question", kind="prompt"), *replies])
+                for palette, expected in (({curses.COLOR_CYAN: 123}, 123), ({}, curses.A_BOLD)):
+                    screen, _ = paint(pane, [chat("a")], activity, palette=palette)
+                    self.assertEqual(screen.style_at("Prompt:"), expected)
+                    self.assertEqual(screen.style_at("Question"), expected)
+                    if replies:
+                        self.assertEqual(screen.style_at("Answer"), 0)
+
+    def test_live_status_tracks_agents_between_messages_and_hides_on_pause(self):
+        rows = [chat("alpha")]
+        activity = feed(packaged_pane, [step("alpha", "Reply")])
+
+        def line(width=80, stale=False):
+            screen, _ = paint(packaged_pane, rows, activity, width=width, pages=dict(stale_panes=stale))
+            return screen.line(screen.row_of("Reply"))
+
+        self.assertIn("12:00:00 ● working Reply", line())
+        self.assertIn("12:00:00 ● Reply", line(40))
+        self.assertIn("12:00:00 Reply", line(stale=True))
+        activity.toggle_pause()
+        self.assertIn("12:00:00 Reply", line())
+        activity.toggle_pause()
+        rows[0]["status"] = "compacting"
+        self.assertIn("12:00:00 ≈ compact Reply", line())
+        rows[0]["status"] = "idle"
+        self.assertIn("12:00:00 Reply", line())
 
     def test_cramped_feed_keeps_latest_text_without_orphan_headings(self):
         chats = [chat("quiet"), chat("busy")]
@@ -254,9 +319,9 @@ class FeedPaintTests(unittest.TestCase):
             for split, expected in ((False, "↵ jump  n:new pane"), (True, "↵ split  n popup")):
                 screen, _ = paint(pane, rows, feed(pane, events), selected=1, pages=dict(split_agents=split))
                 y = screen.row_of("Selected")
-                self.assertIn(f"› same  12:00:01 Selected  {expected}  → chat detail", screen.line(y))
+                self.assertIn(f"› same  12:00:01 ● working Selected  {expected}  → chat detail", screen.line(y))
                 self.assertTrue(screen.cells[y, 2][1] & curses.A_REVERSE)
-                self.assertEqual(screen.line(screen.row_of("Earlier")), "  same  12:00:00 Earlier")
+                self.assertEqual(screen.line(screen.row_of("Earlier")), "  same  12:00:00 ● working Earlier")
             loose = dict(key="second", name="loose", status="idle")
             screen, _ = paint(pane, [loose], feed(pane, events))
             self.assertEqual(screen.line(screen.row_of("Selected")), "› loose  12:00:01 Selected")
@@ -276,18 +341,42 @@ class FeedPaintTests(unittest.TestCase):
                                      [rows[selected]["name"]])
                     self.assertTrue(lines[1].startswith("├─ First"))
                     self.assertTrue(lines[2].startswith("└─ Second"))
-                    frames.append((lines[1], lines[2], lines[3].index("Short"), lines[4][1:]))
+                    frames.append((lines[1], lines[2], lines[4].index("Short"), lines[8][1:]))
                 self.assertEqual(len(set(frames)), 1)
 
-    def test_no_steps_paints_no_panel(self):
+    def test_no_steps_shows_a_placeholder_without_a_timestamp(self):
         for pane in PANES:
             with self.subTest(module=pane.__name__):
                 for events in ([], [step("gone", "Hidden")], [step("alpha", "exec", kind="tool")]):
                     activity = feed(pane, events)
                     screen, _ = paint(pane, [chat("alpha")], activity)
-                    self.assertNotIn("Activity", screen.text())
-                    self.assertFalse(activity.shown)
+                    self.assertIn("Waiting for first message…", screen.text())
+                    self.assertNotIn("12:00:", screen.text())
+                    self.assertTrue(activity.shown)
                     self.assertTrue(activity.ready)
+
+    def test_empty_chat_expands_once_then_keeps_following_chat_fixed(self):
+        rows = [chat("alpha", status="idle"), chat("beta")]
+        updates = [step("alpha", "Question", kind="prompt"), step("alpha", "First", 1),
+                   step("alpha", "Second", 2), step("alpha", "Third", 3), step("alpha", "Again", 4, "prompt")]
+        for pane in PANES:
+            activity = feed(pane, [])
+            positions = set()
+            for count in range(len(updates) + 1):
+                activity.take(updates[:count] + [step("beta", "Next chat", 5)])
+                screen, _ = paint(pane, rows, activity, selected=count % 2)
+                first = screen.row_of("─ Activity") + 1
+                if not count:
+                    self.assertIn("Waiting for first prompt…", screen.line(first + 1))
+                    self.assertEqual(screen.row_of("Next chat"), first + 2)
+                    self.assertEqual(list(activity.window(["alpha", "beta"], 6, "beta")[0]), ["alpha", "beta"])
+                    continue
+                positions.add(screen.row_of("Next chat"))
+                self.assertEqual(screen.row_of("Next chat"), first + 4)
+                self.assertIn("Prompt:", screen.line(first + (3 if count == 5 else 1)))
+                if count == 1:
+                    self.assertEqual(screen.lines()[first + 2:first + 4], ["", ""])
+            self.assertEqual(len(positions), 1)
 
     def test_chats_scrolled_out_of_the_list_still_feed_and_hidden_ones_do_not(self):
         rows = [chat(f"c{n:02}", status="idle") for n in range(30)]
@@ -296,10 +385,15 @@ class FeedPaintTests(unittest.TestCase):
         events = [step("c28", "Offscreen"), step("c29", "Hidden", 1)]
         for pane in PANES:
             with self.subTest(module=pane.__name__):
-                screen, hits = paint(pane, listed, feed(pane, events), selected=5, preview_open=True, listed=listed)
+                activity = feed(pane, events)
+                screen, hits = paint(pane, listed, activity, selected=5, preview_open=True, listed=listed)
                 text = screen.text()
                 self.assertNotIn(28, hits.values(), "the chat is out of view")
-                self.assertIn("Offscreen", text)
+                self.assertIn("Waiting for first prompt", text)
+                self.assertIn("Offscreen", [event["text"] for event in activity.listed({r["key"] for r in listed})])
+                screen, _ = paint(pane, listed, activity, selected=28, listed=listed, height=44)
+                self.assertIn("Offscreen", screen.text())
+                self.assertNotIn("Hidden", screen.text())
                 self.assertNotIn("Hidden", text)
 
     def test_labels_keep_row_colours_and_automatic_events_are_hidden(self):
@@ -524,8 +618,10 @@ class InlinePaintTests(unittest.TestCase):
                                       autometta_available=False, activity=feed(pane, events, mode))
                         for needle in ["Codex gpt-test-model 123k 70% 60k fresh", *needles]:
                             self.assertIn(needle, screen.text())
-                        if mode != "off":
+                        if mode == "inline":
                             self.assertTrue(any(f"N{n}-" in screen.text() for n in range(8)))
+                        elif mode == "feed":
+                            self.assertIn("Waiting for first" if chosen.get("tmux") else "No recent messages", screen.text())
 
 
 class FooterTests(unittest.TestCase):
@@ -535,7 +631,7 @@ class FooterTests(unittest.TestCase):
             with self.subTest(module=pane.__name__):
                 for width, height in ((160, 34), (140, 34), (80, 34), (40, 34), (140, 10)):
                     plain, _ = paint(pane, rows, None, width=width, height=height)
-                    screen, _ = paint(pane, rows, feed(pane, []), width=width, height=height)
+                    screen, _ = paint(pane, rows, feed(pane, [], "off"), width=width, height=height)
                     changed = [y for y in range(height) if screen.line(y) != plain.line(y)]
                     self.assertLessEqual(len(changed), 1, (width, height))
                     for y in changed:

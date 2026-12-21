@@ -377,15 +377,15 @@ AGENTS_HELP = (
         ("P", "pause the shared feed, or resume it at the newest message"),
         ("[  ]", "scroll the feed one message older or newer. Scrolling back pauses it"),
         ("", "With the preview closed, the feed below the detail follows every listed chat, including "
-             "rows scrolled out of view. Each chat shows its latest message time and up to three "
-             "assistant messages, one per line. Chats follow the order in Agents."),
+             "rows scrolled out of view. Your cyan prompt moves up as replies arrive, then stays above the "
+             "latest two replies. A symbol beside the message time shows ongoing work."),
         ("", "The highlighted chat follows the Agents selection. Enter and n act on that chat. "
              "Pausing keeps the feed in place while you move through Agents."),
         ("", "The inline view shows up to three messages under each working chat in the flat list. "
              "The tree shows the feed instead. An open preview takes the space first, and a short pane "
              "drops the activity before any row or key."),
-        ("", "Activity omits prompts, tools and automatic status markers. Anyone who can see your "
-             "screen can read replies. Press V until activity is off to hide them."),
+        ("", "Activity omits tools and automatic status markers. Anyone who can see your "
+             "screen can read prompts and replies. Press V until activity is off to hide them."),
     )),
     ("What Enter does", (
         ("", "↵ split opens a pane beside the dashboard and n opens the popup. ↵ jump opens the original pane or a popup. A chat without a pane offers y/n to fork or resume it."),
@@ -3547,6 +3547,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     selected_page = row_page(pages, page, selected, rows)
     activity_view = activity.view(repo_view) if activity is not None and failure_scroll is None else "off"
     feed_rows = pages.get("agent_rows", pages["agents"]) if activity_view == "feed" else ()
+    feed_rows = [row for row in feed_rows if row.get("section") != "repo_group"]
     has_feed = activity_view == "feed" and bool(activity.listed({row["key"] for row in feed_rows}))
     hint_view = activity_view if has_feed or activity_view == "inline" else "off"
 
@@ -3655,7 +3656,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     if activity is not None:
         activity.ready = feeding
         activity.shown = False
-        if feeding and has_feed and selected_page in ("agents", "repo_group"):
+        if feeding and feed_rows and selected_page in ("agents", "repo_group"):
             # All chats share a baseline. An unattached chat may have a prompt and a reply.
             has_turns = any(not item.get("tmux") and item.get("section") != "repo_group" for item in feed_rows)
             reserve = 3 if has_turns else 2
@@ -4044,14 +4045,14 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         lines = (footer_lines(1 + int(two_rows), can_preview) if failure_scroll is None else []) or [keys]
         for y, line in enumerate(lines, end + reserved - len(lines)):
             put(y, 0, line, muted)
-        if message:
-            # A message keeps the pane's last line, under the detail or preview.
-            put(height - 1, 0, message, ink)
     if feeding and content:
         focus = rows[selected] if selected_page == "agents" else None
         activity.shown = paint_feed(put, end + reserved + 1 + (feed_detail or len(content)), height - int(bool(footer and message)),
                                     width, activity, feed_rows, palette, focus=focus,
                                     records=records, pages=pages, can_preview=can_preview)
+    if footer and message:
+        # A message keeps the pane's last line, under the detail or preview.
+        put(height - 1, 0, message, ink)
     if preview is not None:
         top = height - preview_height
         geometry = (top, height, width) if preview_height else None
@@ -4737,6 +4738,7 @@ ACTIVITY_MESSAGES = {"feed": "Activity: shared feed", "inline": "Activity: messa
 ACTIVITY_HINT = "V:activity"
 # Lines a selected chat's detail keeps above the shared feed or below inline steps.
 ACTIVITY_DETAIL_LINES = 4
+FEED_CHAT_HEIGHT = 1 + ACTIVITY_LINES
 ACTIVITY_LABEL_CELLS = 16
 # Below this many cells a feed line leaves out its time.
 ACTIVITY_CLOCK_ROOM = 32
@@ -4753,6 +4755,10 @@ def read_activity(rows, records):
             return collect(rows, records, text_only=True)
         except (OSError, subprocess.SubprocessError):
             return None
+
+
+def feed_chat_height(messages):
+    return FEED_CHAT_HEIGHT if messages else 2
 
 
 class ActivityFeed:
@@ -4783,7 +4789,7 @@ class ActivityFeed:
 
     def take(self, events):
         if events is not None:
-            self.events = [e for e in events if e["kind"] == "text" and e["text"].strip()]
+            self.events = [e for e in events if e["kind"] in ("text", "prompt") and e["text"].strip()]
 
     @property
     def paused(self):
@@ -4808,32 +4814,40 @@ class ActivityFeed:
         """Follow Agents order, keeping the selected group in view with minimal scrolling."""
         events = self.listed(members)
         self.total = len(events)
-        # Clamp at the oldest page. A second message adds a heading above the pair.
+        # Clamp at the oldest page without counting blank slots as history.
         counts = Counter()
-        room = max(1, capacity)
+        page_size = max(1, capacity // FEED_CHAT_HEIGHT)
+        lines = min(ACTIVITY_LINES, max(1, capacity - 1))
         self.capacity = 0
         for event in events:
             key = event["key"]
-            cost = 2 if counts[key] == 1 else 1
-            if room < cost or counts[key] == ACTIVITY_LINES:
+            if key not in counts and len(counts) == page_size:
                 break
-            room -= cost
+            if counts[key] == lines or (counts[key] and event["kind"] == "prompt"):
+                break
             counts[key] += 1
             self.capacity += 1
         self.back = max(0, min(self.back, self.total - self.capacity))
         groups = {}
+        prompted = set()
         for event in reversed(events[:self.total - self.back]):
-            messages = groups.setdefault(event["key"], [])
-            if len(messages) < ACTIVITY_LINES:
+            key = event["key"]
+            messages = groups.setdefault(key, [])
+            if event["kind"] == "prompt":
+                if key in prompted:
+                    continue
+                prompted.add(key)
+                # Pin just the latest prompt. Older replies fill any space above it.
+                del messages[ACTIVITY_LINES - 1:]
+                messages.append(event)
+            elif len(messages) < ACTIVITY_LINES:
                 messages.append(event)
         if not self.paused or not self.order:
             self.order = list(members)
-        keys = [key for key in self.order if key in groups]
-        # A single message shares its heading. Longer groups need a separate row.
-        heights = [len(groups[key]) + int(len(groups[key]) > 1) for key in keys]
+        keys = [key for key in self.order if key in members and (not self.back or key in groups)]
+        heights = [feed_chat_height(groups.get(key)) for key in keys]
         start = min(self.start, max(0, len(keys) - 1))
         if self.back:
-            # Scrolling history follows the message at the cutoff, not the cursor above.
             focus = next(iter(groups), None)
         elif self.paused:
             focus = None
@@ -4852,12 +4866,16 @@ class ActivityFeed:
             self.start = start
         visible = {}
         for key in keys[start:]:
-            if capacity <= 0:
+            messages = groups.get(key, [])
+            height = feed_chat_height(messages)
+            if visible and height > capacity:
                 break
-            messages = groups[key]
-            count = min(len(messages), max(1, capacity - 1))
-            visible[key] = messages[:count][::-1]
-            capacity -= count + (count > 1)
+            capacity -= height
+            count = min(len(messages), lines)
+            if count == 2 and messages[-1]["kind"] == "prompt":
+                visible[key] = [messages[-1], messages[0]]
+            else:
+                visible[key] = messages[:count][::-1]
         return visible, self.back
 
 
@@ -4887,7 +4905,11 @@ def row_ink(row, palette):
     return curses.A_DIM if row.get("listening") is False else attachment_ink(row.get("preview"), palette)
 
 
-def feed_line(event, label, label_cells, room, hints=()):
+def message_line(event):
+    return "Prompt: " + event["text"] if event["kind"] == "prompt" else event["text"]
+
+
+def feed_line(event, label, label_cells, room, hints=(), live=""):
     """(x, text, part) for a feed line's time, chat label and summary, within `room` cells.
 
     The label gives way before the summary, and the time goes in a narrow pane."""
@@ -4897,12 +4919,15 @@ def feed_line(event, label, label_cells, room, hints=()):
     if label_cells >= 3 and label:
         parts.append((x, fit(label, label_cells), "label"))
         x += label_cells + 2
-    if room >= ACTIVITY_CLOCK_ROOM:
+    if room >= ACTIVITY_CLOCK_ROOM and "at" in event:
         clock = activity_clock(event["at"])
         parts.append((x, clock, "time"))
         x += len(clock) + 1
+        if live:
+            parts.append((x, live, "live"))
+            x += cells(live) + 1
     if room > x:
-        summary = fit(event["text"], room - x)
+        summary = fit(message_line(event), room - x)
         parts.append((x, summary, "summary"))
         # Selection must not shift or shorten the message.
         if hints:
@@ -4922,14 +4947,20 @@ def feed_heading(paused, back, width):
     return heading.ljust(width, "─")
 
 
-def paint_messages(put, y, x, room, messages):
+def message_ink(event, palette):
+    if event["kind"] == "empty":
+        return curses.A_DIM
+    return palette.get(curses.COLOR_CYAN, curses.A_BOLD) if event["kind"] == "prompt" else 0
+
+
+def paint_messages(put, y, x, room, messages, palette):
     for index, event in enumerate(messages):
         last = index == len(messages) - 1
         indent = 3 if room > 4 else 0
         if indent:
             put(y, x, "└─ " if last else "├─ ", curses.A_DIM)
         if room > indent:
-            put(y, x + indent, fit(event["text"], room - indent), 0)
+            put(y, x + indent, fit(message_line(event), room - indent), message_ink(event, palette))
         y += 1
     return y
 
@@ -4968,24 +4999,43 @@ def paint_feed(put, top, bottom, width, activity, chats, palette, *, focus=None,
             ink |= curses.A_BOLD | curses.A_REVERSE
             if x:
                 put(y, 0, "›", curses.A_BOLD)
-        if len(messages) == 1:
-            # A single update fits beside its chat without spending a row on a heading.
-            styles = {"time": curses.A_DIM, "label": ink, "hint": curses.A_DIM, "summary": 0}
-            for offset, text, part in feed_line(messages[0], label, cells(label), room, hints):
+        live = ""
+        live_ink = 0
+        if not activity.paused and not (pages or {}).get("stale_panes") and row.get("status") in ACTIVE_ACTIVITY:
+            state, symbol, color = STATES[row["status"]]
+            live = f"{symbol} {state}" if room >= 64 else symbol
+            live_ink = palette.get(color, 0) | curses.A_BOLD
+        height = min(feed_chat_height(messages), bottom - y)
+        if not messages:
+            filler = "No recent messages"
+            if row.get("tmux"):
+                filler = "Waiting for first message…" if row.get("status") in ACTIVE_ACTIVITY else "Waiting for first prompt…"
+            messages = [dict(kind="empty", text=filler)]
+        if height == 1 or (len(messages) == 1 and messages[0]["kind"] == "text"):
+            # Keep a lone reply beside the name, reserving the same space below it.
+            styles = {"time": curses.A_DIM, "live": live_ink, "label": ink, "hint": curses.A_DIM,
+                      "summary": message_ink(messages[0], palette)}
+            for offset, text, part in feed_line(messages[0], label, cells(label), room, hints, live):
                 put(y, x + offset, text, styles[part])
-            y += 1
+            y += height
             continue
-        clock = activity_clock(messages[-1]["at"]) if room >= ACTIVITY_CLOCK_ROOM else ""
-        name = fit(label, room - len(clock) - (2 if clock else 0))
+        clock = activity_clock(messages[-1]["at"]) if room >= ACTIVITY_CLOCK_ROOM and "at" in messages[-1] else ""
+        if room < ACTIVITY_CLOCK_ROOM:
+            live = ""
+        name = fit(label, room - (len(clock) + 2 if clock else 0) - (cells(live) + 1 if live else 0))
         put(y, x, name, ink)
         end = x + cells(name)
         if clock:
             put(y, end + 2, clock, curses.A_DIM)
             end += 2 + len(clock)
+        if live:
+            put(y, end + 1, live, live_ink)
+            end += 1 + cells(live)
         hint = fullest_footer(width - end - 3, *hints, "")
         if hint:
             put(y, end + 2, hint, curses.A_DIM)
-        y = paint_messages(put, y + 1, 0, width - 1, messages)
+        paint_messages(put, y + 1, 0, width - 1, messages, palette)
+        y += height
     return True
 
 
@@ -4995,7 +5045,7 @@ def paint_inline(put, y, x, width, events, palette):
     if events and room >= ACTIVITY_CLOCK_ROOM:
         put(y + len(events) - 1, x + room - 8, activity_clock(events[-1]["at"]), curses.A_DIM)
         room -= 10
-    return paint_messages(put, y, x, room, events)
+    return paint_messages(put, y, x, room, events, palette)
 
 
 def inline_activity(activity, rows, layout, chats, is_chat, budget):
@@ -5003,7 +5053,7 @@ def inline_activity(activity, rows, layout, chats, is_chat, budget):
     working = {rows[i]["key"]: i for i in layout if isinstance(i, int) and is_chat(i)
                and rows[i].get("status") in ACTIVE_ACTIVITY}
     members = {row["key"] for row in chats}
-    events = [event for event in activity.events if event["key"] in members]
+    events = [event for event in activity.events if event["key"] in members and event["kind"] == "text"]
     return {working[key]: steps for key, steps in inline_steps(events, list(working), budget).items()}
 
 

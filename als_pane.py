@@ -1383,6 +1383,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     selected_page = row_page(pages, page, selected, rows)
     activity_view = activity.view(repo_view) if activity is not None and failure_scroll is None else "off"
     feed_rows = pages.get("agent_rows", pages["agents"]) if activity_view == "feed" else ()
+    feed_rows = [row for row in feed_rows if row.get("section") != "repo_group"]
     has_feed = activity_view == "feed" and bool(activity.listed({row["key"] for row in feed_rows}))
     hint_view = activity_view if has_feed or activity_view == "inline" else "off"
 
@@ -1491,7 +1492,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     if activity is not None:
         activity.ready = feeding
         activity.shown = False
-        if feeding and has_feed and selected_page in ("agents", "repo_group"):
+        if feeding and feed_rows and selected_page in ("agents", "repo_group"):
             # All chats share a baseline. An unattached chat may have a prompt and a reply.
             has_turns = any(not item.get("tmux") and item.get("section") != "repo_group" for item in feed_rows)
             reserve = 3 if has_turns else 2
@@ -1880,14 +1881,14 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         lines = (footer_lines(1 + int(two_rows), can_preview) if failure_scroll is None else []) or [keys]
         for y, line in enumerate(lines, end + reserved - len(lines)):
             put(y, 0, line, muted)
-        if message:
-            # A message keeps the pane's last line, under the detail or preview.
-            put(height - 1, 0, message, ink)
     if feeding and content:
         focus = rows[selected] if selected_page == "agents" else None
         activity.shown = paint_feed(put, end + reserved + 1 + (feed_detail or len(content)), height - int(bool(footer and message)),
                                     width, activity, feed_rows, palette, focus=focus,
                                     records=records, pages=pages, can_preview=can_preview)
+    if footer and message:
+        # A message keeps the pane's last line, under the detail or preview.
+        put(height - 1, 0, message, ink)
     if preview is not None:
         top = height - preview_height
         geometry = (top, height, width) if preview_height else None

@@ -171,16 +171,25 @@ With the preview closed, Agents uses the space below the selected row's detail
 for an **Activity** feed. It follows every chat Agents lists, including rows
 scrolled out of view, and leaves out chats that `u` hides and the Autometta
 section. Each chat appears once with the local time of its latest
-assistant message. Up to three messages appear below the name, oldest first.
-A single message fits beside the name. Chats follow the order in Agents,
+message. A live status beside the time (such as `● working`) follows
+Agents between replies. It disappears when the feed is paused or the pane
+list is stale.
+A new prompt appears in cyan below the last two replies. Each new reply
+moves the prompt up one line until it reaches the top. It stays there
+above the latest two replies until you send another prompt.
+If no prompt is available in the recent transcript, up to three replies appear.
+The feed stays in memory and reads existing transcripts without saving a copy.
+A new chat shows just “Waiting for first prompt…” below its heading.
+Once messages arrive, the chat reserves three lines and leaves unused lines blank.
+A lone reply with no prompt fits beside the name. Chats follow the order in Agents,
 including the repo tree. Folding a repo hides its chats from the feed.
-Tool calls, prompts and automatic status markers stay out of the feed.
+Tool calls and automatic status markers stay out of the feed.
 
 As you move through Agents, the feed brings the selected chat into view
 and highlights its name beside `›`. Messages stay aligned as you move.
-Hints for `Enter` and `n` appear beside the time or, for a single message,
+Hints for `Enter` and `n` appear beside the time or, for a lone reply,
 after the text if space permits. Pausing keeps the feed in place while you
-move the selection. A chat without recent messages has no entry to highlight.
+move the selection.
 
 The feed stays in place as you move between chats. When a chat has no live
 pane, its last prompt and reply get one line each. Turn Activity off with
@@ -194,7 +203,7 @@ list stays visible until the next successful refresh.
 | `P` | Pause the feed, or resume it at the newest message. A paused feed says so in its heading. |
 | `[` `]` | Scroll the feed one message older or newer. Scrolling back pauses it. |
 
-The inline view puts up to three messages under each working chat in the
+The inline view puts up to three replies under each working chat in the
 flat list, oldest first, and leaves idle chats on one line. Inline messages cannot
 be selected or clicked. The repo tree shows the feed instead and returns to
 inline messages when you switch back to flat. An open preview takes the space
