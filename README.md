@@ -177,9 +177,10 @@ including the repo tree. Folding a repo hides its chats from the feed.
 Tool calls, prompts and automatic status markers stay out of the feed.
 
 As you move through Agents, the feed brings the selected chat into view
-and highlights its name beside `›`. The hints beside its time show what
-`Enter` and `n` do. Pausing keeps the feed in place while you move the
-selection. A chat without recent messages has no entry to highlight.
+and highlights its name beside `›`. Messages stay aligned as you move.
+Hints for `Enter` and `n` appear beside the time or, for a single message,
+after the text if space permits. Pausing keeps the feed in place while you
+move the selection. A chat without recent messages has no entry to highlight.
 
 The feed stays in place as you move between chats. When a chat has no live
 pane, its last prompt and reply get one line each. Turn Activity off with
