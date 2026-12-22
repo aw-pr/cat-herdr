@@ -3569,7 +3569,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             can_open=bool(rows) and bool(reopen_identity(record)),
             viewer=section == "cards" and bool(card_viewer()), can_preview=can_preview,
             preview_open=preview_open, autometta_available=autometta_available, no_tmux_hint=no_tmux_hint,
-            restore_hint=restore_hint, subscription_usage=subscription_usage, jump_numbers=jump_numbers,
+            restore_hint=restore_hint, jump_numbers=jump_numbers,
             tree=(repo_view or runs_tree) if toggles else None, wide=width >= 64, activity_view=hint_view,
             chat_hint=chat)
         lines = stacked_hints(width - 1, hints, footer_rows)
@@ -4526,7 +4526,7 @@ def stacked_hints(room, hints, rows=1):
 
 
 def footer_hints(page, section, row, record, pages, *, can_open, viewer, can_preview, preview_open, autometta_available,
-                 no_tmux_hint, restore_hint, subscription_usage, jump_numbers, tree, wide=True, activity_view="off",
+                 no_tmux_hint, restore_hint, jump_numbers, tree, wide=True, activity_view="off",
                  chat_hint=""):
     """Every key that acts on the selected row, as (text, rank, short) in footer order.
 
@@ -4565,7 +4565,6 @@ def footer_hints(page, section, row, record, pages, *, can_open, viewer, can_pre
              else "", 4, "N:attach all"),
             ("- fold all, + expand live" if agents and (tree or pages.get("runs")) else "", 5, FOLD_KEYS),
             ("m:manage sessions" if agents else "m:manage", 3, "m:manage", 6), ("s:saved chats" if agents and not restore_hint else "", 3, "s:saved", 6),
-            ("U:usage" if subscription_usage is not None else "", 4, ""),
             ("1-9 node" if jump_numbers else "", 5, ""), ("Esc back" if not agents else "", 1, "Esc"),
             ("  ".join(views), 2, "/".join(view[0] for view in views), 6), ("q:quit", 1, "q", 6)]
 

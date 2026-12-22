@@ -4590,6 +4590,21 @@ class ListSpaceTests(unittest.TestCase):
                     self.assertTrue(any(y == edge and x == divider and style & curses.A_BOLD
                                         for y, x, _, style in frame["calls"]))
 
+    def test_subscription_shortcut_stays_in_help_and_out_of_the_footer(self):
+        from src.cat_herdr.subscription_usage import SubscriptionUsage
+
+        chats = chat_rows(1, ())
+        run = dict(key="run", name="demo", status="worker", section="runs")
+        pages = dict(agents=chats, runs=[run], alerts=[], failures=[])
+        for pane in PANES:
+            for page, rows in (("agents", chats + [run]), ("runs", [run])):
+                with self.subTest(module=pane.__name__, page=page):
+                    frame = list_frame(pane, rows, 0, pages, (30, 220), page=page,
+                                       subscription_usage=SubscriptionUsage())
+                    self.assertNotIn("U:usage", " ".join(footer_rows(frame)))
+                    help_rows = pane.help_rows(pane.PAGE_HELP[page], 100, True)
+                    self.assertTrue(any(row and row[0][1] == "U" for row in help_rows))
+
     def test_live_subscription_summary_reserves_its_row_on_agents_and_runs(self):
         chats = chat_rows(22, ())
         runs = [dict(key=f"r{i}", name=f"run{i}", status="worker", section="runs") for i in range(22)]

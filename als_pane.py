@@ -1407,7 +1407,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             can_open=bool(rows) and bool(reopen_identity(record)),
             viewer=section == "cards" and bool(card_viewer()), can_preview=can_preview,
             preview_open=preview_open, autometta_available=autometta_available, no_tmux_hint=no_tmux_hint,
-            restore_hint=restore_hint, subscription_usage=subscription_usage, jump_numbers=jump_numbers,
+            restore_hint=restore_hint, jump_numbers=jump_numbers,
             tree=(repo_view or runs_tree) if toggles else None, wide=width >= 64, activity_view=hint_view,
             chat_hint=chat)
         lines = stacked_hints(width - 1, hints, footer_rows)
