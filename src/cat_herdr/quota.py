@@ -124,7 +124,7 @@ def quota_palette(first):
     return palette
 
 
-def coloured_bar(text, used, elapsed, fill, palette):
+def coloured_bar(text, used, elapsed, fill, palette, dim=0):
     """A block can split a space into two colours, but cannot share a cell with a digit."""
     gap = OVER if used > elapsed else UNDER
 
@@ -151,7 +151,8 @@ def coloured_bar(text, used, elapsed, fill, palette):
             char, colours = BLOCKS[right], (fill if left >= right - left else gap, PLATE)
         else:
             colours = (231, fill if left >= 4 else gap if right >= 4 else PLATE)
-        style = palette[colours]
+        # Dimming a fractional block blends its foreground fill into the pace band.
+        style = palette[colours] | (dim if colours[0] == 231 else 0)
         if spans and spans[-1][1] == style:
             spans[-1] = (spans[-1][0] + char, style)
         else:
@@ -169,10 +170,10 @@ def bar_spans(window, palette, now, dim=0, cells=BAR_CELLS, countdown=True):
     text = label.center(cells)[:cells]
     if (231, PLATE) in palette:
         fill = RED if shown >= 90 else ORANGE if shown >= 70 else BLUE
-        body = coloured_bar(text, used, elapsed, fill, palette)
+        body = coloured_bar(text, used, elapsed, fill, palette, dim)
     else:
-        body = basic_bar(text, used, elapsed, shown, palette)
-    return [("▕", dim), *((part, style | dim) for part, style in body), ("▏", dim)]
+        body = [(part, style | dim) for part, style in basic_bar(text, used, elapsed, shown, palette)]
+    return [("▕", dim), *body, ("▏", dim)]
 
 
 def basic_bar(text, used, elapsed, shown, palette):

@@ -179,6 +179,14 @@ class QuotaStrip(unittest.TestCase):
                 spans = self.header(width, palette) or []
                 self.assertLessEqual(sum(len(t) for t, _ in spans), width)
 
+    def test_stale_quota_dims_labels_without_blending_fractional_pace_colours(self):
+        palette = {(231, 235): 1, (231, 25): 2, (25, 88): 3, (231, 88): 4, (88, 235): 5}
+        window = quota.QuotaWindow("Fable", 28, NOW + 5 * DAY + 6 * HOUR + 40 * 60, True)
+        spans = quota.bar_spans(window, palette, NOW, dim=DIM, cells=36, countdown=False)
+        self.assertIn(("▉", palette[25, 88]), spans)
+        self.assertIn(("▏", palette[88, 235]), spans)
+        self.assertTrue(next(style for part, style in spans if "28%" in part) & DIM)
+
     def test_digit_at_pace_boundary_survives_with_a_visible_gap(self):
         palette = {(231, bg): bg for bg in (25, 65, 235)}
         spans = quota.coloured_bar(" 25% 2d 2h  ", .25, .28, 25, palette)
