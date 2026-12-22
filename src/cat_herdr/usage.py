@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import NamedTuple, Optional
 
 from .als_runs import EFFORT_TAGS, seat_label
-from .native import claude_context_left, claude_model, model_observation, published_identity
+from .native import claude_context_left, claude_model, identifier, model_observation, published_identity
 
 
 NO_MODEL = ("", None)
@@ -84,7 +84,9 @@ def codex_readings(stream):
             continue
         kind = record.get("type")
         if kind == "turn_context" and line.endswith(b"\n"):
-            model = model_observation(payload.get("model"), payload.get("effort"))
+            observed = model_observation(payload.get("model"), payload.get("effort"))
+            if observed[0]:
+                model = observed
         if kind != "event_msg" or payload.get("type") != "token_count":
             continue
         info = payload.get("info")
@@ -183,8 +185,20 @@ def session_log(source, sid):
     return Usage(), NO_MODEL
 
 
-def session_usage(record):
+def transcript_identity(record):
+    """The chat whose transcript describes this record, for display only.
+
+    A restored Codex chat has no live hook, so it must never be bound or acted on through this identity.
+    """
     identity = published_identity(record)
+    if identity is None and record.get("source") == "codex":
+        sid = identifier(record.get("restored_session_id"))
+        return ("codex", sid) if sid else None
+    return identity
+
+
+def session_usage(record):
+    identity = transcript_identity(record)
     if not identity or identity[0] not in ("cc", "codex"):
         return Usage()
     source, sid = identity
@@ -206,7 +220,7 @@ def chat_effort(provider, sid):
 
 
 def session_model(record):
-    identity = published_identity(record)
+    identity = transcript_identity(record)
     if not identity or identity[0] not in ("cc", "codex"):
         return ""
     source, sid = identity

@@ -9,13 +9,15 @@ from unittest.mock import patch
 
 if __package__:
     from . import _isolated_environment  # noqa: F401
+    from .test_agents_feed import Screen, feed
 else:
     import _isolated_environment  # noqa: F401
+    from test_agents_feed import Screen, feed
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import als_pane
-from src.cat_herdr import activity, saved, als_pane as packaged_pane
-from src.cat_herdr.usage import log_path
+from src.cat_herdr import activity, native as native_hooks, saved, als_pane as packaged_pane
+from src.cat_herdr.usage import Usage, log_path, session_model, session_usage
 
 CLAUDE_ONE = "1a1a1a1a-1111-4111-8111-111111111111"
 CLAUDE_TWO = "1b1b1b1b-1111-4111-8111-111111111111"
@@ -35,6 +37,15 @@ def claude_text(second, text, fraction="", **message):
 def codex_text(second, text, fraction=""):
     return line(second, fraction, type="response_item", payload=dict(
         type="message", role="assistant", content=[dict(type="output_text", text=text)]))
+
+
+def codex_turn(second, **payload):
+    return line(second, type="turn_context", payload=payload)
+
+
+def codex_tokens(second, total):
+    return line(second, type="event_msg", payload=dict(type="token_count", info=dict(
+        total_token_usage=dict(total_tokens=total))))
 
 
 def row(key, **tmux):
@@ -71,7 +82,7 @@ class ChatActivityCase(unittest.TestCase):
         return path
 
 
-class CodexPaneActivity(ChatActivityCase):
+class CodexPaneCase(ChatActivityCase):
     def snapshot(self, pane, panes, native=(), published=(), details=None):
         with patch.object(pane, "agent_panes", return_value=panes), \
              patch.object(pane, "cctop_sessions", return_value=(published, "")), \
@@ -85,6 +96,8 @@ class CodexPaneActivity(ChatActivityCase):
         return dict(key=key, name=key, address=key, source="codex", pane="%" + key,
                     pid=123, socket="server", tty="tty", args=["codex", "resume", sid])
 
+
+class CodexPaneActivity(CodexPaneCase):
     def test_server_hook_without_coordinates_supplies_age_on_the_exact_resumed_pane(self):
         native = dict(provider="codex", sid=CODEX_ONE, label="working", pane="", socket="", pid=0,
                       activity="2026-12-20T10:00:23Z")
@@ -135,6 +148,265 @@ class CodexPaneActivity(ChatActivityCase):
             records["claude"] = dict(source="cc", last_activity="2026-12-20T10:00:05Z")
             ordered = pane.agent_list(pane.prepare_agents(rows, records), False)
             self.assertEqual([r["key"] for r in ordered], ["busy", "waiting", "2", "claude", "1", "unknown"])
+
+
+class RestoredCodexPane(CodexPaneCase):
+    """A Codex pane reopened on a thread whose native record still says ended."""
+
+    PANES = (als_pane, packaged_pane)
+    TRANSCRIPT = codex_turn(1, model="gpt-6.3-astra", effort="high") + codex_tokens(2, 12345) + codex_text(3, "Done")
+    AGE = "2026-12-20T10:00:03+00:00"
+
+    def setUp(self):
+        super().setUp()
+        self.marks.return_value = {"%1": f"codex:{CODEX_ONE}"}
+
+    def ended(self, sid=CODEX_ONE, label="ended"):
+        return dict(provider="codex", sid=sid, label=label, pane="", socket="", pid=0, activity="2026-12-20T10:09:00Z")
+
+    def readings(self, records, key="1"):
+        record = records[key]
+        return session_model(record), session_usage(record).total, record.get("last_activity")
+
+    def assert_no_fallback(self, panes=None, natives=None):
+        panes = [self.pane("1", CODEX_ONE)] if panes is None else panes
+        for pane in self.PANES:
+            rows, records = self.snapshot(pane, panes, [self.ended()] if natives is None else natives)
+            self.assertEqual(sorted(r["key"] for r in rows if r["tmux"]), sorted(p["key"] for p in panes))
+            for target in panes:
+                self.assertEqual(self.readings(records, target["key"]), ("", None, None))
+                self.assertNotIn("restored_session_id", records[target["key"]])
+
+    def test_a_restored_pane_shows_its_transcript_without_reviving_the_session(self):
+        self.codex(CODEX_ONE, self.TRANSCRIPT)
+        for pane in self.PANES:
+            target = self.pane("1", CODEX_ONE)
+            rows, records = self.snapshot(pane, [target], [self.ended()])
+            self.assertEqual([(r["key"], r["name"], r["status"]) for r in rows], [("1", "1", "idle")])
+            self.assertIs(rows[0]["tmux"], target)
+            self.assertEqual(self.readings(records), ("GPT-6.3 Astra H", 12345, self.AGE))
+            self.assertEqual(list(records), ["1"])
+            self.assertNotIn("harness_session_id", records["1"])
+            self.assertIsNone(native_hooks.published_identity(records["1"]))
+            self.assertIsNone(packaged_pane.reopen_identity(records["1"]))
+
+    def test_effort_follows_the_latest_valid_turn(self):
+        first = codex_turn(1, model="gpt-6.3-astra", effort="high")
+        for later, expected in (
+            (codex_turn(2, model="gpt-6.1-sol", effort="low"), "GPT-6.1 Sol L"),
+            (codex_turn(2, model="gpt-6.3-astra", effort="turbo"), "GPT-6.3 Astra"),
+            (codex_turn(2, model="gpt-6.3-astra"), "GPT-6.3 Astra"),
+            (codex_turn(2, model=7, effort="low"), "GPT-6.3 Astra H"),
+            (codex_turn(2, effort="low"), "GPT-6.3 Astra H"),
+            (codex_turn(2, model="gpt-6.1-sol", effort="low").rstrip(), "GPT-6.3 Astra H"),
+        ):
+            with self.subTest(later=later):
+                self.codex(CODEX_ONE, first + later)
+                for pane in self.PANES:
+                    _, records = self.snapshot(pane, [self.pane("1", CODEX_ONE)], [self.ended()])
+                    self.assertEqual(self.readings(records), (expected, None, None))
+
+    def test_a_malformed_turn_after_a_long_log_keeps_the_last_valid_one(self):
+        self.codex(CODEX_ONE, self.TRANSCRIPT + codex_text(4, "x" * 70000) + codex_turn(5, model="")
+                   + codex_tokens(6, 20000))
+        for pane in self.PANES:
+            _, records = self.snapshot(pane, [self.pane("1", CODEX_ONE)], [self.ended()])
+            self.assertEqual(self.readings(records)[:2], ("GPT-6.3 Astra H", 20000))
+
+    def test_missing_and_partial_logs_show_only_known_values(self):
+        target = self.pane("1", CODEX_ONE)
+        # A model named on the command line is not an observation of the chat.
+        target["args"] = ["codex", "resume", "--model", "gpt-6.1-sol", CODEX_ONE]
+        for text, expected in (
+            (None, ("", None, None)),
+            ("", ("", None, None)),
+            ("not json\n[1]\n", ("", None, None)),
+            (codex_tokens(2, 12345), ("", 12345, None)),
+            (codex_text(3, "Done"), ("", None, self.AGE)),
+            (codex_text(3, "Done") + codex_text(9, "Unfinished").rstrip(), ("", None, self.AGE)),
+        ):
+            with self.subTest(text=text):
+                if text is not None:
+                    self.codex(CODEX_ONE, text)
+                for pane in self.PANES:
+                    rows, records = self.snapshot(pane, [target], [self.ended()])
+                    self.assertEqual(self.readings(records), expected)
+                    self.assertEqual([(r["key"], r["status"]) for r in rows], [("1", "idle")])
+
+    def test_missing_mismatched_and_malformed_evidence_gets_no_fallback(self):
+        for sid in (CODEX_ONE, CODEX_TWO):
+            self.codex(sid, self.TRANSCRIPT)
+        good = {"%1": f"codex:{CODEX_ONE}"}
+        resumed = ["codex", "resume", CODEX_ONE]
+        for marks, args in (
+            ({}, resumed), ({"%2": f"codex:{CODEX_ONE}"}, resumed), ({"%1": f"codex:{CODEX_TWO}"}, resumed),
+            ({"%1": f"claude:{CODEX_ONE}"}, resumed), ({"%1": CODEX_ONE}, resumed), ({"%1": "codex:"}, resumed),
+            ({"%1": "codex:*"}, resumed), ({"%1": f"codex:{CODEX_ONE}:x"}, resumed),
+            (good, ["codex"]), (good, None), (good, ["codex", "resume"]), (good, ["codex", "resume", "--last"]),
+            (good, ["codex", "resume", CODEX_ONE[:-1]]), (good, ["codex", "resume", "*"]),
+            (good, ["codex", "fork", CODEX_ONE]), (good, ["codex", "resume", CODEX_TWO]),
+        ):
+            with self.subTest(marks=marks, args=args):
+                self.marks.return_value = marks
+                self.assert_no_fallback([dict(self.pane("1", CODEX_ONE), args=args)],
+                                        [self.ended(), self.ended(CODEX_TWO)])
+
+    def test_a_thread_named_by_two_live_panes_gets_no_fallback(self):
+        self.codex(CODEX_ONE, self.TRANSCRIPT)
+        mark = f"codex:{CODEX_ONE}"
+        first, second = self.pane("1", CODEX_ONE), self.pane("2", CODEX_ONE)
+        for marks, other in (
+            ({"%1": mark, "%2": mark}, second),
+            ({"%1": mark}, second),
+            ({"%1": mark, "%2": mark}, dict(second, args=["codex"])),
+            ({"%1": mark, "%2": mark}, dict(second, args=["codex", "resume", CODEX_TWO])),
+        ):
+            with self.subTest(marks=marks, args=other["args"]):
+                self.marks.return_value = marks
+                self.assert_no_fallback([first, other])
+
+    def test_detached_duplicate_and_other_providers_native_records_get_no_fallback(self):
+        self.codex(CODEX_ONE, self.TRANSCRIPT)
+        for natives in ([self.ended(label="detached")], [self.ended(), self.ended(label="detached")],
+                        [self.ended(), self.ended()]):
+            with self.subTest(natives=natives):
+                self.assert_no_fallback(natives=natives)
+        # With no Codex record at all the existing binding applies, not the restored one.
+        for pane in self.PANES:
+            _, records = self.snapshot(pane, [self.pane("1", CODEX_ONE)], [dict(self.ended(), provider="pi")])
+            self.assertEqual(records["1"].get("harness_session_id"), CODEX_ONE)
+            self.assertNotIn("restored_session_id", records["1"])
+
+    def test_publisher_records_keep_their_exclusions(self):
+        self.codex(CODEX_ONE, self.TRANSCRIPT)
+        self.codex(CODEX_TWO, codex_turn(1, model="gpt-6.1-sol", effort="low"))
+        published = [dict(cctop_session_id="published", name="feed", status="idle")]
+        record = dict(source="codex", harness_session_id=CODEX_ONE)
+        for pane in self.PANES:
+            rows, records = self.snapshot(pane, [self.pane("1", CODEX_ONE)], [self.ended()], published,
+                                          {"published": dict(record, ended_at="2026-12-20T10:08:00Z")})
+            self.assertEqual([r["key"] for r in rows], ["1"])
+            self.assertEqual(self.readings(records), ("", None, None))
+            self.assertNotIn("restored_session_id", records["1"])
+        here = dict(pid=123, terminal=dict(multiplexer=dict(name="tmux", socket="/server", pane_id="%1")))
+        target = dict(self.pane("1", CODEX_ONE), socket="/server")
+        for claimed, model in ((dict(record, **here, harness_session_id=CODEX_TWO), "GPT-6.1 Sol L"),
+                               (dict(source="codex", **here), "")):
+            with self.subTest(claimed=claimed):
+                for pane in self.PANES:
+                    rows, records = self.snapshot(pane, [target], [self.ended()], published, {"published": claimed})
+                    self.assertEqual([r["key"] for r in rows], ["1"])
+                    self.assertNotIn("restored_session_id", records["1"])
+                    self.assertEqual(session_model(records["1"]), model)
+
+    def test_a_thread_published_on_another_pane_or_twice_gets_no_fallback(self):
+        self.codex(CODEX_ONE, self.TRANSCRIPT)
+        record = dict(source="codex", harness_session_id=CODEX_ONE)
+        elsewhere = dict(pid=123, terminal=dict(multiplexer=dict(name="tmux", socket="/server", pane_id="%2")))
+        panes = [dict(self.pane(key, CODEX_ONE), socket="/server", title="", cwd="") for key in ("1", "2")]
+        panes[1]["args"] = ["codex"]
+        for targets, claims in ((panes, [dict(record, **elsewhere)]), (panes[:1], [record, record])):
+            with self.subTest(claims=claims):
+                names = [f"published-{number}" for number in range(len(claims))]
+                published = [dict(cctop_session_id=name, name=name, status="idle") for name in names]
+                for pane in self.PANES:
+                    details = {name: dict(claim) for name, claim in zip(names, claims)}
+                    rows, records = self.snapshot(pane, targets, [self.ended()], published, details)
+                    self.assertEqual([r["key"] for r in rows], ["1"])
+                    self.assertEqual(self.readings(records), ("", None, None))
+                    self.assertNotIn("restored_session_id", records["1"])
+
+    def test_a_loose_publisher_record_of_the_same_thread_leaves_one_row_on_the_pane(self):
+        self.codex(CODEX_ONE, self.TRANSCRIPT)
+        published = [dict(cctop_session_id="published", name="feed", status="working")]
+        details = {"published": dict(source="codex", harness_session_id=CODEX_ONE,
+                                     last_activity="2026-12-20T10:08:00Z")}
+        for pane in self.PANES:
+            target = dict(self.pane("1", CODEX_ONE), title="", cwd="")
+            rows, records = self.snapshot(pane, [target], [self.ended()], published, details)
+            self.assertEqual([(r["key"], r["status"]) for r in rows], [("1", "idle")])
+            self.assertIs(rows[0]["tmux"], target)
+            self.assertEqual(self.readings(records), ("GPT-6.3 Astra H", 12345, self.AGE))
+
+    def test_a_real_resume_takes_over_from_the_fallback_and_the_store_is_only_read(self):
+        self.codex(CODEX_ONE, self.TRANSCRIPT)
+        with patch.dict(os.environ, XDG_STATE_HOME=str(self.home / "state")):
+            def hook(name, **extra):
+                native_hooks.ingest("codex", dict(session_id=CODEX_ONE, hook_event_name=name, **extra))
+
+            for pane in self.PANES:
+                hook("SessionStart", source="resume")
+                hook("SessionEnd")
+                before = native_hooks.db_path().read_bytes()
+                target = self.pane("1", CODEX_ONE)
+                rows, records = self.snapshot(pane, [target], native_hooks.snapshots())
+                self.assertEqual(records["1"]["restored_session_id"], CODEX_ONE)
+                self.assertEqual(self.readings(records), ("GPT-6.3 Astra H", 12345, self.AGE))
+                self.assertEqual(native_hooks.db_path().read_bytes(), before)
+                self.assertEqual([item["label"] for item in native_hooks.snapshots()], ["ended"])
+
+                hook("SessionStart", source="resume")
+                hook("UserPromptSubmit")
+                live = native_hooks.snapshots()
+                rows, records = self.snapshot(pane, [target], live)
+                self.assertEqual([(r["key"], r["status"]) for r in rows], [("1", "working")])
+                self.assertIs(rows[0]["tmux"], target)
+                self.assertEqual(records["1"]["harness_session_id"], CODEX_ONE)
+                self.assertNotIn("restored_session_id", records["1"])
+                self.assertEqual(self.readings(records), ("GPT-6.3 Astra H", 12345, live[0]["activity"]))
+
+    def test_a_published_identity_outranks_a_restored_one(self):
+        self.codex(CODEX_ONE, self.TRANSCRIPT)
+        record = dict(source="codex", harness_session_id=CODEX_TWO, restored_session_id=CODEX_ONE)
+        self.assertEqual((session_model(record), session_usage(record)), ("", Usage()))
+        for source, sid in (("cc", CODEX_ONE), ("codex", "*"), ("codex", 7)):
+            record = dict(source=source, restored_session_id=sid)
+            self.assertEqual((session_model(record), session_usage(record)), ("", Usage()))
+
+    def test_age_and_usage_follow_later_transcript_records(self):
+        path = self.codex(CODEX_ONE, self.TRANSCRIPT)
+        for pane in self.PANES:
+            path.write_text(self.TRANSCRIPT)
+            for text, expected in (("", (12345, self.AGE)),
+                                   (codex_tokens(30, 45678) + codex_text(31, "More"),
+                                    (45678, "2026-12-20T10:00:31+00:00"))):
+                with path.open("a") as stream:
+                    stream.write(text)
+                _, records = self.snapshot(pane, [self.pane("1", CODEX_ONE)], [self.ended()])
+                self.assertEqual(self.readings(records)[1:], expected)
+
+    def test_marks_are_read_only_for_an_ended_thread_on_a_command_line(self):
+        for natives, reads in (([], 0), ([self.ended(CODEX_TWO)], 0), ([self.ended(label="working")], 0),
+                               ([self.ended()], 1)):
+            with self.subTest(natives=natives):
+                self.marks.reset_mock()
+                self.snapshot(packaged_pane, [self.pane("1", CODEX_ONE)], natives)
+                self.assertEqual(self.marks.call_count, reads)
+
+    def test_the_row_reads_the_same_with_chat_lines_on_and_off(self):
+        self.codex(CODEX_ONE, self.TRANSCRIPT)
+        for pane in self.PANES:
+            rows, records = self.snapshot(pane, [self.pane("1", CODEX_ONE), dict(self.pane("2", ""), args=["codex"])],
+                                          [self.ended()])
+            rows[0]["name"] = "restored"
+            events = pane.read_activity(rows, records)
+            self.assertEqual(shown(events), [("1", "text", "Done")])
+            pages = dict(agents=rows, runs=[], alerts=[], failures=[])
+            drawn = {}
+            for chat_lines in (False, True):
+                activity_feed = feed(pane, events)
+                if chat_lines:
+                    activity_feed.toggle_chat()
+                screen = Screen(30, 140)
+                with patch.object(pane, "paint_window", return_value={}):
+                    hits, _, _ = pane.draw(screen, rows, 0, records, "", "", {}, pages, "agents", {},
+                                           autometta_available=False, activity=activity_feed)
+                self.assertEqual(sorted(set(hits.values())), [0, 1])
+                drawn[chat_lines] = screen.line(screen.row_of("restored"))
+            self.assertIn("GPT-6.3 Astra H", drawn[False])
+            self.assertIn("12k", drawn[False])
+            self.assertTrue(drawn[False].startswith("›"))
+            self.assertEqual(drawn[True], drawn[False])
 
 
 class TailBoundaryTest(ChatActivityCase):

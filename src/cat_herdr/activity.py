@@ -282,8 +282,35 @@ def identities(rows, records):
     return found
 
 
+def restored_threads(rows, native, ended_ids):
+    """{pane id: thread id} of the live Codex panes reopened on a thread whose only hook record says ended.
+
+    The resume argument and Cat Herdr's mark must name the same thread, and no other live Codex pane may name
+    it in either. The marks are read only when an ended thread is on a command line.
+    """
+    labels = defaultdict(list)
+    for item in native:
+        if item["provider"] == "codex":
+            labels[item["sid"]].append(item["label"])
+    ended = {sid for sid, found in labels.items() if found == ["ended"] and ("codex", sid) not in ended_ids}
+    panes = [row["tmux"] for row in rows]
+    resumed = [identifier(saved.resume_id(pane.get("args"))) for pane in panes]
+    if ended.isdisjoint(resumed):
+        return {}
+    marks = saved.pane_marks()
+    marked = [marks.get(pane.get("pane")) for pane in panes]
+    claims = Counter()
+    for sid, mark in zip(resumed, marked):
+        claims.update({f"codex:{sid}", mark})
+    return {pane["pane"]: sid for pane, sid, mark in zip(panes, resumed, marked)
+            if sid in ended and mark == f"codex:{sid}" and claims[mark] == 1}
+
+
 def bind_codex_panes(rows, records, native, ended_ids):
-    """Match server-side Codex hooks by thread, since they lack per-client pane coordinates."""
+    """Match server-side Codex hooks by thread, since they lack per-client pane coordinates.
+
+    A pane restored on an ended thread only gets restored_session_id, which names the transcript to display.
+    """
     candidates = [row for row in rows if row.get("tmux") and records[row["key"]].get("source") == "codex"
                   and not published_identity(records[row["key"]])]
     if not candidates:
@@ -297,10 +324,18 @@ def bind_codex_panes(rows, records, native, ended_ids):
     unavailable = ended_ids | {("codex", item["sid"]) for item in native
                                if item["provider"] == "codex" and item["label"] in ("ended", "detached")}
     counts = Counter(resolved)
+    restored = restored_threads([row for row in rows if row.get("tmux")
+                                 and records[row["key"]].get("source") == "codex"], native, ended_ids)
     for row, identity in zip(candidates, resolved):
-        if not identity or counts[identity] != 1 or identity in unavailable:
+        if not identity or counts[identity] != 1:
             continue
         matches = published.get(identity, ())
+        if identity in unavailable:
+            # merge_rows drops a single loose record of an ended thread, so it cannot compete with the pane.
+            if (restored.get(row["tmux"].get("pane")) == identity[1] and not row.get("cctop_session_id")
+                    and len(matches) <= 1 and not any(match.get("tmux") for match in matches)):
+                records[row["key"]]["restored_session_id"] = identity[1]
+            continue
         if matches:
             # A shared app-server can report its own pane instead of the client's.
             # Keep the live pane's key and jump target, and only absorb a single loose record.

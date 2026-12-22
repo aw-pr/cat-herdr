@@ -31,7 +31,7 @@ from .als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pa
 from .als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
                        run_figures, stage_models, SEAT_OF_ROLE)
 from .native import link_parents, merge_rows, pane_hints, published_identity, snapshots
-from .usage import Usage, log_path, records as transcript_records, session_model, session_usage
+from .usage import Usage, log_path, records as transcript_records, session_model, session_usage, transcript_identity
 from .config import ConfigError, Settings, config_path, dashboard_settings, load_settings, toggle_integration
 from .list_view import load_list_views, toggle_list_view
 from .subscription_usage import CLAUDE_WINDOWS, SubscriptionUsage
@@ -2644,7 +2644,7 @@ def prepare_agents(agents, records):
         row["section"] = "agents"
         record = records.get(row["key"], {})
         if row.get("tmux") and record.get("source") == "codex" and not activity_time(record.get("last_activity")):
-            identity = published_identity(record)
+            identity = transcript_identity(record)
             if not identity:
                 continue
             with ACTIVITY_LOCK:
