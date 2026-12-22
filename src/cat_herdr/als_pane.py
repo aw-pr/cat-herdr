@@ -367,7 +367,7 @@ AGENTS_HELP = (
         SUBSCRIPTION_HELP,
     )),
     ("Activity", (
-        ("c", "toggle recent messages under each agent. The branches line up under the provider, even for child chats"),
+        ("c", "toggle recent messages under each agent. Branches align with status dots and text with provider names"),
         ("V", "optionally cycle through the shared feed, working chats only, and off. Agents starts with the feed off"),
         ("P", "pause the shared feed, or resume it at the newest message"),
         ("[  ]", "scroll the feed one message older or newer. Scrolling back pauses it"),
@@ -3594,7 +3594,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         selected_usage = session_usage(records.get(rows[selected]["key"], {}))
     name_x = 13 if width >= 48 else 11 if width >= 40 else 7 if width >= 30 else 4
     chat_name_x = name_x + (2 if repo_view and width >= 20 else int(repo_view))
-    branch_x = list_row_gutter(chat_name_x - name_x, name_x, width, "")[1]
+    branch_x = list_row_gutter(chat_name_x - name_x, name_x, width, "")[0]
     window = rows[selected].get("preview") if rows else None
 
     def in_run(j):
@@ -5017,12 +5017,16 @@ def message_ink(event, palette):
     return palette.get(curses.COLOR_CYAN, curses.A_BOLD) if event["kind"] == "prompt" else 0
 
 
-def paint_messages(put, y, x, room, messages, palette):
+INLINE_BRANCHES = ("├ ", "└ ")
+FEED_BRANCHES = ("├─ ", "└─ ")
+
+
+def paint_messages(put, y, x, room, messages, palette, branches=FEED_BRANCHES):
+    indent = len(branches[0]) if room > 4 else 0
     for index, event in enumerate(messages):
         last = index == len(messages) - 1
-        indent = 3 if room > 4 else 0
         if indent:
-            put(y, x, "└─ " if last else "├─ ", curses.A_DIM)
+            put(y, x, branches[1] if last else branches[0], curses.A_DIM)
         if room > indent:
             put(y, x + indent, fit(message_line(event), room - indent), message_ink(event, palette))
         y += 1
@@ -5111,7 +5115,7 @@ def paint_inline(put, y, x, width, events, palette):
     if events and room >= ACTIVITY_CLOCK_ROOM and "at" in events[-1]:
         put(y + len(events) - 1, x + room - 8, activity_clock(events[-1]["at"]), curses.A_DIM)
         room -= 10
-    return paint_messages(put, y, x, room, events, palette)
+    return paint_messages(put, y, x, room, events, palette, INLINE_BRANCHES)
 
 
 def inline_activity(activity, rows, layout, chats, is_chat, budget):
@@ -5148,7 +5152,7 @@ def inline_text_room(x, width, clocked=True):
     room = width - 1 - x
     if clocked and room >= ACTIVITY_CLOCK_ROOM:
         room -= 10
-    return room - (3 if room > 4 else 0)
+    return room - (len(INLINE_BRANCHES[0]) if room > 4 else 0)
 
 
 def flat_text(text):

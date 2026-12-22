@@ -1428,7 +1428,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         selected_usage = session_usage(records.get(rows[selected]["key"], {}))
     name_x = 13 if width >= 48 else 11 if width >= 40 else 7 if width >= 30 else 4
     chat_name_x = name_x + (2 if repo_view and width >= 20 else int(repo_view))
-    branch_x = list_row_gutter(chat_name_x - name_x, name_x, width, "")[1]
+    branch_x = list_row_gutter(chat_name_x - name_x, name_x, width, "")[0]
     window = rows[selected].get("preview") if rows else None
 
     def in_run(j):

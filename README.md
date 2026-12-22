@@ -118,7 +118,7 @@ could be established.
 | Key | Action |
 | --- | --- |
 | `Enter` | Follow the row hint. `↵ split` opens a pane beside the dashboard, `↵ jump` opens the chat, and `↵ tmux` offers to reopen it. On a repo heading, toggle the group. |
-| `c` | Toggle recent messages under each agent. Child names start with ↳ and all message branches align under the provider. |
+| `c` | Toggle recent messages under each agent. Child names start with ↳. Branches line up with the status dots and message text with the provider names. |
 | `→` `l` | Open the selected agent’s live tmux chat below the list. |
 | `←` `h` | Close the live chat and keep the list as it was. In the repo tree, press again to select the heading. |
 | `n` | Open the chat in a new split beside the dashboard. With `jump = "split"`, `n` opens the popup instead and the row hint shows `n popup`. |

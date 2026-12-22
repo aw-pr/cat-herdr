@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.cat_herdr import als_pane as packaged_pane
 from src.cat_herdr.usage import Usage
 
-BRANCHES = ("├─", "└─")
+BRANCHES = ("├ ", "└ ")
 
 
 def turn(key, second=0, replies=("Old", "Middle", "Latest")):
@@ -128,7 +128,7 @@ class ChatPaintTests(unittest.TestCase):
                         self.assertEqual(sum(name in line for line in lines), 1, "one name row each")
                     self.assertEqual(sorted(hits.values()), sorted(off_hits.values()))
                     self.assertEqual(len(hits), 3, "messages are never targets")
-                    self.assertEqual(lines[screen.row_of("AskALPHA")].index("├─"), 4)
+                    self.assertEqual(lines[screen.row_of("AskALPHA")].index("├ "), 2)
                     self.assertIn("V:activity  c:chat on", text)
                     self.assertIn("V:activity  c:chat", off.text())
                     self.assertNotIn("c:chat on", off.text())
@@ -163,7 +163,7 @@ class ChatPaintTests(unittest.TestCase):
             for n, lines in enumerate(expected, 1):
                 activity.take(before + updates[:n])
                 screen, _ = paint(pane, [chat("a")], activity)
-                found = [line.split("─ ", 1)[1].split("  ")[0] for line in message_lines(screen.lines())]
+                found = [line.lstrip()[2:].split("  ")[0] for line in message_lines(screen.lines())]
                 self.assertEqual(found, lines)
 
     def test_the_prompt_is_cyan_and_replies_are_plain(self):
@@ -174,9 +174,9 @@ class ChatPaintTests(unittest.TestCase):
                 self.assertEqual(screen.style_at("Prompt:"), expected)
                 self.assertEqual(screen.style_at("Question"), expected)
                 self.assertEqual(screen.style_at("Answer"), 0)
-                self.assertEqual(screen.style_at("└─"), curses.A_DIM)
+                self.assertEqual(screen.style_at("└ "), curses.A_DIM)
 
-    def test_all_branches_align_under_the_provider_and_skip_hidden_and_folded_agents(self):
+    def test_branches_align_with_status_dots_and_skip_hidden_and_folded_agents(self):
         parent, child = chat("parent"), dict(chat("child", status="idle"), depth=1)
         folded, hidden = chat("folded"), chat("hidden")
         events = [event for key in ("parent", "child", "folded", "hidden") for event in turn(key)]
@@ -197,7 +197,7 @@ class ChatPaintTests(unittest.TestCase):
                         self.assertEqual(words(nested), ["AskCHILD", "MiddleCHILD", "LatestCHILD"])
                         name = lines[screen.row_of("↳ child")]
                         self.assertEqual(name.index("↳"), lines[screen.row_of(" parent")].index("parent"))
-                        column = 4 if label == "flat" else 6
+                        column = 2 if label == "flat" else 4
                         self.assertTrue(all(line.index(line.split()[0]) == column for line in own + nested))
                         self.assertEqual([line for line in own + nested if "12:00:" in line], [own[-1], nested[-1]])
                         for absent in ("FOLDED", "HIDDEN"):
@@ -221,9 +221,21 @@ class ChatPaintTests(unittest.TestCase):
                         self.assertEqual(header.index(name), lines[1].index("parent"))
                         messages = block(lines, name)
                         self.assertEqual(len(messages), 3)
-                        self.assertTrue(all(line.index("─") - 1 == header.index(provider) for line in messages))
-        self.assertEqual(len(packaged_pane.messages_in_full(turn("child"), 4, 80)), 4)
-        self.assertEqual(packaged_pane.messages_in_full(turn("child"), 4, 15), set())
+                        for line in messages:
+                            self.assertEqual(line.index(line.split()[0]), header.index("●"))
+                            self.assertEqual(line.index(line.split()[1]), header.index(provider))
+
+    def test_inline_clipping_and_detail_deduplication_agree_at_the_last_cell(self):
+        for pane in PANES:
+            for length in (29, 30):
+                with self.subTest(module=pane.__name__, length=length):
+                    events = [step("alpha", "x" * length)]
+                    screen, _ = paint(pane, [chat("alpha")], chatting(pane, events), width=44)
+                    line, = block(screen.lines(), " alpha")
+                    self.assertTrue(line.startswith("  └ x"))
+                    self.assertEqual("…" in line, length > 29)
+                    seen = packaged_pane.messages_in_full(events, 2, 44)
+                    self.assertEqual(seen, {("text", "x" * length)} if length == 29 else set())
 
     def test_tiny_and_narrow_panes_keep_every_row_and_key_and_drop_the_lines(self):
         rows = [chat(f"c{n}") for n in range(6)]

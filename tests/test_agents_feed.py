@@ -547,8 +547,8 @@ class InlinePaintTests(unittest.TestCase):
                 screen, hits = paint(pane, rows, feed(pane, events, "inline"))
                 lines = screen.lines()
                 alpha = screen.row_of(" alpha")
-                self.assertEqual([line.strip() for line in lines[alpha + 1:alpha + 3]], ["├─ A1", "├─ A2"])
-                self.assertEqual(lines[alpha + 3].split(), ["└─", "A3", "12:00:02"])
+                self.assertEqual([line.strip() for line in lines[alpha + 1:alpha + 3]], ["├ A1", "├ A2"])
+                self.assertEqual(lines[alpha + 3].split(), ["└", "A3", "12:00:02"])
                 self.assertIn(" idle", lines[alpha + 4])
                 self.assertIn(" beta", lines[alpha + 5])
                 self.assertIn("B1", lines[alpha + 6])
@@ -559,7 +559,7 @@ class InlinePaintTests(unittest.TestCase):
                 self.assertEqual({hits[y] for y in (alpha, alpha + 4, alpha + 5)}, {0, 1, 2})
                 for y in (alpha + 1, alpha + 2, alpha + 3, alpha + 6):
                     self.assertNotIn(y, hits)
-                self.assertEqual(lines[alpha + 2].index("├─"), 4)
+                self.assertEqual(lines[alpha + 2].index("├ "), 2)
                 self.assertNotIn("A2", off.text())
 
     def test_a_tight_list_shrinks_inline_steps_evenly_then_drops_them(self):
