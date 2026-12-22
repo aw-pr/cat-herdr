@@ -394,9 +394,14 @@ The active hint reads c:chat on or c:on. The selected row shows [c]hat where
 it fits. The shortcut affects the whole list.
 .PP
 A return arrow marks child chats. Message branches line up with the status
-dots and text with the provider names. The cyan prompt moves up as replies
+dots and text with the chat names. The cyan prompt moves up as replies
 arrive, then stays above the latest two replies. Without a prompt, up to three
-replies appear. The newest line shows local time when space permits.
+replies appear. The newest line shows local time when space permits. A blank
+line follows each chat's messages when every message still fits.
+.PP
+Each chat row starts with its name, and the provider follows in a shared column.
+As the pane narrows the provider shortens to CL or CX, then goes, before a name
+or model loses anything.
 Folded repos, hidden chats, agents without messages and Autometta rows
 get no chat lines.
 .PP
