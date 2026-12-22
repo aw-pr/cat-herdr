@@ -27,7 +27,7 @@ from src.cat_herdr.als_pane import SAVED_CHATS_HELP, TMUX_HELP, saved_chats_page
 from src.cat_herdr.als_pane import TimedRead, background_refresh, next_key, PANE_SCAN_FAILED
 from src.cat_herdr.als_pane import (ACTIVITY_DETAIL_LINES, ActivityFeed, inline_activity, paint_feed, paint_inline,
                                     read_activity, with_activity_hint, prepare_agents,
-                                    CHAT_MIN_ROOM, chat_activity, flat_text, messages_in_full, turn_in_view)
+                                    CHAT_HINTS, CHAT_MIN_ROOM, chat_activity, flat_text, messages_in_full, turn_in_view)
 from src.cat_herdr.als_pane import (attach_hint, fold_hint, chat_actions, chat_arrows, repo_arrows, cells, OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
                                     AgentRepoTree, RunRepoTree, SEAT_ACTIVITY_HELP, agent_list, agent_row_fields,
                                     card_seats, draw_seat_activity, paint_seat_row, seat_card_key,
@@ -1395,9 +1395,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     feed_rows = [row for row in feed_rows if row.get("section") != "repo_group"]
     has_feed = activity_view == "feed" and bool(activity.listed({row["key"] for row in feed_rows}))
     chat_view = activity_view == "chat"
+    chat_hint = CHAT_HINTS[chat_view] if page == "agents" and activity is not None and failure_scroll is None else ""
     hint_view = activity_view if has_feed or activity_view in ("inline", "chat") else "off"
 
-    def footer_lines(footer_rows, can_preview, index=selected):
+    def footer_lines(footer_rows, can_preview, index=selected, chat=chat_hint):
         toggles = (page == "agents" and pages.get("repo_toggle")) or (page == "runs" and autometta_available)
         record = records.get(rows[index]["key"], {}) if rows else {}
         section = row_page(pages, page, index, rows) if rows else None
@@ -1407,17 +1408,18 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             viewer=section == "cards" and bool(card_viewer()), can_preview=can_preview,
             preview_open=preview_open, autometta_available=autometta_available, no_tmux_hint=no_tmux_hint,
             restore_hint=restore_hint, subscription_usage=subscription_usage, jump_numbers=jump_numbers,
-            tree=(repo_view or runs_tree) if toggles else None, wide=width >= 64, activity_view=hint_view)
+            tree=(repo_view or runs_tree) if toggles else None, wide=width >= 64, activity_view=hint_view,
+            chat_hint=chat)
         lines = stacked_hints(width - 1, hints, footer_rows)
         if activity is None:
             return lines
-        return with_activity_hint(lines, width - 1, activity.chat)
+        return with_activity_hint(lines, width - 1)
 
     listing = footer and not message and not row_prompt and failure_scroll is None
     # A footer too long for one row takes a second when the pane is tall enough to spare it. Any
-    # listed row's footer decides, so moving the selection never changes the list's height.
+    # listed row's footer decides. The chat toggle fits that allocation without taking a row.
     two_rows = (listing and height >= FOOTER_TWO_ROWS_HEIGHT and height - first - 1 > minimum
-                and any(len(footer_lines(2, bool((row.get("preview") or {}).get("windows")), index)) > 1
+                and any(len(footer_lines(2, bool((row.get("preview") or {}).get("windows")), index, chat="")) > 1
                         for index, row in enumerate(rows or [{}])))
     reserved = int(footer) + int(two_rows)
     alerts = pages["failures"] if page == "agents" else pages["alerts"]
@@ -1625,6 +1627,11 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             hint = "t:flat" if repo_view or runs_tree else "t:tree"
             put(heading_y, x, hint, muted)
             x += len(hint) + 2
+        if chat_hint:
+            label = fullest_footer(width - x, chat_hint, CHAT_HINTS[False], "")
+            if label:
+                put(heading_y, x, label, ink if chat_view else muted)
+                x += len(label) + 2
         if page == "agents":
             fold = fold_hint(pages, repo_view, width - x - 40)
             if fold:
@@ -1853,11 +1860,11 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         elif hint and (section == "agents" or text_end + 2 + len(hint) < right_edge - 1):
             hint_x = age_x if hide_age else chat_models[i][0] if hide_model else label_x if hide_label else text_end + 2
             put(y, hint_x, hint, muted)
-            if section == "agents" and (can_preview or repo_view):
+            if section == "agents" and (can_preview or repo_view or chat_hint):
                 first_field = min(age_x, chat_models[i][0]) if i in chat_models else age_x
                 for start, extra in chat_actions(suffix_x, first_field, hint_x + len(hint), right_edge,
                                                  pages, chat_arrows(can_preview, preview_open, hint_view, repo_view),
-                                                 bool(row.get("tmux"))):
+                                                 bool(row.get("tmux")), show_chat=bool(chat_hint)):
                     put(y, start, extra, muted)
         if capture is not None:
             prompt_placed = capture.paint(screen, row_prompt, max(1, width - 1), ink)

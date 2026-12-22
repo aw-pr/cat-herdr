@@ -348,6 +348,7 @@ AGENTS_HELP = (
         ("r", "open Runs", True),
         *VIEW_HELP,
         ("t", "group chats by repo in a tree, or return to the flat list"),
+        ("c", "show or hide recent messages under all agents, keeping the live preview open if present"),
         ("s", "Open Saved chats to reopen chats from the last 7 days"),
         ("Enter", "open a chat, toggle a repo heading or run, open a card or show halt detail"),
         ("Esc b Del", "close the preview or halt detail"),
@@ -367,28 +368,23 @@ AGENTS_HELP = (
         SUBSCRIPTION_HELP,
     )),
     ("Activity", (
-        ("c", "toggle recent messages under each agent. Branches align with status dots and text with provider names"),
-        ("V", "optionally cycle through the shared feed, working chats only, and off. Agents starts with the feed off"),
-        ("P", "pause the shared feed, or resume it at the newest message"),
-        ("[  ]", "scroll the feed one message older or newer. Scrolling back pauses it"),
-        ("", "When selected with V, the shared feed follows every listed chat, including "
-             "rows scrolled out of view. Your cyan prompt moves up as replies arrive, then stays above the "
-             "latest two replies. A symbol beside the message time shows ongoing work."),
-        ("", "The highlighted chat follows the Agents selection. Enter and n act on that chat. "
-             "Pausing keeps the feed in place while you move through Agents."),
-        ("", "The inline view shows up to three messages under each working chat in the flat list. "
-             "The tree shows the feed instead. An open preview takes the space first, and a short pane "
-             "drops the activity before any row or key."),
-        ("", "The chat view covers working and idle agents in the flat list and the tree. With room it "
-             "shows three lines under every agent, then the latest line of each with three under the "
-             "selected agent, then the selected agent's alone. It never takes a row from the list, the "
-             "keys or the detail, and it lasts until you quit."),
-        ("", "In the chat view V returns to the view you left and moves on to the next. P and the "
-             "brackets act on the shared feed only. Right opens the live preview. While it is open, "
-             "press c to show or hide chat lines above it. Left closes the preview."),
-        ("", "Activity omits tools and automatic status markers. Anyone who can see your "
-             "screen can read prompts and replies. Press c to leave the chat view, then V until "
-             "activity is off, to hide them."),
+        ("", "Agents starts compact. Press c for chat lines in either the flat list or the repo tree. "
+             "Look for c:chat beside t and in the footer. The selected row shows [c]hat when space permits. "
+             "The active hint reads c:chat on or c:on."),
+        ("", "Working and idle chats show up to three lines. A cyan prompt moves up as replies arrive. "
+             "Branches line up with status dots and text with provider names. When space is tight, "
+             "the selected chat gets priority. Chat lines cannot be selected."),
+        ("", "Right opens the selected chat's live preview below the list. Left closes just the preview. "
+             "Press c before or after Right. Chat lines start hidden each time you launch the dashboard."),
+        ("V", "cycle through the optional shared feed, working chats only, and off. From chat lines, "
+              "advance from the view c covered"),
+        ("P", "pause the shared feed or resume at the newest message"),
+        ("[  ]", "scroll the shared feed one message older or newer. Scrolling back pauses it"),
+        ("", "The shared feed follows all listed chats, even those off screen. Its highlight follows the "
+             "selection unless paused. The working-only view shows replies in the flat list and the shared "
+             "feed in the tree. The live preview temporarily hides these V views."),
+        ("", "Anyone watching your screen can read prompts and replies. Close the preview with Left, "
+             "turn off chat lines with c if enabled, and cycle V to off if needed."),
     )),
     ("What Enter does", (
         ("", "↵ split opens a pane beside the dashboard and n opens the popup. ↵ jump opens the original pane or a popup. A chat without a pane offers y/n to fork or resume it."),
@@ -3561,9 +3557,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     feed_rows = [row for row in feed_rows if row.get("section") != "repo_group"]
     has_feed = activity_view == "feed" and bool(activity.listed({row["key"] for row in feed_rows}))
     chat_view = activity_view == "chat"
+    chat_hint = CHAT_HINTS[chat_view] if page == "agents" and activity is not None and failure_scroll is None else ""
     hint_view = activity_view if has_feed or activity_view in ("inline", "chat") else "off"
 
-    def footer_lines(footer_rows, can_preview, index=selected):
+    def footer_lines(footer_rows, can_preview, index=selected, chat=chat_hint):
         toggles = (page == "agents" and pages.get("repo_toggle")) or (page == "runs" and autometta_available)
         record = records.get(rows[index]["key"], {}) if rows else {}
         section = row_page(pages, page, index, rows) if rows else None
@@ -3573,17 +3570,18 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             viewer=section == "cards" and bool(card_viewer()), can_preview=can_preview,
             preview_open=preview_open, autometta_available=autometta_available, no_tmux_hint=no_tmux_hint,
             restore_hint=restore_hint, subscription_usage=subscription_usage, jump_numbers=jump_numbers,
-            tree=(repo_view or runs_tree) if toggles else None, wide=width >= 64, activity_view=hint_view)
+            tree=(repo_view or runs_tree) if toggles else None, wide=width >= 64, activity_view=hint_view,
+            chat_hint=chat)
         lines = stacked_hints(width - 1, hints, footer_rows)
         if activity is None:
             return lines
-        return with_activity_hint(lines, width - 1, activity.chat)
+        return with_activity_hint(lines, width - 1)
 
     listing = footer and not message and not row_prompt and failure_scroll is None
     # A footer too long for one row takes a second when the pane is tall enough to spare it. Any
-    # listed row's footer decides, so moving the selection never changes the list's height.
+    # listed row's footer decides. The chat toggle fits that allocation without taking a row.
     two_rows = (listing and height >= FOOTER_TWO_ROWS_HEIGHT and height - first - 1 > minimum
-                and any(len(footer_lines(2, bool((row.get("preview") or {}).get("windows")), index)) > 1
+                and any(len(footer_lines(2, bool((row.get("preview") or {}).get("windows")), index, chat="")) > 1
                         for index, row in enumerate(rows or [{}])))
     reserved = int(footer) + int(two_rows)
     alerts = pages["failures"] if page == "agents" else pages["alerts"]
@@ -3791,6 +3789,11 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             hint = "t:flat" if repo_view or runs_tree else "t:tree"
             put(heading_y, x, hint, muted)
             x += len(hint) + 2
+        if chat_hint:
+            label = fullest_footer(width - x, chat_hint, CHAT_HINTS[False], "")
+            if label:
+                put(heading_y, x, label, ink if chat_view else muted)
+                x += len(label) + 2
         if page == "agents":
             fold = fold_hint(pages, repo_view, width - x - 40)
             if fold:
@@ -4019,11 +4022,11 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         elif hint and (section == "agents" or text_end + 2 + len(hint) < right_edge - 1):
             hint_x = age_x if hide_age else chat_models[i][0] if hide_model else label_x if hide_label else text_end + 2
             put(y, hint_x, hint, muted)
-            if section == "agents" and (can_preview or repo_view):
+            if section == "agents" and (can_preview or repo_view or chat_hint):
                 first_field = min(age_x, chat_models[i][0]) if i in chat_models else age_x
                 for start, extra in chat_actions(suffix_x, first_field, hint_x + len(hint), right_edge,
                                                  pages, chat_arrows(can_preview, preview_open, hint_view, repo_view),
-                                                 bool(row.get("tmux"))):
+                                                 bool(row.get("tmux")), show_chat=bool(chat_hint)):
                     put(y, start, extra, muted)
         if capture is not None:
             prompt_placed = capture.paint(screen, row_prompt, max(1, width - 1), ink)
@@ -4400,7 +4403,7 @@ def repo_arrows(row, runs_tree):
     return "← fold", "→ first run" if runs_tree else "→ first chat"
 
 
-def chat_actions(name_end, first_field, enter_end, right_edge, pages, arrows, attached):
+def chat_actions(name_end, first_field, enter_end, right_edge, pages, arrows, attached, *, show_chat=False):
     """Use the wider of the name gap and the space after Enter before shortening the arrows."""
     room = first_field - name_end - 4
     pane = "[n]ew" if attached and not pages.get("split_agents") else ""
@@ -4410,16 +4413,25 @@ def chat_actions(name_end, first_field, enter_end, right_edge, pages, arrows, at
         pane = ""
     full, short = arrows
     manage = "m manage" if attached else ""
+    chat = "[c]hat" if show_chat else ""
+    tail_room = right_edge - enter_end - 3
     if cells(hint_line(pane, full)) <= room:
-        extra = fullest_footer(room, hint_line(pane, full, manage), hint_line(pane, full))
+        if chat and len(chat) <= tail_room:
+            yield enter_end + 2, chat
+            chat = ""
+        extra = fullest_footer(room, hint_line(pane, full, chat, manage), hint_line(pane, full, chat),
+                               hint_line(pane, full))
     else:
-        tail_room = right_edge - enter_end - 3
         tail = fullest_footer(tail_room, full, short, "")
         if tail:
+            if chat and (cells(hint_line(chat, tail)) <= tail_room or len(chat) > room):
+                combined = fullest_footer(tail_room, hint_line(chat, full), hint_line(chat, short), "")
+                if combined:
+                    tail, chat = combined, ""
             yield enter_end + 2, tail
-            extra = fullest_footer(room, pane, "")
+            extra = fullest_footer(room, hint_line(pane, chat), pane, "")
         else:
-            extra = fullest_footer(room, hint_line(pane, short), pane or short, "")
+            extra = fullest_footer(room, hint_line(pane, short, chat), hint_line(pane, short), pane or short, chat, "")
     if extra:
         yield name_end + 2, extra
 
@@ -4514,7 +4526,8 @@ def stacked_hints(room, hints, rows=1):
 
 
 def footer_hints(page, section, row, record, pages, *, can_open, viewer, can_preview, preview_open, autometta_available,
-                 no_tmux_hint, restore_hint, subscription_usage, jump_numbers, tree, wide=True, activity_view="off"):
+                 no_tmux_hint, restore_hint, subscription_usage, jump_numbers, tree, wide=True, activity_view="off",
+                 chat_hint=""):
     """Every key that acts on the selected row, as (text, rank, short) in footer order.
 
     Below 64 columns the restore count is left out, as the compact footer always has."""
@@ -4536,15 +4549,18 @@ def footer_hints(page, section, row, record, pages, *, can_open, viewer, can_pre
         arrows, short = chat_arrows(can_preview, preview_open, activity_view, "agent_rows" in pages)
         row_keys = [(enter, 0, ""), (arrows, 0, short if activity_view != "off" else "", 1)]
         if attached:
-            row_keys.append(("n:popup", 0, "") if pages.get("split_agents") else ("n:new pane", 0, "n:pane", 4))
+            pane_rank = 1 if chat_hint else 0
+            row_keys.append(("n:popup", pane_rank, "") if pages.get("split_agents")
+                            else ("n:new pane", pane_rank, "n:pane", 4))
     else:
         row_keys = []
     agents = page == "agents"
     no_tmux = "u:hide" if "hide" in no_tmux_hint else "u:+" + no_tmux_hint.split()[-1] if no_tmux_hint else ""
     views = [view for view in view_hints(page, autometta_available) if view]
     return [(restore_hint if agents and wide else "", 0, ""), (no_tmux_hint if agents else "", 1, no_tmux),
-            ("? Help", 0, "?"), ("↑↓ move" if section else "", 5, ""), *row_keys,
+            ("? Help", 0, "?", 1 if chat_hint else 0), ("↑↓ move" if section else "", 5, ""), *row_keys,
             (("t:flat" if tree else "t:tree") if tree is not None else "", 1, ""),
+            (chat_hint, 0, "c:on" if activity_view == "chat" else "", 2),
             (ATTACH_ALL if agents and any(chat.get("tmux") for chat in pages.get("agents", ()))
              else "", 4, "N:attach all"),
             ("- fold all, + expand live" if agents and (tree or pages.get("runs")) else "", 5, FOLD_KEYS),
@@ -5176,17 +5192,11 @@ def turn_in_view(prompt, reply, seen):
             and (not reply or ("text", flat_text(reply)) in seen))
 
 
-def with_activity_hint(lines, room, chat=None):
-    """The footer with V added to the lowest of its lines that has room, so it never takes a line of its own.
-
-    Prefer the chat toggle when both hints cannot fit."""
-    hints = [ACTIVITY_HINT]
-    if chat is not None:
-        hints = [f"{ACTIVITY_HINT}  {CHAT_HINTS[chat]}", CHAT_HINTS[chat]]
-    for hint in hints:
-        for index in range(len(lines) - 1, -1, -1):
-            if cells(lines[index]) + 2 + cells(hint) <= room:
-                return [*lines[:index], f"{lines[index]}  {hint}", *lines[index + 1:]]
+def with_activity_hint(lines, room):
+    """Add the optional V hint without reserving a row for it."""
+    for index in range(len(lines) - 1, -1, -1):
+        if cells(lines[index]) + 2 + cells(ACTIVITY_HINT) <= room:
+            return [*lines[:index], f"{lines[index]}  {ACTIVITY_HINT}", *lines[index + 1:]]
     return lines
 
 

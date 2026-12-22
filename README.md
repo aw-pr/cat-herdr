@@ -59,8 +59,11 @@ cat-herdr
 Press `Enter` to jump into the session. From a plain terminal, tmux's prefix
 then `d` (`Ctrl-b` `d` by default) brings you back and leaves the agent
 running. When the dashboard itself runs inside tmux 3.2 or later, the session
-opens in a popup over it and the same keys close the popup. Press `?` for the
-keys and `q` to quit.
+opens in a popup over it and the same keys close the popup.
+
+Press `c` to see recent messages under each agent. Press `→` for the selected
+chat's live preview below the list. Use `←` to close just the preview, `?` for
+help and `q` to quit.
 
 With no agent running, the dashboard says so and waits. It refreshes every
 two seconds. If tmux is not installed, `cat-herdr` tells you.
@@ -118,7 +121,6 @@ could be established.
 | Key | Action |
 | --- | --- |
 | `Enter` | Follow the row hint. `↵ split` opens a pane beside the dashboard, `↵ jump` opens the chat, and `↵ tmux` offers to reopen it. On a repo heading, toggle the group. |
-| `c` | Toggle recent messages under each agent. Child names start with ↳. Branches line up with the status dots and message text with the provider names. |
 | `→` `l` | Open the selected agent’s live tmux chat below the list. |
 | `←` `h` | Close the live chat and keep the list as it was. In the repo tree, press again to select the heading. |
 | `n` | Open the chat in a new split beside the dashboard. With `jump = "split"`, `n` opens the popup instead and the row hint shows `n popup`. |
@@ -126,6 +128,7 @@ could be established.
 | `m` | Manage tmux sessions, starting on the chat's session. |
 | `u` | Show or hide chats without a tmux pane. |
 | `t` | On Agents, group chats by repo in a tree, or return to the flat list. |
+| `c` | Show or hide recent messages under all agents in either view. The live preview stays open. |
 | `-` `+` | Fold every repo heading and run, or unfold every heading and live run. Finished runs stay folded. |
 
 **Open several agents together.** On Agents, press `Shift+N` then `Enter` for all live tmux agents. To pick a few, press `a` to clear the list, move with the arrows or `j` and `k`, and press Space to mark each one. Enter opens the selection. Esc cancels.
@@ -168,85 +171,56 @@ The selected row says, dimmed, what `Enter` does there: `↵ jump`, `↵ tmux`,
 
 ### Follow chat activity
 
-Agents starts with a compact list. Press `c` for recent messages and `→` for
-the live chat below. Use either key first. Press `c` again to collapse the
-messages or `←` to close just the live chat.
+Agents starts with a compact list. Press **`c`** to show recent messages
+under working and idle agents. Press it again to return to the previous
+view. The heading and footer show `c:chat` beside `t:tree` or `t:flat`
+when space permits. With messages visible, look for `c:chat on` or the
+shorter `c:on`. The selected row also shows `[c]hat` where it fits.
+This shortcut affects the whole list.
 
-The separate **Activity** feed is available on demand with `V`.
-It follows every chat Agents lists, including rows
-scrolled out of view, and leaves out chats that `u` hides and the Autometta
-section. Each chat appears once with the local time of its latest
-message. A live status beside the time (such as `● working`) follows
-Agents between replies. It disappears when the feed is paused or the pane
-list is stale.
-A new prompt appears in cyan below the last two replies. Each new reply
-moves the prompt up one line until it reaches the top. It stays there
-above the latest two replies until you send another prompt.
-If no prompt is available in the recent transcript, up to three replies appear.
-The feed stays in memory and reads existing transcripts without saving a copy.
-A new chat shows just “Waiting for first prompt…” below its heading.
-A lone reply with no prompt shares the name row and takes no extra space.
-When a prompt arrives, the chat expands to three lines below its name.
-Chats follow the order in Agents, including the repo tree. Folding a repo
-hides its chats from the feed.
-Tool calls and automatic status markers stay out of the feed.
+Press **`→`** or `l` to open the selected chat's live tmux preview below
+the list. Press **`←`** or `h` to close it. You can use `c` before or after
+opening the preview. The flat or tree view is remembered between launches.
+Chat lines start hidden each time.
 
-As you move through Agents, the feed brings the selected chat into view
-and highlights its name beside `›`. Messages stay aligned as you move.
-Hints for `Enter` and `n` appear beside the time or, for a lone reply,
-after the text if space permits. Pausing keeps the feed in place while you
-move the selection.
+A child has a `↳` before its name. Message branches line up with status dots,
+and text starts under the provider name. Your cyan prompt moves up as replies
+arrive, then stays above the latest two replies. Without a prompt, up to three
+replies appear. The newest line shows the local time when space permits.
+Agents with no readable messages, folded repos, hidden chats and Autometta
+rows get no message lines.
 
-The feed stays in place as you move between chats. When a chat has no live
-pane, its last prompt and reply get one line each. Turn Activity off with
-`V` to give the conversation more room. If a background scan cannot read
-the pane list or process table, the heading says `stale` and the last good
-list stays visible until the next successful refresh.
+On shorter screens the list shows one update per chat and expands the
+selected chat. With less room it shows only the selected chat's messages,
+then just the list. Message lines are never selection or click targets.
+The detail keeps the model, usage and age and omits a saved turn already
+shown in full above.
+
+#### Optional Activity views
 
 | Key | Action |
 | --- | --- |
-| `V` | Switch between the shared feed, messages under each working chat, and off. The choice lasts until you quit. |
-| `c` | Show recent messages under the agent names in place of the feed or inline messages. Press it again for the view you left. |
-| `P` | Pause the feed, or resume it at the newest message. A paused feed says so in its heading. |
-| `[` `]` | Scroll the feed one message older or newer. Scrolling back pauses it. |
+| `V` | Cycle through the shared feed, working chats only, and off. When chat lines are on, advance from the view `c` covered. |
+| `P` | Pause the shared feed or resume at its newest message. |
+| `[` `]` | Scroll the shared feed one message older or newer. Scrolling back pauses it. |
 
-The inline view puts up to three replies under each working chat in the
-flat list, oldest first, and leaves idle chats on one line. Inline messages cannot
-be selected or clicked. The repo tree shows the feed instead and returns to
-inline messages when you switch back to flat. An open preview takes the space
-first. Closing it brings back the view and any pause. A short pane shrinks or
-drops the activity before any row, detail or key.
+The shared feed below the detail follows listed chats in Agents order,
+including rows off screen. Its highlight follows the selection unless paused.
+A live status symbol beside the time disappears on pause or stale data.
+An empty chat gets a waiting message. A lone reply without a prompt shares
+the name row. A new prompt expands the chat to three lines below its name.
+The working-only view puts up to three replies under each working agent
+in the flat list and shows the shared feed in the repo tree.
 
-The `c` view covers both working and idle agents in the flat list and the
-repo tree. Each agent gets up to three lines in chronological order, with
-your prompt in cyan above the latest two replies. The newest line includes
-the local time when space permits.
-Agents with no readable messages, folded repos, hidden chats and the
-Autometta section get no lines and no placeholder.
+The preview temporarily hides these optional views. Closing it restores
+the view and any pause. If a background scan cannot read the pane list
+or process table, the heading says `stale` and the last good list stays visible.
 
-The chat view only uses rows the list, the keys and the selected row's detail
-do not need, and picks the fullest layout that fits. With room it shows three
-lines under every agent. Next it shows the latest line of each agent and three
-under the selected one. Then it shows the selected agent's lines alone, down
-to its latest message when a single row is spare. A short pane shows the plain
-list. The layout is worked out again when you move, when the list refreshes
-and when the pane changes size, and the selection stays on the same row.
-Messages cannot be selected or clicked, so the arrows, `j`, `k`, jump numbers,
-`Enter` and `n` act on agent rows as before. The detail keeps the selected
-agent's model, usage and age, and leaves out a saved chat's last prompt and
-reply when both already show in full under its name.
-
-`→` or `l` opens the live preview. Press `c` while it is open to show chat
-lines above it, then `c` again to collapse them and keep the preview open.
-On short screens the chat lines shrink first. `←` or `h` closes the preview.
-Leaving chat view restores the feed's pause and scroll position. In the
-chat view `V` returns to that view and then moves on to the next one. `P` and
-the brackets act on the shared feed only. The footer shows `c:chat`, or
-`c:chat on` while the chat view is up, when it has room. Cat Herdr does not
-remember the chat view after you quit.
-
-Anyone who can see your screen can read these messages, prompts included.
-Press `c` to leave the chat view, then `V` until activity is off, to hide them.
+Cat Herdr reads existing transcripts into memory without saving a copy.
+Tool calls and automatic status markers stay out of the activity display.
+Anyone looking at the screen can read prompts and replies. To hide the
+preview and activity, close the preview with `←`, turn off chat lines with
+`c` if enabled and cycle `V` to off if needed.
 
 Chats without a tmux pane appear once a status feed reports them (see
 [Optional integrations](#optional-integrations)). Selecting one shows its

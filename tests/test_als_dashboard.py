@@ -3614,6 +3614,10 @@ class DashboardTests(unittest.TestCase):
                 rows = pane.help_rows(pane.PAGE_HELP["agents"], 80, False)
                 text = [" ".join(segment[1] for segment in row) for row in rows]
                 self.assertIn("EVERYDAY KEYS", text)
+                everyday = [line[0][1] for line in rows if line and line[0][0] == 2]
+                self.assertEqual(everyday[everyday.index("t") + 1], "c")
+                for hint in ("c:chat", "[c]hat", "c:on"):
+                    self.assertIn(hint, " ".join(text))
                 self.assertFalse(any(row[:1] and row[0][1] in ("r", "a", "o") for row in rows))
                 columns = {row[1][0] for row in rows if len(row) == 2}
                 self.assertEqual(len(columns), 1)
@@ -4213,6 +4217,40 @@ class FooterHintTests(unittest.TestCase):
         pages = dict(agents=rows, runs=[], alerts=[], failures=[])
         frame = list_frame(pane, rows, selected, pages, (12, width), no_tmux_hint="u:hide no tmux")
         return frame["footer"]
+
+    def test_chat_toggle_in_heading_footer_and_selected_agent_only(self):
+        rows = chat_rows(2, ())
+        rows[0]["name"] = "aut-loop-andreview-clf"
+        rows[1]["name"] = "gen"
+        for pane in PANES:
+            for tree in (False, True):
+                pages = dict(agents=rows, runs=[], alerts=[], failures=[], repo_toggle=True)
+                if tree:
+                    pages["agent_rows"] = rows
+                toggle = "t:flat" if tree else "t:tree"
+                for enabled in (False, True):
+                    activity = pane.ActivityFeed()
+                    if enabled:
+                        activity.toggle_chat()
+                    label = "c:chat on" if enabled else "c:chat"
+                    for width in (34, 64, 80, 87, 159):
+                        for selected in (0, 1):
+                            with self.subTest(module=pane.__name__, width=width, tree=tree, chat=enabled,
+                                              selected=selected):
+                                frame = list_frame(pane, rows, selected, pages, (34, width),
+                                                   no_tmux_hint="u:no tmux 37", activity=activity,
+                                                   preview_open=True)
+                                lines, footer = frame["lines"], frame["footer"]
+                                self.assertIn(toggle + "  " + label, lines[0])
+                                self.assertIn("c:on" if enabled and label not in footer else label, footer)
+                                self.assertEqual(footer.count("c:"), 1)
+                                self.assertNotIn("[c]hat", lines[2 - selected])
+                                if width == 159:
+                                    self.assertIn(toggle + "  " + label, footer)
+                                    self.assertIn("↵ jump  [n]ew  [c]hat", lines[selected + 1])
+                                    self.assertIn("← hide preview", lines[selected + 1])
+                                    self.assertIn("Shift+N then ↵ attach all", lines[0])
+                                    self.assertIn("o:notices", lines[0])
 
     def test_selected_chat_actions_follow_preview_and_jump_mode(self):
         rows = chat_rows(2, ("loose",))

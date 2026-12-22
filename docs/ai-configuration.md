@@ -28,7 +28,9 @@ jump = "switch"
 
 - `display.preview` defaults to `"hidden"`. `"open"` shows the preview as soon
   as a selected pane and enough space are available. Use Right or `l` to open
-  it and Left or `h` to hide it for the current dashboard session.
+  it and Left or `h` to hide it for the current dashboard session. The
+  `c` key independently toggles recent messages under the agents. Those
+  messages start hidden on every launch, even when the preview starts open.
 - `integrations.cctop` defaults to `true`. Set it to `false` to skip cctop and
   keep live tmux discovery.
 - `integrations.autometta` defaults to `true`. Set it to `false` to hide Runs,

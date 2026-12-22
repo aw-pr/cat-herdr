@@ -459,7 +459,9 @@ class FeedPaintTests(unittest.TestCase):
                     screen, hits = paint(pane, rows, feed(pane, [step("c0", "Note")]), height=height)
                     self.assertEqual(hits, plain_hits)
                     footer = [line for line in plain.lines() if "? Help" in line]
-                    self.assertTrue(all(line[:40] in screen.text() for line in footer))
+                    for line in footer:
+                        self.assertIn(line.split("  Shift+N")[0], screen.text())
+                        self.assertIn("c:chat", screen.text())
                 for height in range(1, 8):
                     for width in (1, 5, 20, 80):
                         for mode in ("feed", "inline"):
@@ -651,25 +653,22 @@ class FooterTests(unittest.TestCase):
     def test_v_joins_a_footer_line_with_room_and_never_adds_one(self):
         rows = [chat("alpha")]
         for pane in PANES:
-            with self.subTest(module=pane.__name__):
-                for width, height in ((160, 34), (140, 34), (80, 34), (40, 34), (140, 10)):
-                    plain, _ = paint(pane, rows, None, width=width, height=height)
-                    screen, _ = paint(pane, rows, feed(pane, [], "off"), width=width, height=height)
+            for width, height in ((160, 34), (140, 34), (80, 34), (40, 34), (140, 10)):
+                with self.subTest(module=pane.__name__, width=width, height=height):
+                    activity = feed(pane, [], "off")
+                    with patch.object(pane, "with_activity_hint", side_effect=lambda lines, room: lines):
+                        plain, _ = paint(pane, rows, activity, width=width, height=height)
+                    screen, _ = paint(pane, rows, activity, width=width, height=height)
                     changed = [y for y in range(height) if screen.line(y) != plain.line(y)]
-                    self.assertLessEqual(len(changed), 1, (width, height))
+                    self.assertLessEqual(len(changed), 1)
                     for y in changed:
-                        self.assertEqual([screen.line(y)],
-                                         packaged_pane.with_activity_hint([plain.line(y)], width - 1, False))
-                    if width >= 140 or (width, height) == (80, 34):
-                        self.assertTrue(changed, (width, height))
+                        self.assertEqual(screen.line(y), plain.line(y) + "  V:activity")
+                    if width >= 140:
+                        self.assertTrue(changed)
                     self.assertNotIn("V:activity", plain.text())
         self.assertEqual(packaged_pane.with_activity_hint(["x" * 10, "y" * 70], 80), ["x" * 10 + "  V:activity",
                                                                                          "y" * 70])
         self.assertEqual(packaged_pane.with_activity_hint(["y" * 70], 80), ["y" * 70])
-        for room, off, on in ((80, "x  V:activity  c:chat", "x  V:activity  c:chat on"), (14, "x  c:chat", "x  c:chat on"),
-                              (9, "x  c:chat", "x")):
-            self.assertEqual(packaged_pane.with_activity_hint(["x"], room, False), [off])
-            self.assertEqual(packaged_pane.with_activity_hint(["x"], room, True), [on])
 
 
 def painted(screen):
