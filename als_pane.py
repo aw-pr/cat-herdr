@@ -27,7 +27,7 @@ from src.cat_herdr.als_pane import SAVED_CHATS_HELP, TMUX_HELP, saved_chats_page
 from src.cat_herdr.als_pane import TimedRead, background_refresh, next_key, PANE_SCAN_FAILED
 from src.cat_herdr.als_pane import (ACTIVITY_DETAIL_LINES, ActivityFeed, inline_activity, gaps_fit, chat_fields, chat_hint_spot, chat_provider, paint_feed, paint_inline,
                                     read_activity, with_activity_hint, prepare_agents,
-                                    CHAT_HINTS, CHAT_MIN_ROOM, chat_activity, flat_text, messages_in_full, turn_in_view)
+                                    CHAT_HINTS, CHAT_MIN_ROOM, chat_activity, row_ink, flat_text, messages_in_full, turn_in_view)
 from src.cat_herdr.als_pane import (hold_turns, attach_hint, fold_hint, chat_actions, chat_arrows, repo_arrows, cells, OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
                                     AgentRepoTree, RunRepoTree, SEAT_ACTIVITY_HELP, agent_list, agent_row_fields,
                                     card_seats, draw_seat_activity, paint_seat_row, seat_card_key,
@@ -1841,7 +1841,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         chat_x, chat_word = chat_providers.get(i, (0, ""))
         if chat_word and not (overlay and right_edge - len(hint) - 1 < chat_x + cells(chat_word)):
             put(y, chat_x, chat_word, palette.get(("provider", record.get("source") or ""), muted))
-        name_ink = curses.A_DIM if row.get("listening") is False else attachment_ink(row.get("preview"), palette)
+        name_ink = row_ink(row, palette)
         if name:
             put(y, row_name_x, name, name_ink | (ink if chosen else 0))
         if number and section in ("runs", "finished"):

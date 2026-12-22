@@ -107,6 +107,24 @@ class ChatLayoutTests(unittest.TestCase):
         self.assertFalse(activity.wanted)
 
 
+class ChildColourTests(unittest.TestCase):
+    def test_a_child_without_a_pane_takes_its_parents_colour(self):
+        palette = {curses.COLOR_GREEN: 111, "orange": 222}
+        for attached, colour in (("1", 111), ("0", 222)):
+            parent = dict(chat("parent"), preview=dict(attached=attached, windows={}))
+            child = dict(chat("child"), parent_key="parent")
+            grandchild = dict(chat("grandchild"), parent_key="child")
+            own = dict(chat("own"), parent_key="parent", preview=dict(attached="1", windows={}))
+            deaf = dict(chat("deaf"), parent_key="parent", listening=False)
+            rows = packaged_pane.agent_list([parent, child, grandchild, own, deaf, chat("alone")], True)
+            inks = {row["key"]: packaged_pane.row_ink(row, palette) for row in rows}
+            self.assertEqual(inks, dict(parent=colour, child=colour, grandchild=colour, own=111,
+                                        deaf=curses.A_DIM, alone=0))
+            for pane in PANES:
+                screen, _ = paint(pane, rows, feed(pane, [], "off"), selected=5, palette=palette)
+                self.assertEqual(screen.style_at("↳ child"), colour)
+
+
 class ChatPaintTests(unittest.TestCase):
     def test_c_replaces_the_feed_and_inline_lines_for_working_and_idle_agents(self):
         rows = [chat("alpha"), chat("beta", status="idle"), chat("quiet", status="idle")]

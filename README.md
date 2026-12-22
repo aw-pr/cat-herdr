@@ -355,7 +355,7 @@ gives the format.
 ### Chat rows
 
 A chat's name is green when a terminal is attached to its tmux session and orange
-when none is.
+when none is. A child chat without its own pane takes its parent's colour.
 
 Agents shows the observed Claude or Codex model and effort when available.
 If the Claude status line supplies no model, Cat Herdr reads the model and

@@ -114,13 +114,14 @@ def agent_families(rows, show_without_tmux):
         if root["key"] not in visible or parent_of.get(root["key"]) in visible:
             continue
         family = []
-        stack = [(root, 0)]
+        stack = [(root, 0, None)]
         while stack:
-            row, depth = stack.pop()
+            row, depth, above = stack.pop()
             if row["key"] in visible:
                 visible.remove(row["key"])
-                family.append(dict(row, depth=depth))
-                stack.extend((child, depth + 1) for child in reversed(children.get(row["key"], ())))
+                family.append(dict(row, depth=depth, **({"parent_preview": above} if above else {})))
+                preview = row.get("preview") or above
+                stack.extend((child, depth + 1, preview) for child in reversed(children.get(row["key"], ())))
         yield family
 
 
@@ -398,7 +399,8 @@ AGENTS_HELP = (
     SAVE_HELP,
     ("Agents rows", (
         ("", "Chats with a tmux pane come first, then working, reply and idle within each group."),
-        ("", "A chat's name is green when a terminal is attached to its tmux session, orange when none is."),
+        ("", "A chat's name is green when a terminal is attached to its tmux session, orange when none is. "
+             "A child chat without its own pane takes its parent's colour."),
         ("", "↳ marks child chats in the same name column as their parents. A listed "
              "parent shows its children even when u hides chats without tmux. When the parent leaves, the "
              "child moves to the top level with its own children."),
@@ -4161,7 +4163,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         chat_x, chat_word = chat_providers.get(i, (0, ""))
         if chat_word and not (overlay and right_edge - len(hint) - 1 < chat_x + cells(chat_word)):
             put(y, chat_x, chat_word, palette.get(("provider", record.get("source") or ""), muted))
-        name_ink = curses.A_DIM if row.get("listening") is False else attachment_ink(row.get("preview"), palette)
+        name_ink = row_ink(row, palette)
         if name:
             put(y, row_name_x, name, name_ink | (ink if chosen else 0))
         if number and section in ("runs", "finished"):
@@ -5149,8 +5151,10 @@ def activity_clock(at):
 
 
 def row_ink(row, palette):
-    """The colour of a chat's name in the list."""
-    return curses.A_DIM if row.get("listening") is False else attachment_ink(row.get("preview"), palette)
+    """The colour of a chat's name in the list. A child without a pane takes its parent's."""
+    if row.get("listening") is False:
+        return curses.A_DIM
+    return attachment_ink(row.get("preview") or row.get("parent_preview"), palette)
 
 
 def message_line(event):
