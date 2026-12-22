@@ -27,7 +27,7 @@ from src.cat_herdr.als_pane import SAVED_CHATS_HELP, TMUX_HELP, saved_chats_page
 from src.cat_herdr.als_pane import TimedRead, background_refresh, next_key, PANE_SCAN_FAILED
 from src.cat_herdr.als_pane import (ACTIVITY_DETAIL_LINES, ActivityFeed, inline_activity, paint_feed, paint_inline,
                                     read_activity, with_activity_hint, prepare_agents,
-                                    CHAT_MIN_ROOM, chat_activity, chat_branch_x, flat_text, messages_in_full, turn_in_view)
+                                    CHAT_MIN_ROOM, chat_activity, flat_text, messages_in_full, turn_in_view)
 from src.cat_herdr.als_pane import (attach_hint, fold_hint, chat_actions, chat_arrows, repo_arrows, cells, OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
                                     AgentRepoTree, RunRepoTree, SEAT_ACTIVITY_HELP, agent_list, agent_row_fields,
                                     card_seats, draw_seat_activity, paint_seat_row, seat_card_key,
@@ -1429,6 +1429,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         selected_usage = session_usage(records.get(rows[selected]["key"], {}))
     name_x = 13 if width >= 48 else 11 if width >= 40 else 7 if width >= 30 else 4
     chat_name_x = name_x + (2 if repo_view and width >= 20 else int(repo_view))
+    branch_x = list_row_gutter(chat_name_x - name_x, name_x, width, "")[1]
     window = rows[selected].get("preview") if rows else None
 
     def in_run(j):
@@ -1496,7 +1497,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         elif selected_page == "agents":
             reserve = chat_detail_floor(row, records.get(row["key"], {}), width, palette, selected_usage)
         if chat_view:
-            spare = detail_limit - reserve if width - 3 - chat_name_x >= CHAT_MIN_ROOM else 0
+            spare = detail_limit - reserve if width - 1 - branch_x >= CHAT_MIN_ROOM else 0
             inline = chat_activity(activity, rows, layout,
                                    lambda i: (row_page(pages, page, i, rows) == "agents"
                                               and rows[i].get("run") is None and not rows[i].get("orch")),
@@ -1598,7 +1599,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             show_name = sum(map(cell_width, printable(list_name(row)))) > name_room
         seen = ()
         if chat_view and selected in inline:
-            seen = messages_in_full(inline[selected], chat_branch_x(row, name_start(selected), width), width)
+            seen = messages_in_full(inline[selected], branch_x, width)
         content = selection_details(row, records.get(row["key"], {}), selected_page,
                                     width, detail_limit, show_name, palette, selected_usage, seen=seen)
     if previewing:
@@ -1862,7 +1863,6 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         if capture is not None:
             prompt_placed = capture.paint(screen, row_prompt, max(1, width - 1), ink)
             capture = None
-        branch_x = chat_branch_x(row, row_name_x, width) if chat_view else row_name_x + 2
         y = faint_rules(i, paint_inline(put, y + 1, branch_x, width, inline.get(i, ()), palette))
     # The keys sit right under the list, so the detail and preview start below them.
     if content:

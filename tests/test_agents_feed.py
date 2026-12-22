@@ -558,7 +558,7 @@ class InlinePaintTests(unittest.TestCase):
                 self.assertEqual({hits[y] for y in (alpha, alpha + 4, alpha + 5)}, {0, 1, 2})
                 for y in (alpha + 1, alpha + 2, alpha + 3, alpha + 6):
                     self.assertNotIn(y, hits)
-                self.assertGreater(lines[alpha + 2].index("A2"), lines[alpha].index("alpha"))
+                self.assertEqual(lines[alpha + 2].index("├─"), 4)
                 self.assertNotIn("A2", off.text())
 
     def test_a_tight_list_shrinks_inline_steps_evenly_then_drops_them(self):

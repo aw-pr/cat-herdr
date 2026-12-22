@@ -212,12 +212,10 @@ inline messages when you switch back to flat. An open preview takes the space
 first. Closing it brings back the view and any pause. A short pane shrinks or
 drops the activity before any row, detail or key.
 
-Press `c` for the chat view. It puts each agent's recent messages under its
-name, working or idle, in the flat list and the repo tree, and replaces the
-separate feed and the inline messages while it is on. Nested agents keep their
-messages under their own names. The lines follow the feed's rules: up to
-three, oldest first, one line each, with your prompt in cyan above the latest
-two replies and one local time beside the newest line when there is room.
+The `c` view covers both working and idle agents in the flat list and the
+repo tree. Each agent gets up to three lines in chronological order, with
+your prompt in cyan above the latest two replies. The newest line includes
+the local time when space permits.
 Agents with no readable messages, folded repos, hidden chats and the
 Autometta section get no lines and no placeholder.
 

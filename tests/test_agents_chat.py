@@ -128,7 +128,7 @@ class ChatPaintTests(unittest.TestCase):
                         self.assertEqual(sum(name in line for line in lines), 1, "one name row each")
                     self.assertEqual(sorted(hits.values()), sorted(off_hits.values()))
                     self.assertEqual(len(hits), 3, "messages are never targets")
-                    self.assertGreater(lines[screen.row_of("AskALPHA")].index("├─"), lines[screen.row_of(" alpha")].index("alpha"))
+                    self.assertEqual(lines[screen.row_of("AskALPHA")].index("├─"), 4)
                     self.assertIn("V:activity  c:chat on", text)
                     self.assertIn("V:activity  c:chat", off.text())
                     self.assertNotIn("c:chat on", off.text())
@@ -147,11 +147,11 @@ class ChatPaintTests(unittest.TestCase):
                     self.assertTrue(found[0].rstrip().endswith("…") and found[2].count("…") == 1)
                     self.assertTrue(all(packaged_pane.cells(line) < width for line in found))
                     timed = [clock in line for line in found]
-                    self.assertEqual(timed, [False, False, width >= 80])
-                    if width >= 80:
+                    self.assertEqual(timed, [False, False, width >= 44])
+                    if width >= 44:
                         self.assertTrue(found[2].endswith(clock))
                         self.assertEqual(screen.style_at(clock), curses.A_DIM)
-                    self.assertEqual(screen.text().count("12:00:0"), int(width >= 80))
+                    self.assertEqual(screen.text().count("12:00:0"), int(width >= 44))
 
     def test_a_new_prompt_rises_as_replies_arrive_then_stays_above_the_last_two(self):
         before = [step("a", "Old", 0, "prompt"), step("a", "A", 1), step("a", "B", 2)]
@@ -176,14 +176,13 @@ class ChatPaintTests(unittest.TestCase):
                 self.assertEqual(screen.style_at("Answer"), 0)
                 self.assertEqual(screen.style_at("└─"), curses.A_DIM)
 
-    def test_folded_and_hidden_agents_get_no_lines_and_nested_ones_sit_under_their_own_name(self):
+    def test_all_branches_align_under_the_provider_and_skip_hidden_and_folded_agents(self):
         parent, child = chat("parent"), dict(chat("child", status="idle"), depth=1)
         folded, hidden = chat("folded"), chat("hidden")
         events = [event for key in ("parent", "child", "folded", "hidden") for event in turn(key)]
         heading = dict(key="repo", name="repo", section="repo_group", folded=False, chat_count=2, folder="/repo")
         closed = dict(heading, key="other", name="other", folded=True, chat_count=1)
         tree = [heading, dict(parent, section="agents"), dict(child, section="agents"), closed]
-        narrow = dict(flat=17, tree=19)
         for pane in PANES:
             for label, rows, options in (("flat", [parent, child], {}),
                                          ("tree", tree, dict(listed=[parent, child, folded],
@@ -197,33 +196,34 @@ class ChatPaintTests(unittest.TestCase):
                         self.assertEqual(words(own), ["AskPARENT", "MiddlePARENT", "LatestPARENT"])
                         self.assertEqual(words(nested), ["AskCHILD", "MiddleCHILD", "LatestCHILD"])
                         name = lines[screen.row_of("↳ child")]
-                        under_parent = lines[screen.row_of(" parent")].index("parent") + 2
-                        under_child = name.index("child") + 2
-                        self.assertEqual([line.index(line.split()[0]) for line in own], [under_parent] * 3)
-                        self.assertEqual([line.index(line.split()[0]) for line in nested], [under_child] * 3)
-                        self.assertGreater(under_child, under_parent)
-                        clocked = [line for line in own + nested if "12:00:" in line]
-                        if width == 44:
-                            self.assertEqual(under_child, narrow[label])
-                            self.assertEqual(clocked, [], "a time needs more room than the messages do")
-                        else:
-                            self.assertEqual(clocked, [own[-1], nested[-1]])
+                        self.assertEqual(name.index("↳"), lines[screen.row_of(" parent")].index("parent"))
+                        column = 4 if label == "flat" else 6
+                        self.assertTrue(all(line.index(line.split()[0]) == column for line in own + nested))
+                        self.assertEqual([line for line in own + nested if "12:00:" in line], [own[-1], nested[-1]])
                         for absent in ("FOLDED", "HIDDEN"):
                             self.assertNotIn(absent, screen.text())
                         self.assertEqual(len(hits), len(rows))
 
-    def test_nested_lines_fall_back_under_the_parent_column_only_when_no_readable_message_fits(self):
-        parent, child = chat("parent"), dict(chat("child", status="idle"), depth=3)
-        for name_x, width, expected in ((11, 44, 21), (11, 30, 21), (11, 29, 13), (4, 20, 6), (4, 23, 14)):
-            with self.subTest(name_x=name_x, width=width):
-                self.assertEqual(packaged_pane.chat_branch_x(child, name_x, width), expected)
-                self.assertEqual(packaged_pane.chat_branch_x(parent, name_x, width), name_x + 2)
-                self.assertGreaterEqual(width - 1 - expected, packaged_pane.CHAT_MIN_ROOM)
-        events = turn("child")
-        wide = packaged_pane.messages_in_full(events, packaged_pane.chat_branch_x(child, 11, 80), 80)
-        tight = packaged_pane.messages_in_full(events, packaged_pane.chat_branch_x(child, 11, 31), 31)
-        self.assertEqual(len(wide), len(events))
-        self.assertEqual(tight, set(), "a message clipped at the nested column is not counted as read")
+    def test_messages_start_at_the_provider_column_even_for_grandchildren(self):
+        rows = [chat("parent"), dict(chat("child"), depth=1), dict(chat("grandchild"), depth=2)]
+        records = {"parent": {"source": "codex"}, "child": {"source": "cc"}, "grandchild": {"source": "codex"}}
+        events = [event for row in rows for event in turn(row["key"])]
+        for pane in PANES:
+            for width in (44, 80, 159):
+                with self.subTest(module=pane.__name__, width=width):
+                    screen = Screen(34, width)
+                    pages = dict(agents=rows, runs=[], alerts=[], failures=[])
+                    pane.draw(screen, rows, 0, records, "", "", {}, pages, "agents",
+                              autometta_available=False, activity=chatting(pane, events))
+                    lines = screen.lines()
+                    for name, provider in (("parent", "Codex"), ("↳ child", "Claude"), ("↳ grandchild", "Codex")):
+                        header = lines[screen.row_of(name)]
+                        self.assertEqual(header.index(name), lines[1].index("parent"))
+                        messages = block(lines, name)
+                        self.assertEqual(len(messages), 3)
+                        self.assertTrue(all(line.index("─") - 1 == header.index(provider) for line in messages))
+        self.assertEqual(len(packaged_pane.messages_in_full(turn("child"), 4, 80)), 4)
+        self.assertEqual(packaged_pane.messages_in_full(turn("child"), 4, 15), set())
 
     def test_tiny_and_narrow_panes_keep_every_row_and_key_and_drop_the_lines(self):
         rows = [chat(f"c{n}") for n in range(6)]

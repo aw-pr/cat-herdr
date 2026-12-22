@@ -129,13 +129,9 @@ def agent_list(rows, show_without_tmux):
     return [row for family in families for row in family]
 
 
-NEST_STEP = "  "
-
-
 def list_name(row, field="name"):
     name = row.get(field, row["name"])
-    depth = row.get("depth") or 0
-    return f"{NEST_STEP * depth}↳ {name}" if depth else name
+    return f"↳ {name}" if row.get("depth") else name
 
 
 PROVIDERS = {"cc": "Claude", "codex": "Codex", "opencode": "OpenCode", "pi": "Pi"}
@@ -409,7 +405,7 @@ AGENTS_HELP = (
     ("Agents rows", (
         ("", "Chats with a tmux pane come first, then working, reply and idle within each group."),
         ("", "A chat's name is green when a terminal is attached to its tmux session, orange when none is."),
-        ("", "↳ marks a child chat below the chat that started it, one step further in per level. A listed "
+        ("", "↳ marks child chats in the same name column as their parents. A listed "
              "parent shows its children even when u hides chats without tmux. When the parent leaves, the "
              "child moves to the top level with its own children."),
         ("", "Live runs open with their cards showing. A finished run stays here, folded, for 6 hours; "
@@ -3602,6 +3598,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         selected_usage = session_usage(records.get(rows[selected]["key"], {}))
     name_x = 13 if width >= 48 else 11 if width >= 40 else 7 if width >= 30 else 4
     chat_name_x = name_x + (2 if repo_view and width >= 20 else int(repo_view))
+    branch_x = list_row_gutter(chat_name_x - name_x, name_x, width, "")[1]
     window = rows[selected].get("preview") if rows else None
 
     def in_run(j):
@@ -3669,7 +3666,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         elif selected_page == "agents":
             reserve = chat_detail_floor(row, records.get(row["key"], {}), width, palette, selected_usage)
         if chat_view:
-            spare = detail_limit - reserve if width - 3 - chat_name_x >= CHAT_MIN_ROOM else 0
+            spare = detail_limit - reserve if width - 1 - branch_x >= CHAT_MIN_ROOM else 0
             inline = chat_activity(activity, rows, layout,
                                    lambda i: (row_page(pages, page, i, rows) == "agents"
                                               and rows[i].get("run") is None and not rows[i].get("orch")),
@@ -3771,7 +3768,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             show_name = sum(map(cell_width, printable(list_name(row)))) > name_room
         seen = ()
         if chat_view and selected in inline:
-            seen = messages_in_full(inline[selected], chat_branch_x(row, name_start(selected), width), width)
+            seen = messages_in_full(inline[selected], branch_x, width)
         content = selection_details(row, records.get(row["key"], {}), selected_page,
                                     width, detail_limit, show_name, palette, selected_usage, seen=seen)
     if previewing:
@@ -4035,7 +4032,6 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         if capture is not None:
             prompt_placed = capture.paint(screen, row_prompt, max(1, width - 1), ink)
             capture = None
-        branch_x = chat_branch_x(row, row_name_x, width) if chat_view else row_name_x + 2
         y = faint_rules(i, paint_inline(put, y + 1, branch_x, width, inline.get(i, ()), palette))
     # The keys sit right under the list, so the detail and preview start below them.
     if content:
@@ -5154,16 +5150,6 @@ def chat_activity(activity, rows, layout, is_chat, selected, budget):
         if sum(map(len, lines.values())) <= budget:
             return lines
     return {}
-
-
-def chat_branch_x(row, name_x, width):
-    """Where a chat's messages start: under its name, which a nested agent has further right.
-
-    The nested column holds while a readable message fits there; the time beside it is paint_inline's call."""
-    x = name_x + 2
-    depth = row.get("depth") or 0
-    nested = x + cells(NEST_STEP * depth + "↳ ") if depth else x
-    return nested if width - 1 - nested >= CHAT_MIN_ROOM else x
 
 
 def inline_text_room(x, width, clocked=True):

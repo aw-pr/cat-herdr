@@ -883,7 +883,7 @@ class DashboardTests(unittest.TestCase):
                     y = next(y for y, line in frame.items() if "Host chat" in line)
                     self.assertIn("↳ Child chat", frame[y + 1])
                     self.assertIn("↳ Next chat", frame[y + 2])
-                    self.assertEqual(frame[y].index("Host chat") + 2, frame[y + 1].index("↳ "))
+                    self.assertEqual(frame[y].index("Host chat"), frame[y + 1].index("↳ "))
                 for frame in (flat, tree):
                     self.assertIn("u:no tmux 1", footer_of(frame))
                     self.assertFalse(any("Lone chat" in line for line in frame.values()))
@@ -893,7 +893,7 @@ class DashboardTests(unittest.TestCase):
                     self.assertFalse(any("child-repo" in line for line in frame.values()))
                 self.assertTrue(any("Lone chat" in line for line in all_shown.values()))
 
-    def test_flat_list_indents_a_grandchild_two_steps_before_its_prefix(self):
+    def test_child_and_grandchild_share_the_same_arrow_column(self):
         root = dict(key="root", name="Root chat", status="idle", tmux={"session": "root"})
         child = dict(key="child", name="Child chat", status="idle", parent_key="root")
         grandchild = dict(key="grandchild", name="Grandchild chat", status="working", parent_key="child")
@@ -920,8 +920,8 @@ class DashboardTests(unittest.TestCase):
                 frame = frames[0]
                 y = next(y for y, line in frame.items() if "Root chat" in line)
                 name_x = frame[y].index("Root chat")
-                self.assertEqual(frame[y + 1][name_x:].split("Child chat")[0], "  ↳ ")
-                self.assertEqual(frame[y + 2][name_x:].split("Grandchild chat")[0], "    ↳ ")
+                self.assertEqual(frame[y + 1][name_x:].split("Child chat")[0], "↳ ")
+                self.assertEqual(frame[y + 2][name_x:].split("Grandchild chat")[0], "↳ ")
 
     def test_every_chat_on_a_parent_cycle_is_listed_top_level_once(self):
         pair = [dict(key="a", name="A", status="idle", parent_key="b", tmux={"session": "a"}),
