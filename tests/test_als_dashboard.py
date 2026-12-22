@@ -3619,7 +3619,7 @@ class DashboardTests(unittest.TestCase):
                 self.assertIn("EVERYDAY KEYS", text)
                 everyday = [line[0][1] for line in rows if line and line[0][0] == 2]
                 self.assertEqual(everyday[everyday.index("t") + 1], "c")
-                for hint in ("c:chat", "[c]hat", "c:on"):
+                for hint in ("c:chat on", "[c]hat", "c:chat off"):
                     self.assertIn(hint, " ".join(text))
                 self.assertFalse(any(row[:1] and row[0][1] in ("r", "a", "o") for row in rows))
                 columns = {row[1][0] for row in rows if len(row) == 2}
@@ -4235,7 +4235,7 @@ class FooterHintTests(unittest.TestCase):
                     activity = pane.ActivityFeed()
                     if enabled:
                         activity.toggle_chat()
-                    label = "c:chat on" if enabled else "c:chat"
+                    label = "c:chat off" if enabled else "c:chat on"
                     for width in (34, 64, 80, 87, 159):
                         for selected in (0, 1):
                             with self.subTest(module=pane.__name__, width=width, tree=tree, chat=enabled,
@@ -4245,7 +4245,7 @@ class FooterHintTests(unittest.TestCase):
                                                    preview_open=True)
                                 lines, footer = frame["lines"], frame["footer"]
                                 self.assertIn(toggle + "  " + label, lines[0])
-                                self.assertIn("c:on" if enabled and label not in footer else label, footer)
+                                self.assertTrue(label in footer or label.replace("chat ", "") in footer, footer)
                                 self.assertEqual(footer.count("c:"), 1)
                                 self.assertNotIn("[c]hat", lines[2 - selected])
                                 if width == 159:

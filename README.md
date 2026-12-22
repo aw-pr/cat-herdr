@@ -173,9 +173,9 @@ The selected row says, dimmed, what `Enter` does there: `↵ jump`, `↵ tmux`,
 
 Agents starts with a compact list. Press **`c`** to show recent messages
 under working and idle agents. Press it again to return to the previous
-view. The heading and footer show `c:chat` beside `t:tree` or `t:flat`
-when space permits. With messages visible, look for `c:chat on` or the
-shorter `c:on`. The selected row also shows `[c]hat` where it fits.
+view. The heading and footer show `c:chat on` beside `t:tree` or `t:flat`
+when space permits. While messages show, it reads `c:chat off`. Narrow panes
+shorten these to `c:on` and `c:off`. The selected row also shows `[c]hat` where it fits.
 This shortcut affects the whole list.
 
 Press **`→`** or `l` to open the selected chat's live tmux preview below

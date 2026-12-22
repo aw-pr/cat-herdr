@@ -203,9 +203,9 @@ class ChatPaintTests(unittest.TestCase):
                     self.assertEqual(sorted(hits.values()), sorted(off_hits.values()))
                     self.assertEqual(len(hits), 3, "messages are never targets")
                     self.assertEqual(lines[screen.row_of("AskALPHA")].index("├ "), 2)
-                    self.assertIn("c:chat on", lines[0])
-                    self.assertIn("c:chat", off.line(0))
-                    self.assertNotIn("c:chat on", off.text())
+                    self.assertIn("c:chat off", lines[0])
+                    self.assertIn("c:chat on", off.line(0))
+                    self.assertNotIn("c:chat off", off.text())
 
     def test_a_time_sits_beside_the_newest_line_and_long_messages_clip_to_one_line(self):
         rows = [chat("alpha")]
@@ -393,8 +393,8 @@ class ChatPaintTests(unittest.TestCase):
                     self.assertEqual(sorted(hits.values()), sorted(plain_hits.values()), height)
                     footer = [line for line in plain.lines() if "? Help" in line]
                     for line in footer:
-                        self.assertIn(line.split("  c:chat")[0], screen.text(), height)
-                        self.assertIn("c:chat on", screen.text(), height)
+                        self.assertIn(line.split("  c:")[0], screen.text(), height)
+                        self.assertIn("c:chat off", screen.text(), height)
                     count = len(message_lines(screen.lines()))
                     shown.append(count)
                     if height < 8:
@@ -654,12 +654,12 @@ class ChatKeyTests(unittest.TestCase):
                 self.assertEqual(message_lines(off), [])
                 self.assertNotIn("─ Activity", " ".join(off))
                 self.assertEqual(words(block(entered, " beta")), ["AskBETA", "LatestBETA"])
-                self.assertIn("t:tree  c:chat on", entered[0])
+                self.assertIn("t:tree  c:chat off", entered[0])
                 self.assertEqual([chosen_name(frame, ("alpha", "beta")) for frame in (entered, down, up, down_again)],
                                  ["alpha", "beta", "alpha", "beta"])
                 self.assertEqual(message_lines(left), [])
-                self.assertIn("t:tree  c:chat", left[0])
-                self.assertNotIn("c:chat on", " ".join(left))
+                self.assertIn("t:tree  c:chat on", left[0])
+                self.assertNotIn("c:chat off", " ".join(left))
                 self.assertIn("beta", chosen(left))
 
     def test_a_refresh_brings_new_messages_into_the_chat_view(self):
@@ -764,8 +764,8 @@ class ChatKeyTests(unittest.TestCase):
                             self.assertEqual(words(block(frame, " c2")), ["LatestC2"])
                 self.assertEqual(reader.call_count, 1, "a resize reads nothing")
                 for frame in (frames[4], frames[-1]):
-                    self.assertIn("t:tree  c:chat on", frame[0])
-                self.assertFalse(any("c:chat on" in line for line in plain))
+                    self.assertIn("t:tree  c:chat off", frame[0])
+                self.assertFalse(any("c:chat off" in line for line in plain))
 
 
 if __name__ == "__main__":

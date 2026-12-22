@@ -370,8 +370,8 @@ AGENTS_HELP = (
     )),
     ("Activity", (
         ("", "Agents starts compact. Press c for chat lines in either the flat list or the repo tree. "
-             "Look for c:chat beside t and in the footer. The selected row shows [c]hat when space permits. "
-             "The active hint reads c:chat on or c:on."),
+             "Look for c:chat on beside t and in the footer. The selected row shows [c]hat when space permits. "
+             "While messages show, the hint reads c:chat off or c:off."),
         ("", "Working and idle chats show two lines: the latest prompt in cyan and the newest reply. "
              "Branches line up with status dots and text with chat names. When space is tight, the runs below "
              "give up rows first, then prompts go from the bottom of the list, then other chats' lines. "
@@ -3992,7 +3992,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             put(heading_y, x, hint, muted)
             x += len(hint) + 2
         if chat_hint:
-            label = fullest_footer(width - x, chat_hint, CHAT_HINTS[False], "")
+            label = fullest_footer(width - x, chat_hint, CHAT_SHORT_HINTS[chat_view], "")
             if label:
                 put(heading_y, x, label, ink if chat_view else muted)
                 x += len(label) + 2
@@ -4760,7 +4760,7 @@ def footer_hints(page, section, row, record, pages, *, can_open, viewer, can_pre
     return [(restore_hint if agents and wide else "", 0, ""), (no_tmux_hint if agents else "", 1, no_tmux),
             ("? Help", 0, "?", 1 if chat_hint else 0), ("↑↓ move" if section else "", 5, ""), *row_keys,
             (("t:flat" if tree else "t:tree") if tree is not None else "", 1, ""),
-            (chat_hint, 0, "c:on" if activity_view == "chat" else "", 2),
+            (chat_hint, 0, CHAT_SHORT_HINTS[activity_view == "chat"], 2),
             (ATTACH_ALL if agents and any(chat.get("tmux") for chat in pages.get("agents", ()))
              else "", 4, "N:attach all"),
             ("- fold all, + expand live" if agents and (tree or pages.get("runs")) else "", 5, FOLD_KEYS),
@@ -4979,7 +4979,9 @@ ACTIVITY_MODES = ("feed", "inline", "off")
 ACTIVITY_MESSAGES = {"feed": "Activity: shared feed", "inline": "Activity: messages under working chats",
                      "off": "Activity: off"}
 ACTIVITY_HINT = "V:activity"
-CHAT_HINTS = {False: "c:chat", True: "c:chat on"}
+# Like t:tree and t:flat, the hint names what the key does next.
+CHAT_HINTS = {False: "c:chat on", True: "c:chat off"}
+CHAT_SHORT_HINTS = {False: "c:on", True: "c:off"}
 CHAT_MESSAGE = "Chat: messages under agents"
 # Below this many cells beside the list's names the chat view shows no messages.
 CHAT_MIN_ROOM = 8
