@@ -22,7 +22,7 @@ from pathlib import Path
 from collections import Counter, defaultdict
 from queue import Empty, SimpleQueue
 from threading import Event, Lock, Thread
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 from . import saved
 from .activity import ACTIVITY_LINES, bind_codex_panes, chat_steps, collect
@@ -2099,6 +2099,7 @@ def manage_sessions(screen, palette, cctop=True, preselect=None, *, list_views=N
     preselect_pending = preselect is not None
     while True:
         if time.monotonic() >= refresh_activity:
+            held.refresh()
             rows, records, _ = session_snapshot(cctop)
             chats = session_chats(rows, records)
             refresh_activity = time.monotonic() + 2
@@ -3418,13 +3419,44 @@ def chat_provider(source, width, short=False):
 CHAT_PROVIDER_REACH = 26
 
 
-def chat_fields(indices, rows, records, name_start, width, marks, row_end, row_columns, usage_for, ages):
+class HintSpot(NamedTuple):
+    """Where a selected chat's hint goes and which fields it covers. No x means the end of the row."""
+    x: Optional[int]
+    figure: bool = False
+    label: bool = False
+    model: bool = False
+    age: bool = False
+
+
+def chat_hint_spot(hint, label_x, label, age_x, right_edge, figure_x, model_x):
+    """A narrow chat row gives the hint its tokens, then its status word, then its model, then its age."""
+    size = len(hint)
+    figure_x = right_edge if figure_x is None else figure_x
+    after_label = label_x + len(label) + 2
+    if after_label + size < figure_x - 1:
+        return HintSpot(after_label)
+    if after_label + size <= right_edge:
+        return HintSpot(after_label, figure=True)
+    if label_x + size <= right_edge:
+        return HintSpot(label_x, figure=label_x + size >= figure_x, label=True)
+    if model_x is not None and model_x + size <= right_edge:
+        return HintSpot(model_x, figure=model_x + size >= figure_x, label=True, model=True)
+    if age_x is not None and age_x + size <= right_edge:
+        return HintSpot(age_x, figure=age_x + size >= figure_x, label=True, model=True, age=True)
+    return HintSpot(None, figure=True, label=True, model=True)
+
+
+def chat_fields(indices, rows, records, name_start, width, marks, row_end, row_columns, usage_for, ages,
+                selected=None, hint=""):
     """Fit chat rows as name, provider, then the other fields.
 
-    The provider gives way first: it shortens, then goes, before a name, a model or a missing hook loses anything.
+    The provider gives way first: a name that runs past the shared column gives up its own, then the rest
+    shorten, then go, before a name, a model or a missing hook loses anything.
     Returns {row: (x, provider)} and agent_row_fields' result.
     """
     indices = list(indices)
+    # An orchestrator inside a run is painted in the run's own columns.
+    chats = [i for i in indices if rows[i].get("run") is None]
     usages = {}
 
     def usage(i):
@@ -3436,41 +3468,84 @@ def chat_fields(indices, rows, records, name_start, width, marks, row_end, row_c
         return agent_row_fields(indices, rows, records, name_start, width, marks, row_end, row_columns, usage, ages,
                                 tails={i: x + cells(provider) for i, (x, provider) in providers.items()})
 
-    def losses(placed, *, figures):
-        """The rows that show less than they would without a provider."""
-        return {i for i in indices
-                if (placed[1].get(i) or ("", ""))[1] != (plain[1].get(i) or ("", ""))[1]
-                or ((figures or rows[i].get("listening") is False)
-                    and (placed[0].get(i) or ("", ""))[1] != (plain[0].get(i) or ("", ""))[1])}
+    labels = {i: STATES.get(rows[i]["status"], UNKNOWN)[0] for i in chats}
+    columns = {i: row_columns(i, labels[i]) for i in chats}
+
+    def kept(placed, i, figures):
+        """The model and figure row i shows, after its hint has covered what it must."""
+        figure_x, figure = placed[0].get(i) or (None, "")
+        model_x, model = placed[1].get(i) or (None, "")
+        spot = None
+        if i == selected and hint and columns[i][0] is not None:
+            label_x, age_x = placed[2].get(i, (columns[i][0], columns[i][0] - columns[i][1]))
+            spot = chat_hint_spot(hint, label_x, labels[i], age_x if columns[i][1] and i in ages else None,
+                                  row_end(i), figure_x, model_x)
+            model = "" if spot.model else model
+            figure = "" if spot.figure else figure
+        return (model, figure if figures or rows[i].get("listening") is False else ""), spot
+
+    def losses(placed, providers, *, figures):
+        """The rows that show less than they would without a provider, or whose hint would cover it."""
+        lost = set()
+        for i in chats:
+            fields_kept, spot = kept(placed, i, figures)
+            if fields_kept != kept(plain, i, figures)[0]:
+                lost.add(i)
+            elif spot is not None and i in providers:
+                x = row_end(i) - len(hint) - 1 if spot.x is None else spot.x
+                if x < providers[i][0] + cells(providers[i][1]) + 1:
+                    lost.add(i)
+        return lost
 
     plain = fields({})
     ends, limits = {}, {}
-    for i in indices:
-        room = row_columns(i, STATES.get(rows[i]["status"], UNKNOWN)[0])[2]
+    for i in chats:
+        room = columns[i][2]
         ends[i] = name_start(i) + min(cells(printable(list_name(rows[i]))), room) + 2
         limits[i] = name_start(i) + room
     # Long names keep the provider beside them instead of pushing everyone's column away.
     column = max((end for i, end in ends.items() if end <= name_start(i) + CHAT_PROVIDER_REACH), default=0)
+    beyond = sorted((i for i in chats if ends[i] > column), key=ends.get, reverse=True)
 
-    def place(short, beyond):
-        """Providers in the shared column, with those of names that run past it only when `beyond`."""
+    def place(short, without=()):
         providers = {}
-        for i in indices:
+        for i in chats:
             provider = chat_provider(records.get(rows[i]["key"], {}).get("source") or "", width, short)
             x = max(column, ends[i])
-            if provider and x + cells(provider) <= limits[i] and (beyond or x == column):
+            if i not in without and provider and x + cells(provider) <= limits[i]:
                 providers[i] = x, provider
         return providers
 
-    for short, beyond in ((False, True), (False, False), (True, False)):
-        providers = place(short, beyond)
+    def crowded(providers):
+        """Whether the shared column has no room for a word that its short form might fit."""
+        return any(i not in providers and i not in beyond
+                   and chat_provider(records.get(rows[i]["key"], {}).get("source") or "", width) for i in chats)
+
+    for count in range(len(beyond) + 1):
+        providers = place(False, beyond[:count])
+        if crowded(providers):
+            break
         placed = fields(providers)
-        if not losses(placed, figures=not short):
+        lost = losses(placed, providers, figures=True)
+        if not lost:
             return providers, placed
-    lost = losses(placed, figures=False)
+        if lost == {selected} and selected not in beyond:
+            break
+    without = set(beyond)
+    if not crowded(place(False)) and selected in chats:
+        # Only the selected row carries a hint, so it alone gives up its provider for one.
+        providers = place(False, without | {selected})
+        placed = fields(providers)
+        if not losses(placed, providers, figures=True):
+            return providers, placed
+    providers = place(True, without)
+    placed = fields(providers)
+    lost = losses(placed, providers, figures=False)
+    if not lost:
+        return providers, placed
     providers = {i: spot for i, spot in providers.items() if i not in lost}
     placed = fields(providers)
-    if losses(placed, figures=False):
+    if losses(placed, providers, figures=False):
         return {}, plain
     return providers, placed
 
@@ -3783,7 +3858,11 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     status_rows = (rows[i] for i in layout if isinstance(i, int)
                    and rows[i].get("run") is None
                    and row_page(pages, page, i, rows) not in ("failures", "cards", "seats", "repo_group"))
-    status_x = status_column(status_rows, chat_name_x + run_indent, width, age_room,
+    # Names start nine cells left of name_x, which leaves room for every provider of up to seven cells.
+    wide_provider = int(any(cells(chat_provider(records.get(rows[i]["key"], {}).get("source") or "", width)) > 7
+                            for i in layout if isinstance(i, int) and rows[i].get("run") is None
+                            and row_page(pages, page, i, rows) == "agents"))
+    status_x = status_column(status_rows, chat_name_x + run_indent + wide_provider, width, age_room,
                              name_field="flat_name" if runs_tree else "name")
     marks = {}
     for i, arrows in hidden_counts(groups, layout).items():
@@ -3832,7 +3911,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
 
     agents = (i for i in layout if isinstance(i, int) and row_page(pages, page, i, rows) == "agents")
     chat_providers, (agent_figures, chat_models, chat_columns) = chat_fields(
-        agents, rows, records, name_start, width, marks, row_end, row_columns, usage_for, ages)
+        agents, rows, records, name_start, width, marks, row_end, row_columns, usage_for, ages, selected,
+        row_hint("agents", rows[selected], records.get(rows[selected]["key"], {}), pages)
+        if rows and selected_page == "agents" else "")
 
     content = []
     if details and failure_scroll is not None and selected_page == "failures":
@@ -4044,24 +4125,11 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         if label_x is not None:
             label_x, age_x = chat_columns.get(i, (label_x, label_x - age_width))
             if hint and section == "agents":
-                # A narrow chat row gives the hint its tokens, then its status word, then its model.
-                figure_x = agent_figures[i][0] if i in agent_figures else right_edge
-                after_label = label_x + len(label) + 2
-                if after_label + len(hint) < figure_x - 1:
-                    pass
-                elif after_label + len(hint) <= right_edge:
-                    hide_figure = True
-                elif label_x + len(hint) <= right_edge:
-                    hide_label = True
-                    hide_figure = label_x + len(hint) >= figure_x
-                elif i in chat_models and chat_models[i][0] + len(hint) <= right_edge:
-                    hide_label = hide_model = True
-                    hide_figure = chat_models[i][0] + len(hint) >= figure_x
-                elif age_width and i in ages and age_x + len(hint) <= right_edge:
-                    hide_label = hide_model = hide_age = True
-                    hide_figure = age_x + len(hint) >= figure_x
-                else:
-                    hide_figure = hide_label = hide_model = overlay = True
+                spot = chat_hint_spot(hint, label_x, label, age_x if age_width and i in ages else None, right_edge,
+                                      agent_figures[i][0] if i in agent_figures else None,
+                                      chat_models[i][0] if i in chat_models else None)
+                hide_figure, hide_label, hide_model, hide_age = spot[1:]
+                overlay = spot.x is None
             if age_width and i in ages and not hide_age:
                 stamp = ages[i] or "—"
                 if i in chat_columns:
@@ -5799,6 +5867,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
     def take_snapshot():
         if timed is not None:
             timed.discard()
+        held.refresh()
         return remember(dashboard_snapshot(known_managed, settings))
 
     def timed_read(managed, shown, wanted):
@@ -5807,7 +5876,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
         held.refresh()
         hold_turns(listed, snapshot[1])
         events = read_activity(listed, snapshot[1]) if wanted else None
-        return snapshot, managed, tmux_sessions(), events
+        return snapshot, managed, tmux_sessions(), events, wanted
 
     def wants_activity():
         return page == "agents" and activity.wanted
@@ -5841,11 +5910,11 @@ def run_dashboard(screen, settings, autosave, usage=None):
         if forced or landed is not None:
             if usage is not None:
                 usage.read_statusline()
-            events = None
+            events, asked = None, True
             if landed is None:
                 pages, records, empty = take_snapshot()
             else:
-                snapshot, managed, (sessions, _), events = landed
+                snapshot, managed, (sessions, _), events, asked = landed
                 known_managed.clear()
                 known_managed.update(managed)
                 pages, records, empty = remember(snapshot)
@@ -5872,7 +5941,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             tree_cards = {}
             pages["notices"] = ([dict(notice, key=notice["id"]) for notice in current_notices()]
                                  if page == "notices" and autometta_available else [])
-            refresh_at = time.monotonic() + (2 if events is not None or not wants_activity() else 0)
+            refresh_at = time.monotonic() + (2 if asked or not wants_activity() else 0)
         elif due and timed is None:
             timed = TimedRead(timed_read, set(known_managed), show_without_tmux, wants_activity())
         tree_cards = {ident: cards for ident, cards in tree_cards.items() if ident in expanded}

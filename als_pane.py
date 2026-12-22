@@ -25,7 +25,7 @@ from src.cat_herdr.activity import bind_codex_panes
 from src.cat_herdr.quota import quota_header, quota_palette, read_quota
 from src.cat_herdr.als_pane import SAVED_CHATS_HELP, TMUX_HELP, saved_chats_page, open_agent_group
 from src.cat_herdr.als_pane import TimedRead, background_refresh, next_key, PANE_SCAN_FAILED
-from src.cat_herdr.als_pane import (ACTIVITY_DETAIL_LINES, ActivityFeed, inline_activity, gaps_fit, chat_fields, paint_feed, paint_inline,
+from src.cat_herdr.als_pane import (ACTIVITY_DETAIL_LINES, ActivityFeed, inline_activity, gaps_fit, chat_fields, chat_hint_spot, chat_provider, paint_feed, paint_inline,
                                     read_activity, with_activity_hint, prepare_agents,
                                     CHAT_HINTS, CHAT_MIN_ROOM, chat_activity, flat_text, messages_in_full, turn_in_view)
 from src.cat_herdr.als_pane import (hold_turns, attach_hint, fold_hint, chat_actions, chat_arrows, repo_arrows, cells, OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
@@ -1538,7 +1538,11 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     status_rows = (rows[i] for i in layout if isinstance(i, int)
                    and rows[i].get("run") is None
                    and row_page(pages, page, i, rows) not in ("failures", "cards", "seats", "repo_group"))
-    status_x = status_column(status_rows, chat_name_x + run_indent, width, age_room,
+    # Names start nine cells left of name_x, which leaves room for every provider of up to seven cells.
+    wide_provider = int(any(cells(chat_provider(records.get(rows[i]["key"], {}).get("source") or "", width)) > 7
+                            for i in layout if isinstance(i, int) and rows[i].get("run") is None
+                            and row_page(pages, page, i, rows) == "agents"))
+    status_x = status_column(status_rows, chat_name_x + run_indent + wide_provider, width, age_room,
                              name_field="flat_name" if runs_tree else "name")
     marks = {}
     for i, arrows in hidden_counts(groups, layout).items():
@@ -1587,7 +1591,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
 
     agents = (i for i in layout if isinstance(i, int) and row_page(pages, page, i, rows) == "agents")
     chat_providers, (agent_figures, chat_models, chat_columns) = chat_fields(
-        agents, rows, records, name_start, width, marks, row_end, row_columns, usage_for, ages)
+        agents, rows, records, name_start, width, marks, row_end, row_columns, usage_for, ages, selected,
+        row_hint("agents", rows[selected], records.get(rows[selected]["key"], {}), pages)
+        if rows and selected_page == "agents" else "")
 
     content = []
     if details and failure_scroll is not None and selected_page == "failures":
@@ -1799,24 +1805,11 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         if label_x is not None:
             label_x, age_x = chat_columns.get(i, (label_x, label_x - age_width))
             if hint and section == "agents":
-                # A narrow chat row gives the hint its tokens, then its status word, then its model.
-                figure_x = agent_figures[i][0] if i in agent_figures else right_edge
-                after_label = label_x + len(label) + 2
-                if after_label + len(hint) < figure_x - 1:
-                    pass
-                elif after_label + len(hint) <= right_edge:
-                    hide_figure = True
-                elif label_x + len(hint) <= right_edge:
-                    hide_label = True
-                    hide_figure = label_x + len(hint) >= figure_x
-                elif i in chat_models and chat_models[i][0] + len(hint) <= right_edge:
-                    hide_label = hide_model = True
-                    hide_figure = chat_models[i][0] + len(hint) >= figure_x
-                elif age_width and i in ages and age_x + len(hint) <= right_edge:
-                    hide_label = hide_model = hide_age = True
-                    hide_figure = age_x + len(hint) >= figure_x
-                else:
-                    hide_figure = hide_label = hide_model = overlay = True
+                spot = chat_hint_spot(hint, label_x, label, age_x if age_width and i in ages else None, right_edge,
+                                      agent_figures[i][0] if i in agent_figures else None,
+                                      chat_models[i][0] if i in chat_models else None)
+                hide_figure, hide_label, hide_model, hide_age = spot[1:]
+                overlay = spot.x is None
             if age_width and i in ages and not hide_age:
                 stamp = ages[i] or "—"
                 if i in chat_columns:
@@ -2320,6 +2313,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
     def take_snapshot():
         if timed is not None:
             timed.discard()
+        held.refresh()
         return remember(dashboard_snapshot(known_managed, settings))
 
     def timed_read(managed, shown, wanted):
@@ -2328,7 +2322,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
         held.refresh()
         hold_turns(listed, snapshot[1])
         events = read_activity(listed, snapshot[1]) if wanted else None
-        return snapshot, managed, tmux_sessions(), events
+        return snapshot, managed, tmux_sessions(), events, wanted
 
     def wants_activity():
         return page == "agents" and activity.wanted
@@ -2362,11 +2356,11 @@ def run_dashboard(screen, settings, autosave, usage=None):
         if forced or landed is not None:
             if usage is not None:
                 usage.read_statusline()
-            events = None
+            events, asked = None, True
             if landed is None:
                 pages, records, empty = take_snapshot()
             else:
-                snapshot, managed, (sessions, _), events = landed
+                snapshot, managed, (sessions, _), events, asked = landed
                 known_managed.clear()
                 known_managed.update(managed)
                 pages, records, empty = remember(snapshot)
@@ -2393,7 +2387,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             tree_cards = {}
             pages["notices"] = ([dict(notice, key=notice["id"]) for notice in current_notices()]
                                  if page == "notices" and autometta_available else [])
-            refresh_at = time.monotonic() + (2 if events is not None or not wants_activity() else 0)
+            refresh_at = time.monotonic() + (2 if asked or not wants_activity() else 0)
         elif due and timed is None:
             timed = TimedRead(timed_read, set(known_managed), show_without_tmux, wants_activity())
         tree_cards = {ident: cards for ident, cards in tree_cards.items() if ident in expanded}

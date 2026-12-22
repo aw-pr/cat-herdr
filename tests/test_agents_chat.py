@@ -246,6 +246,35 @@ class ChatPaintTests(unittest.TestCase):
                     if width == 28:
                         self.assertNotIn("CL", one)
 
+    def test_one_long_name_gives_up_only_its_own_provider(self):
+        long = "x" * 52
+        rows = [chat("cat-herdr"), chat("principle-reviewer 28-11 fix"), chat(long)]
+        records = dict(zip((row["key"] for row in rows), ({"source": "cc"}, {"source": "cc"}, {"source": "codex"})))
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                screen = Screen(34, 88)
+                pages = dict(agents=rows, runs=[], alerts=[], failures=[])
+                pane.draw(screen, rows, 0, records, "", "", {}, pages, "agents", autometta_available=False)
+                lines = screen.lines()
+                self.assertIn("Claude", lines[screen.row_of("principle-reviewer")])
+                self.assertIn("Claude", lines[screen.row_of("cat-herdr")])
+
+    def test_every_provider_fits_beside_the_longest_name_when_there_is_room(self):
+        rows = [chat("review the new layout"), chat("queue"), chat("mcp-hub")]
+        records = {"review the new layout": {"source": "opencode"}, "queue": {"source": "opencode"},
+                   "mcp-hub": {"source": "cc"}}
+        for pane in PANES:
+            for width in (60, 120, 200):
+                with self.subTest(module=pane.__name__, width=width):
+                    screen = Screen(34, width)
+                    pages = dict(agents=rows, runs=[], alerts=[], failures=[])
+                    pane.draw(screen, rows, 1, records, "", "", {}, pages, "agents", autometta_available=False)
+                    lines = screen.lines()
+                    columns = {lines[screen.row_of(name)].find(provider) for name, provider in
+                               (("review", "OpenCode"), ("queue", "OpenCode"), ("mcp-hub", "Claude"))}
+                    self.assertEqual(len(columns), 1)
+                    self.assertGreater(columns.pop(), 0)
+
     def test_a_blank_line_follows_each_group_only_when_every_message_still_fits(self):
         rows = [chat("one"), chat("two")]
         records = {key: {"source": "cc"} for key in ("one", "two")}

@@ -171,7 +171,10 @@ JOIN = 256
 
 
 class LogReader:
-    """Reads one growing log. Appended lines are read once; a replaced, rewritten or shortened log starts again."""
+    """Reads one growing log. Appended lines are read once; a replaced, rewritten or shortened log starts again.
+
+    An edit in place that also adds lines is noticed only when it changes the JOIN bytes before the last read's end.
+    """
 
     def __init__(self, source, path):
         self.source, self.path = source, path
@@ -187,13 +190,20 @@ class LogReader:
         key = stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
         with self.lock:
             if key != self.key:
-                self.result = self.read_on(stat)
+                try:
+                    self.result = self.read_on(stat)
+                except BaseException:
+                    # Some lines may be counted and others lost, so the next read starts from the top.
+                    self.key = None
+                    raise
                 self.key = key
             return self.result
 
     def read_on(self, stat):
         with self.path.open("rb") as stream:
-            if self.key is None or self.key[:2] != (stat.st_dev, stat.st_ino) or not self.continues(stream):
+            # An append always grows the file, so the same size with a new time is a rewrite.
+            if (self.key is None or self.key[:2] != (stat.st_dev, stat.st_ino) or self.key[2] == stat.st_size
+                    or not self.continues(stream)):
                 self.restart()
                 if self.source == "codex" and stat.st_size > LOG_TAIL:
                     # The usual case has both cumulative usage and a turn near the end.
@@ -251,6 +261,19 @@ class LogReader:
 CacheInfo = namedtuple("CacheInfo", "hits misses maxsize currsize")
 
 
+def find_log(root, pattern):
+    """The first file `pattern` matches. A name directly under each project folder needs no directory walk."""
+    folder, _, name = pattern.partition("/")
+    if folder != "*" or set(name) & set("*?[/"):
+        return next(root.glob(pattern), None)
+    try:
+        folders = os.listdir(root)
+    except OSError:
+        return None
+    base = os.fspath(root)
+    return next((root / each / name for each in folders if os.path.exists(f"{base}/{each}/{name}")), None)
+
+
 class LogPaths:
     """Where each chat's log is.
 
@@ -258,7 +281,7 @@ class LogPaths:
     is not there after a wait that doubles up to MISS_LIMIT, and a chat's first log shows within that wait.
     """
 
-    MISS_FIRST, MISS_LIMIT = 2, 60
+    MISS_FIRST, MISS_LIMIT = 2, 8
 
     def __init__(self):
         self.cache_clear()
@@ -273,7 +296,7 @@ class LogPaths:
         until, wait = self.missing.get(key, (0, 0))
         if held.on and time.monotonic() < until:
             raise StopIteration
-        path = next(root.glob(pattern), None)
+        path = find_log(root, pattern)
         if path is None:
             wait = min(self.MISS_LIMIT, wait * 2 or self.MISS_FIRST)
             self.missing[key] = time.monotonic() + wait, wait

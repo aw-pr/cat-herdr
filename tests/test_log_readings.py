@@ -97,6 +97,22 @@ class LogReaderTest(unittest.TestCase):
                 self.assertEqual(reader.read(self.path.stat()), self.whole("cc"))
 
 
+    def test_a_same_size_rewrite_and_a_failed_read_start_again(self):
+        rng = random.Random(3)
+        turn = json.dumps(dict(type="turn_context", payload=dict(model="gpt-6.1-sol", effort="high"))).encode() + b"\n"
+        self.path.write_bytes(turn + b"".join(codex_line(rng, n) for n in range(5)))
+        reader = usage.LogReader("codex", self.path)
+        reader.read(self.path.stat())
+        with self.path.open("ab") as stream:
+            stream.write(turn.replace(b"6.1", b"6.2"))
+        with patch.object(usage.CodexTotals, "read", side_effect=OSError), self.assertRaises(OSError):
+            reader.read(self.path.stat())
+        self.assertEqual(reader.read(self.path.stat())[1], ("gpt-6.2-sol", "high"))
+        self.path.write_bytes(self.path.read_bytes().replace(b"gpt-6.2", b"gpt-6.3"))
+        os.utime(self.path, ns=(1, 1))
+        self.assertEqual(reader.read(self.path.stat())[1], ("gpt-6.3-sol", "high"))
+
+
 class HeldReadingsTest(unittest.TestCase):
     def setUp(self):
         self.addCleanup(usage.held.stop)
