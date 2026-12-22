@@ -239,7 +239,7 @@ def chat_steps(identity, *, text_only=False):
         return file_steps(identity[0], path, text_only=text_only)
     except FileNotFoundError:
         # A found transcript has moved or gone, so its remembered path is stale.
-        log_path.cache_clear()
+        log_path.forget(path)
     except OSError:
         pass
     return ()

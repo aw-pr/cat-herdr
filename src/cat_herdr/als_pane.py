@@ -31,7 +31,7 @@ from .als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pa
 from .als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
                        run_figures, stage_models, SEAT_OF_ROLE)
 from .native import link_parents, merge_rows, pane_hints, published_identity, snapshots
-from .usage import Usage, log_path, records as transcript_records, session_model, session_usage, transcript_identity
+from .usage import Usage, held, log_path, records as transcript_records, session_model, session_usage, transcript_identity
 from .config import ConfigError, Settings, config_path, dashboard_settings, load_settings, toggle_integration
 from .list_view import load_list_views, toggle_list_view
 from .subscription_usage import CLAUDE_WINDOWS, SubscriptionUsage
@@ -881,17 +881,19 @@ def conversation_turn(stream, provider, prompted=True):
     return prompt, reply
 
 
-@lru_cache(maxsize=32)
+@lru_cache(maxsize=128)
 def read_last_turn(provider, path, modified, size, tail_only=False):
     """With tail_only, a prompt above the last 64 KiB is never searched for, so the read stays bounded."""
     with path.open("rb") as stream:
-        if size > 65536:
-            stream.seek(size - 65536)
+        tail = 65536
+        while size > tail:
+            stream.seek(size - tail)
             stream.readline()
             turn = conversation_turn(stream, provider, prompted=not tail_only)
             if turn[0] or tail_only:
                 return turn
-            stream.seek(0)
+            tail *= 8
+        stream.seek(0)
         return conversation_turn(stream, provider, prompted=not tail_only)
 
 
@@ -907,19 +909,29 @@ def transcript_file(identity):
 
 def read_transcript(identity, reader, empty):
     """reader(provider, path, mtime, size) on the chat's transcript, or empty when there is none."""
+    path = None
     try:
         path = transcript_file(identity)
         stat = path.stat()
         return reader(identity[0], path, stat.st_mtime_ns, stat.st_size)
     except FileNotFoundError:
-        log_path.cache_clear()
+        log_path.forget(path)
     except (OSError, StopIteration):
         pass
     return empty
 
 
 def last_turn(identity):
-    return read_transcript(identity, read_last_turn, ("", ""))
+    return held.get(("turn", identity), read_transcript, identity, read_last_turn, ("", ""))
+
+
+def hold_turns(rows, records):
+    """Read the last turn of each listed chat ahead of the selection reaching it."""
+    if held.on:
+        for row in rows:
+            identity = transcript_identity(records.get(row["key"], {}))
+            if identity and identity[0] in ("cc", "codex"):
+                last_turn(identity)
 
 
 def read_last_reply(provider, path, modified, size):
@@ -928,7 +940,7 @@ def read_last_reply(provider, path, modified, size):
 
 def last_reply(identity):
     """A headless seat's latest reply: its only prompt sits at the top, beyond the bounded tail."""
-    return read_transcript(identity, read_last_reply, "")
+    return held.get(("reply", identity), read_transcript, identity, read_last_reply, "")
 
 
 ACTIVITY_TAIL = 262144
@@ -2434,6 +2446,7 @@ def printable(text):
     return text if text.isprintable() else "".join(c if c.isprintable() else " " for c in text)
 
 
+@lru_cache(maxsize=4096)
 def cell_width(char):
     if unicodedata.category(char) in ("Mn", "Me"):
         return 0
@@ -4557,6 +4570,7 @@ def view_hints(page, autometta_available, tree=None):
 FOOTER_TWO_ROWS_HEIGHT = 20
 
 
+@lru_cache(maxsize=8192)
 def cells(text):
     return sum(map(cell_width, text))
 
@@ -4567,6 +4581,11 @@ def pack_hints(room, hints, rows=1):
     Until the rest fit, the lowest-ranked step is taken: a hint takes its short form at its
     short_rank (its rank by default) and is left out at its rank. A narrow footer so keeps
     whole keys rather than cutting one in half."""
+    return list(packed_hints(room, tuple(map(tuple, hints)), rows))
+
+
+@lru_cache(maxsize=1024)
+def packed_hints(room, hints, rows):
     hints = [[text, rank, short, short_rank[0] if short_rank else rank]
              for text, rank, short, *short_rank in hints if text]
 
@@ -5718,6 +5737,7 @@ def run(screen, settings=Settings()):
         except Shutdown:
             pass
         finally:
+            held.stop()
             if usage is not None:
                 usage.close()
             autosave.save()
@@ -5766,6 +5786,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
     agent_selection = 0
     records = {}
     background = background_refresh(screen)
+    if background:
+        held.start()
     timed = None
     activity = ActivityFeed()
 
@@ -5781,7 +5803,10 @@ def run_dashboard(screen, settings, autosave, usage=None):
 
     def timed_read(managed, shown, wanted):
         snapshot = dashboard_snapshot(managed, settings)
-        events = read_activity(agent_list(snapshot[0]["agents"], shown), snapshot[1]) if wanted else None
+        listed = agent_list(snapshot[0]["agents"], shown)
+        held.refresh()
+        hold_turns(listed, snapshot[1])
+        events = read_activity(listed, snapshot[1]) if wanted else None
         return snapshot, managed, tmux_sessions(), events
 
     def wants_activity():
@@ -5845,15 +5870,17 @@ def run_dashboard(screen, settings, autosave, usage=None):
                          for scope, owner in pages.get("orchestrators", {}).items()}
             seen_live = unfold_new_live_runs(pages, records, expanded, seen_live)
             tree_cards = {}
+            pages["notices"] = ([dict(notice, key=notice["id"]) for notice in current_notices()]
+                                 if page == "notices" and autometta_available else [])
+            refresh_at = time.monotonic() + (2 if events is not None or not wants_activity() else 0)
+        elif due and timed is None:
+            timed = TimedRead(timed_read, set(known_managed), show_without_tmux, wants_activity())
+        tree_cards = {ident: cards for ident, cards in tree_cards.items() if ident in expanded}
+        if expanded - tree_cards.keys():
             for run_row in pages["runs"] + pages.get("finished", []):
                 ident = run_ident(records, run_row)
                 if ident in expanded and ident not in tree_cards:
                     tree_cards[ident] = card_tree(pages, records, run_row)
-            pages["notices"] = ([dict(notice, key=notice["id"]) for notice in current_notices()]
-                                 if page == "notices" and autometta_available else [])
-            refresh_at = time.monotonic() + 2
-        elif due and timed is None:
-            timed = TimedRead(timed_read, set(known_managed), show_without_tmux, wants_activity())
         pages["agents"] = agent_list(chats, show_without_tmux)
         hidden_count = len(chats) - len(pages["agents"])
         if page in ("card", "seat"):
@@ -6037,7 +6064,6 @@ def run_dashboard(screen, settings, autosave, usage=None):
             if count_origin is not None:
                 cursors[page] = count_origin
             deferred_motion = key
-            refresh_at = 0
             continue
         section = row_page(pages, page, selected, rows) if rows else None
         current_repo_tree = repo_tree if page == "agents" else runs_repo_tree
@@ -6057,8 +6083,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             targets = tuple(jump_numbers)
             target = digit or 10
             if target <= len(targets):
-                if select_node(pages, page, rows, targets[target - 1], records, cursors, expanded):
-                    refresh_at = 0
+                select_node(pages, page, rows, targets[target - 1], records, cursors, expanded)
             count = new_count or 0
             count_until = time.monotonic() + 1.0
             message = str(count) if count >= 10 else ""
@@ -6079,11 +6104,11 @@ def run_dashboard(screen, settings, autosave, usage=None):
             return
         if page == "agents" and key == ord("c"):
             if not activity.wanted:
-                refresh_at = 0
+                refresh_at = time.monotonic()
             message = activity.toggle_chat(preview=preview_open and can_preview)
         elif page == "agents" and key == ord("V"):
             if not activity.wanted:
-                refresh_at = 0
+                refresh_at = time.monotonic()
             message = activity.cycle()
         elif page == "agents" and key == ord("P") and activity.ready and (activity.shown or activity.paused):
             activity.toggle_pause()
@@ -6161,7 +6186,6 @@ def run_dashboard(screen, settings, autosave, usage=None):
             if landing is not None:
                 cursors[page] = landing
             message = ""
-            refresh_at = 0
         elif page == "agents" and key == ord("u"):
             show_without_tmux = not show_without_tmux
             message = ""
@@ -6197,7 +6221,6 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 expanded.discard(ident)
                 cursors[page] = next((row["key"] for row in rows if row.get("section") in ("runs", "finished")
                                       and run_ident(records, row) == ident), cursors.get(page))
-                refresh_at = 0
             elif page == "runs" and runs_repo_tree.active and section in ("runs", "finished"):
                 cursors[page] = runs_repo_tree.parents[keys[selected]]
             else:
@@ -6227,8 +6250,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             count_until = time.monotonic() + 1.0
             if jump_numbers:
                 index = tuple(jump_numbers)[min(counted, len(jump_numbers)) - 1]
-                if select_node(pages, page, rows, index, records, cursors, expanded):
-                    refresh_at = 0
+                select_node(pages, page, rows, index, records, cursors, expanded)
             message = ""
         elif rows and page != "card" and key in LIST_JUMP_KEYS:
             cursors[page] = keys[list_jump(key, selected, set(hits.values()), len(rows), counted)]
@@ -6259,14 +6281,11 @@ def run_dashboard(screen, settings, autosave, usage=None):
         elif section in ("runs", "finished") and page == "runs" and runs_repo_tree.active \
                 and key in (curses.KEY_RIGHT, ord("l")):
             ident = run_ident(records, rows[selected])
-            if ident not in expanded:
-                expanded.add(ident)
-                refresh_at = 0
+            expanded.add(ident)
             message = ""
         elif section in ("runs", "finished") and key in (curses.KEY_ENTER, 10, 13):
             expanded ^= {row_run(records, rows[selected], section)}
             message = ""
-            refresh_at = 0
         elif section == "agents" and key in (curses.KEY_ENTER, 10, 13, curses.KEY_RIGHT, ord("l")) \
                 and not rows[selected].get("tmux"):
             message = ""

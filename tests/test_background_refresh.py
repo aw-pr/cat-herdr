@@ -336,6 +336,18 @@ class BackgroundRefreshTests(unittest.TestCase):
                 self.assertTrue(shows("alpha", 2)(frame) and selected("beta")(frame), frame)
                 board.quit()
 
+    def test_keys_that_change_only_the_view_never_read_on_the_key_thread(self):
+        for pane in MODULES:
+            for keys in ("c", "V", "-", "+", "1", "2", "cc"):
+                with self.subTest(module=pane.__name__, keys=keys):
+                    board = Dashboard(self, pane)
+                    for key in keys:
+                        before = board.screen.press(ord(key))
+                        self.assertIsNotNone(board.screen.first(lambda frame: True, before))
+                    board.quit()
+                    self.assertEqual(board.error, [])
+                    self.assertEqual([read["number"] for read in board.feed.reads if read["thread"] is board.thread], [1])
+
     def test_a_forced_read_overtakes_a_timed_one_whose_rows_are_never_painted(self):
         for pane in MODULES:
             with self.subTest(module=pane.__name__):

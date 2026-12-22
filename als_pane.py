@@ -28,7 +28,7 @@ from src.cat_herdr.als_pane import TimedRead, background_refresh, next_key, PANE
 from src.cat_herdr.als_pane import (ACTIVITY_DETAIL_LINES, ActivityFeed, inline_activity, gaps_fit, chat_fields, paint_feed, paint_inline,
                                     read_activity, with_activity_hint, prepare_agents,
                                     CHAT_HINTS, CHAT_MIN_ROOM, chat_activity, flat_text, messages_in_full, turn_in_view)
-from src.cat_herdr.als_pane import (attach_hint, fold_hint, chat_actions, chat_arrows, repo_arrows, cells, OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
+from src.cat_herdr.als_pane import (hold_turns, attach_hint, fold_hint, chat_actions, chat_arrows, repo_arrows, cells, OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
                                     AgentRepoTree, RunRepoTree, SEAT_ACTIVITY_HELP, agent_list, agent_row_fields,
                                     card_seats, draw_seat_activity, paint_seat_row, seat_card_key,
                                     seat_detail_lines, seat_view,
@@ -39,7 +39,7 @@ from src.cat_herdr.als_pane import (attach_hint, fold_hint, chat_actions, chat_a
                                     paint_session_rows, read_tmux_sessions, reopen_identity, run_model_details,
                                     seat_states, select_node, session_caption, session_chats, show_settings, show_subscription_usage)
 from src.cat_herdr.native import link_parents, merge_rows, pane_hints, published_identity, snapshots
-from src.cat_herdr.usage import Usage, session_usage
+from src.cat_herdr.usage import Usage, held, session_usage
 from src.cat_herdr.config import Settings, dashboard_settings
 from src.cat_herdr.list_view import load_list_views, toggle_list_view
 from src.cat_herdr.subscription_usage import SubscriptionUsage
@@ -802,6 +802,7 @@ def printable(text):
     return text if text.isprintable() else "".join(c if c.isprintable() else " " for c in text)
 
 
+@lru_cache(maxsize=4096)
 def cell_width(char):
     if unicodedata.category(char) in ("Mn", "Me"):
         return 0
@@ -2257,6 +2258,7 @@ def run(screen, settings=Settings()):
         except Shutdown:
             pass
         finally:
+            held.stop()
             if usage is not None:
                 usage.close()
             autosave.save()
@@ -2305,6 +2307,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
     agent_selection = 0
     records = {}
     background = background_refresh(screen)
+    if background:
+        held.start()
     timed = None
     activity = ActivityFeed()
 
@@ -2320,7 +2324,10 @@ def run_dashboard(screen, settings, autosave, usage=None):
 
     def timed_read(managed, shown, wanted):
         snapshot = dashboard_snapshot(managed, settings)
-        events = read_activity(agent_list(snapshot[0]["agents"], shown), snapshot[1]) if wanted else None
+        listed = agent_list(snapshot[0]["agents"], shown)
+        held.refresh()
+        hold_turns(listed, snapshot[1])
+        events = read_activity(listed, snapshot[1]) if wanted else None
         return snapshot, managed, tmux_sessions(), events
 
     def wants_activity():
@@ -2384,15 +2391,17 @@ def run_dashboard(screen, settings, autosave, usage=None):
                          for scope, owner in pages.get("orchestrators", {}).items()}
             seen_live = unfold_new_live_runs(pages, records, expanded, seen_live)
             tree_cards = {}
+            pages["notices"] = ([dict(notice, key=notice["id"]) for notice in current_notices()]
+                                 if page == "notices" and autometta_available else [])
+            refresh_at = time.monotonic() + (2 if events is not None or not wants_activity() else 0)
+        elif due and timed is None:
+            timed = TimedRead(timed_read, set(known_managed), show_without_tmux, wants_activity())
+        tree_cards = {ident: cards for ident, cards in tree_cards.items() if ident in expanded}
+        if expanded - tree_cards.keys():
             for run_row in pages["runs"] + pages.get("finished", []):
                 ident = run_ident(records, run_row)
                 if ident in expanded and ident not in tree_cards:
                     tree_cards[ident] = card_tree(pages, records, run_row)
-            pages["notices"] = ([dict(notice, key=notice["id"]) for notice in current_notices()]
-                                 if page == "notices" and autometta_available else [])
-            refresh_at = time.monotonic() + 2
-        elif due and timed is None:
-            timed = TimedRead(timed_read, set(known_managed), show_without_tmux, wants_activity())
         pages["agents"] = agent_list(chats, show_without_tmux)
         hidden_count = len(chats) - len(pages["agents"])
         if page in ("card", "seat"):
@@ -2576,7 +2585,6 @@ def run_dashboard(screen, settings, autosave, usage=None):
             if count_origin is not None:
                 cursors[page] = count_origin
             deferred_motion = key
-            refresh_at = 0
             continue
         section = row_page(pages, page, selected, rows) if rows else None
         current_repo_tree = repo_tree if page == "agents" else runs_repo_tree
@@ -2596,8 +2604,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             targets = tuple(jump_numbers)
             target = digit or 10
             if target <= len(targets):
-                if select_node(pages, page, rows, targets[target - 1], records, cursors, expanded):
-                    refresh_at = 0
+                select_node(pages, page, rows, targets[target - 1], records, cursors, expanded)
             count = new_count or 0
             count_until = time.monotonic() + 1.0
             message = str(count) if count >= 10 else ""
@@ -2618,11 +2625,11 @@ def run_dashboard(screen, settings, autosave, usage=None):
             return
         if page == "agents" and key == ord("c"):
             if not activity.wanted:
-                refresh_at = 0
+                refresh_at = time.monotonic()
             message = activity.toggle_chat(preview=preview_open and can_preview)
         elif page == "agents" and key == ord("V"):
             if not activity.wanted:
-                refresh_at = 0
+                refresh_at = time.monotonic()
             message = activity.cycle()
         elif page == "agents" and key == ord("P") and activity.ready and (activity.shown or activity.paused):
             activity.toggle_pause()
@@ -2700,7 +2707,6 @@ def run_dashboard(screen, settings, autosave, usage=None):
             if landing is not None:
                 cursors[page] = landing
             message = ""
-            refresh_at = 0
         elif page == "agents" and key == ord("u"):
             show_without_tmux = not show_without_tmux
             message = ""
@@ -2736,7 +2742,6 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 expanded.discard(ident)
                 cursors[page] = next((row["key"] for row in rows if row.get("section") in ("runs", "finished")
                                       and run_ident(records, row) == ident), cursors.get(page))
-                refresh_at = 0
             elif page == "runs" and runs_repo_tree.active and section in ("runs", "finished"):
                 cursors[page] = runs_repo_tree.parents[keys[selected]]
             else:
@@ -2766,8 +2771,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             count_until = time.monotonic() + 1.0
             if jump_numbers:
                 index = tuple(jump_numbers)[min(counted, len(jump_numbers)) - 1]
-                if select_node(pages, page, rows, index, records, cursors, expanded):
-                    refresh_at = 0
+                select_node(pages, page, rows, index, records, cursors, expanded)
             message = ""
         elif rows and page != "card" and key in LIST_JUMP_KEYS:
             cursors[page] = keys[list_jump(key, selected, set(hits.values()), len(rows), counted)]
@@ -2798,14 +2802,11 @@ def run_dashboard(screen, settings, autosave, usage=None):
         elif section in ("runs", "finished") and page == "runs" and runs_repo_tree.active \
                 and key in (curses.KEY_RIGHT, ord("l")):
             ident = run_ident(records, rows[selected])
-            if ident not in expanded:
-                expanded.add(ident)
-                refresh_at = 0
+            expanded.add(ident)
             message = ""
         elif section in ("runs", "finished") and key in (curses.KEY_ENTER, 10, 13):
             expanded ^= {row_run(records, rows[selected], section)}
             message = ""
-            refresh_at = 0
         elif section == "agents" and key in (curses.KEY_ENTER, 10, 13, curses.KEY_RIGHT, ord("l")) \
                 and not rows[selected].get("tmux"):
             message = ""
