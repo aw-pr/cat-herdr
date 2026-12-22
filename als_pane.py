@@ -1409,7 +1409,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             restore_hint=restore_hint, subscription_usage=subscription_usage, jump_numbers=jump_numbers,
             tree=(repo_view or runs_tree) if toggles else None, wide=width >= 64, activity_view=hint_view)
         lines = stacked_hints(width - 1, hints, footer_rows)
-        return lines if activity is None else with_activity_hint(lines, width - 1, activity.chat)
+        if activity is None:
+            return lines
+        chat_on = activity.chat_in_preview if preview_open and can_preview else activity.chat
+        return with_activity_hint(lines, width - 1, chat_on)
 
     listing = footer and not message and not row_prompt and failure_scroll is None
     # A footer too long for one row takes a second when the pane is tall enough to spare it. Any
@@ -1469,7 +1472,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         any_preview = any((row.get("preview") or {}).get("windows") for row in rows)
         sized_for_preview = preview_open and fits_preview and any_preview
         list_lines, plain = (beside, beside_plain) if sized_for_preview else list_room(body - 3)
-        detail_limit = 3 if previewing else body - list_lines - 1
+        detail_limit = body - list_lines - 1
         end = first + list_lines
     else:
         preview_space = min(height // 2, max(0, detail_budget - 1))
@@ -1480,13 +1483,14 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         plain = end + preview_height - first - furniture < needed
     headed = 0 if plain else furniture
     layout = visible_rows(groups, selected, max(1, end - first - headed))
-    # An open preview or halt detail takes precedence over activity, which only uses spare lines.
     inline = {}
-    if details and not previewing and activity_view in ("inline", "chat"):
+    if details and activity_view in ("inline", "chat") and (not previewing or activity.chat_in_preview):
         reserve = ACTIVITY_DETAIL_LINES
         # Other details keep all their lines; a chat keeps its figures and a line each of its last turn.
         row = rows[selected]
-        if selected_page in ("cards", "finished", "runs", "failures") or (chat_view and selected_page == "seats"):
+        if previewing:
+            reserve = 3 + PREVIEW_LINES + int(bool(footer and message))
+        elif selected_page in ("cards", "finished", "runs", "failures") or (chat_view and selected_page == "seats"):
             reserve = max(reserve, len(selection_details(row, records.get(row["key"], {}), selected_page, width,
                                                          detail_limit, True, palette, selected_usage)))
         elif selected_page == "agents":
@@ -1504,6 +1508,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         extra = sum(map(len, inline.values()))
         end += extra
         detail_limit -= extra
+    if previewing:
+        detail_limit = 3
     feeding = details and not previewing and activity_view == "feed"
     feed_detail = 0
     if activity is not None:
@@ -1596,7 +1602,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         content = selection_details(row, records.get(row["key"], {}), selected_page,
                                     width, detail_limit, show_name, palette, selected_usage, seen=seen)
     if previewing:
-        preview_height = body - list_lines - (1 + len(content) if content else 0)
+        preview_height = height - reserved - end - (1 + len(content) if content else 0)
     hits, tabs = {}, {}
     if quota_line and heading_y:
         paint_header_spans(put, quota_line)
@@ -2598,7 +2604,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
         if page == "agents" and key == ord("c"):
             if not activity.wanted:
                 refresh_at = 0
-            message = activity.toggle_chat()
+            message = activity.toggle_chat(preview=preview_open and can_preview)
         elif page == "agents" and key == ord("V"):
             if not activity.wanted:
                 refresh_at = 0
@@ -2739,6 +2745,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
             card_offset = page_offset(key, card_offset, max(1, screen.getmaxyx()[0] - 3), 10 ** 9)
             message = ""
         elif can_preview and key in (curses.KEY_RIGHT, ord("l")):
+            if not preview_open:
+                activity.chat_in_preview = False
             preview_open, message = True, ""
         elif page in LIST_PAGES and counted and key == ord("g"):
             pending_line = counted

@@ -414,6 +414,12 @@ class ChatKeyTests(unittest.TestCase):
                 return curses.KEY_MOUSE
             return key
 
+        def paint_preview(panes, caller, top, height, width, previous):
+            target = next(iter(panes))[0]
+            screen.addstr(top, 0, f"Live preview {target}")
+            screen.addstr(top + height - 1, 0, "Preview bottom")
+            return {}
+
         screen.getch.side_effect = read_key
         reader = Mock(side_effect=reads)
         pages = dict(agents=rows, runs=list(runs), alerts=[], failures=[], finished=[])
@@ -424,11 +430,54 @@ class ChatKeyTests(unittest.TestCase):
              patch.object(pane, "tmux_sessions", return_value=({}, set())), \
              patch.object(pane, "read_quota", return_value=()), \
              patch.object(pane, "run_card_rows", return_value=(list(cards), None)), \
-             patch.object(pane, "paint_window", return_value={}), \
+             patch.object(pane, "paint_window", side_effect=paint_preview), \
              patch.object(pane, "read_activity", reader), \
              patch.object(pane.time, "monotonic", side_effect=lambda: clock[0]):
             pane.run_dashboard(screen, pane.Settings(autometta=False), Mock(refresh=Mock(return_value=(0, ""))))
         return frames, reader
+
+    def test_c_in_preview_toggles_messages_above_the_live_selected_pane(self):
+        rows = [chat("alpha"), chat("beta", status="idle")]
+        for i, row in enumerate(rows):
+            row["preview"] = dict(attached="1", windows={str(i): (f"%{i}", 0, 0, 80, 24)})
+        for pane in PANES:
+            for initial in ("", "c"):
+                with self.subTest(module=pane.__name__, initial=initial):
+                    keys = list(map(ord, initial + "lcjcchq"))
+                    frames, reader = self.run_keys(pane, keys, rows, [turn("alpha") + turn("beta", 5)])
+                    opened, both, moved, hidden, again, closed = frames[-6:]
+                    self.assertEqual(reader.call_count, 1)
+                    for frame in (opened, hidden):
+                        self.assertEqual(message_lines(frame), [])
+                    self.assertIn("Live preview %0", opened)
+                    self.assertIn("Live preview %1", hidden)
+                    self.assertEqual(opened.index("Live preview %0"), hidden.index("Live preview %1"))
+                    self.assertEqual(opened.index("Preview bottom"), hidden.index("Preview bottom"))
+                    for frame, target in ((both, "%0"), (moved, "%1"), (again, "%1")):
+                        self.assertEqual(len(message_lines(frame)), 6)
+                        self.assertEqual(words(block(frame, " beta")), ["AskBETA", "MiddleBETA", "LatestBETA"])
+                        top = frame.index("Live preview " + target)
+                        self.assertTrue(all(not line for line in frame[top + 1:frame.index("Preview bottom")]))
+                        self.assertGreater(top, max(i for i, line in enumerate(frame) if "LatestBETA" in line))
+                        self.assertNotIn("─ Activity", " ".join(frame))
+                    self.assertIn("beta", chosen(moved))
+                    self.assertNotIn("Live preview", " ".join(closed))
+                    self.assertEqual(len(message_lines(closed)), 6)
+
+    def test_preview_survives_when_chat_lines_shrink_and_return(self):
+        rows = [chat("alpha"), chat("beta")]
+        rows[0]["preview"] = dict(attached="1", windows={"0": ("%0", 0, 0, 80, 24)})
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                keys = [curses.KEY_RIGHT, ord("c"), (14, 80), (117, 159), ord("q")]
+                frames, _ = self.run_keys(pane, keys, rows, [turn("alpha") + turn("beta", 5)])
+                small, large = frames[-2:]
+                for frame in (small, large):
+                    self.assertIn("Live preview %0", frame)
+                    self.assertGreaterEqual(frame.index("Preview bottom") - frame.index("Live preview %0") + 1, 6)
+                    self.assertIn("alpha", chosen(frame))
+                self.assertEqual(message_lines(small), [])
+                self.assertEqual(len(message_lines(large)), 6)
 
     def test_entering_from_off_reads_one_fresh_snapshot_and_moving_reads_nothing(self):
         rows = [chat("alpha"), chat("beta")]
