@@ -25,7 +25,7 @@ from src.cat_herdr.activity import bind_codex_panes
 from src.cat_herdr.quota import quota_header, quota_palette, read_quota
 from src.cat_herdr.als_pane import SAVED_CHATS_HELP, TMUX_HELP, saved_chats_page, open_agent_group
 from src.cat_herdr.als_pane import TimedRead, background_refresh, next_key, PANE_SCAN_FAILED
-from src.cat_herdr.als_pane import (ACTIVITY_DETAIL_LINES, ActivityFeed, inline_activity, paint_feed, paint_inline,
+from src.cat_herdr.als_pane import (ACTIVITY_DETAIL_LINES, ActivityFeed, inline_activity, gaps_fit, chat_fields, paint_feed, paint_inline,
                                     read_activity, with_activity_hint, prepare_agents,
                                     CHAT_HINTS, CHAT_MIN_ROOM, chat_activity, flat_text, messages_in_full, turn_in_view)
 from src.cat_herdr.als_pane import (attach_hint, fold_hint, chat_actions, chat_arrows, repo_arrows, cells, OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
@@ -1486,6 +1486,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     headed = 0 if plain else furniture
     layout = visible_rows(groups, selected, max(1, end - first - headed))
     inline = {}
+    gapped = False
     if details and (chat_view or (activity_view == "inline" and not previewing)):
         reserve = ACTIVITY_DETAIL_LINES
         # Other details keep all their lines; a chat keeps its figures and a line each of its last turn.
@@ -1503,11 +1504,12 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                                    lambda i: (row_page(pages, page, i, rows) == "agents"
                                               and rows[i].get("run") is None and not rows[i].get("orch")),
                                    selected, spare)
+            gapped = gaps_fit(inline, spare)
         else:
             inline = inline_activity(activity, rows, layout, pages["agents"],
                                      lambda i: row_page(pages, page, i, rows) == "agents",
                                      detail_limit - reserve)
-        extra = sum(map(len, inline.values()))
+        extra = sum(map(len, inline.values())) + (len(inline) if gapped else 0)
         end += extra
         detail_limit -= extra
     if previewing:
@@ -1555,6 +1557,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         number = ordinal(i)
         if number and row_page(pages, page, i, rows) in ("runs", "finished"):
             return 2, 0, "", 5 + len(number)
+        if section == "agents":
+            return 2 + indent, 0, "", 4 + indent
         return list_row_gutter(indent, name_x, width, source)
 
     def name_start(i):
@@ -1581,7 +1585,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         return session_usage(records.get(rows[i]["key"], {}))
 
     agents = (i for i in layout if isinstance(i, int) and row_page(pages, page, i, rows) == "agents")
-    agent_figures, chat_models, chat_columns = agent_row_fields(
+    chat_providers, (agent_figures, chat_models, chat_columns) = chat_fields(
         agents, rows, records, name_start, width, marks, row_end, row_columns, usage_for, ages)
 
     content = []
@@ -1840,6 +1844,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         if provider:
             source = record.get("source") or ""
             put(y, provider_x, provider, palette.get(("provider", source), muted))
+        chat_x, chat_word = chat_providers.get(i, (0, ""))
+        if chat_word and not (overlay and right_edge - len(hint) - 1 < chat_x + cells(chat_word)):
+            put(y, chat_x, chat_word, palette.get(("provider", record.get("source") or ""), muted))
         name_ink = curses.A_DIM if row.get("listening") is False else attachment_ink(row.get("preview"), palette)
         if name:
             put(y, row_name_x, name, name_ink | (ink if chosen else 0))
@@ -1862,14 +1869,16 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             put(y, hint_x, hint, muted)
             if section == "agents" and (can_preview or repo_view or chat_hint):
                 first_field = min(age_x, chat_models[i][0]) if i in chat_models else age_x
-                for start, extra in chat_actions(suffix_x, first_field, hint_x + len(hint), right_edge,
+                for start, extra in chat_actions(
+                        chat_x + cells(chat_word) if chat_word else suffix_x, first_field, hint_x + len(hint), right_edge,
                                                  pages, chat_arrows(can_preview, preview_open, hint_view, repo_view),
                                                  bool(row.get("tmux")), show_chat=bool(chat_hint)):
                     put(y, start, extra, muted)
         if capture is not None:
             prompt_placed = capture.paint(screen, row_prompt, max(1, width - 1), ink)
             capture = None
-        y = faint_rules(i, paint_inline(put, y + 1, branch_x, width, inline.get(i, ()), palette))
+        y = faint_rules(i, paint_inline(put, y + 1, branch_x, width, inline.get(i, ()), palette)
+                        + int(gapped and i in inline))
     # The keys sit right under the list, so the detail and preview start below them.
     if content:
         paint_detail(put, end + reserved, width, content)

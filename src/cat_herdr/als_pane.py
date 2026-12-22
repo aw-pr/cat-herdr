@@ -3392,6 +3392,76 @@ def compact_model(label):
     return " ".join(filter(None, (match[1] or match[2], match[3])))
 
 
+def chat_provider(source, width, short=False):
+    """The provider word a chat row shows after its name; "" where the row has no room for one."""
+    if width < 30 or not source:
+        return ""
+    provider = PROVIDERS.get(source, source)
+    if short or width < 40:
+        return {"Claude": "CL", "Codex": "CX"}.get(provider, provider[:2])
+    return fit(provider, 8)
+
+
+CHAT_PROVIDER_REACH = 26
+
+
+def chat_fields(indices, rows, records, name_start, width, marks, row_end, row_columns, usage_for, ages):
+    """Fit chat rows as name, provider, then the other fields.
+
+    The provider gives way first: it shortens, then goes, before a name, a model or a missing hook loses anything.
+    Returns {row: (x, provider)} and agent_row_fields' result.
+    """
+    indices = list(indices)
+    usages = {}
+
+    def usage(i):
+        if i not in usages:
+            usages[i] = usage_for(i)
+        return usages[i]
+
+    def fields(providers):
+        return agent_row_fields(indices, rows, records, name_start, width, marks, row_end, row_columns, usage, ages,
+                                tails={i: x + cells(provider) for i, (x, provider) in providers.items()})
+
+    def losses(placed, *, figures):
+        """The rows that show less than they would without a provider."""
+        return {i for i in indices
+                if (placed[1].get(i) or ("", ""))[1] != (plain[1].get(i) or ("", ""))[1]
+                or ((figures or rows[i].get("listening") is False)
+                    and (placed[0].get(i) or ("", ""))[1] != (plain[0].get(i) or ("", ""))[1])}
+
+    plain = fields({})
+    ends, limits = {}, {}
+    for i in indices:
+        room = row_columns(i, STATES.get(rows[i]["status"], UNKNOWN)[0])[2]
+        ends[i] = name_start(i) + min(cells(printable(list_name(rows[i]))), room) + 2
+        limits[i] = name_start(i) + room
+    # Long names keep the provider beside them instead of pushing everyone's column away.
+    column = max((end for i, end in ends.items() if end <= name_start(i) + CHAT_PROVIDER_REACH), default=0)
+
+    def place(short, beyond):
+        """Providers in the shared column, with those of names that run past it only when `beyond`."""
+        providers = {}
+        for i in indices:
+            provider = chat_provider(records.get(rows[i]["key"], {}).get("source") or "", width, short)
+            x = max(column, ends[i])
+            if provider and x + cells(provider) <= limits[i] and (beyond or x == column):
+                providers[i] = x, provider
+        return providers
+
+    for short, beyond in ((False, True), (False, False), (True, False)):
+        providers = place(short, beyond)
+        placed = fields(providers)
+        if not losses(placed, figures=not short):
+            return providers, placed
+    lost = losses(placed, figures=False)
+    providers = {i: spot for i, spot in providers.items() if i not in lost}
+    placed = fields(providers)
+    if losses(placed, figures=False):
+        return {}, plain
+    return providers, placed
+
+
 class AgentFieldOption(NamedTuple):
     rank: int
     model: str
@@ -3410,7 +3480,7 @@ class AgentFieldSpace(NamedTuple):
 
 
 def agent_row_fields(indices, rows, records, name_start, width, marks, row_end, row_columns, usage_for, ages,
-                     *, uniform=False):
+                     *, uniform=False, tails=None):
     """Fit complete chat fields with common model and status columns off the scroll edges."""
     figures, models, columns = {}, {}, {}
     ordinary, marked = {}, {}
@@ -3435,7 +3505,7 @@ def agent_row_fields(indices, rows, records, name_start, width, marks, row_end, 
         model = printable(session_model(records.get(row["key"], {})))
         short = compact_model(model)
         name = name_layout(printable(list_name(row)), name_room)
-        name_end = name_start(i) + sum(map(cell_width, name))
+        name_end = max(name_start(i) + sum(map(cell_width, name)), (tails or {}).get(i, 0))
         age_width = len(ages.get(i) or "—") if age_room else 0
         start = name_end + age_width + 1 + bool(age_width)
         options = []
@@ -3649,6 +3719,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     headed = 0 if plain else furniture
     layout = visible_rows(groups, selected, max(1, end - first - headed))
     inline = {}
+    gapped = False
     if details and (chat_view or (activity_view == "inline" and not previewing)):
         reserve = ACTIVITY_DETAIL_LINES
         # Other details keep all their lines; a chat keeps its figures and a line each of its last turn.
@@ -3666,11 +3737,12 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                                    lambda i: (row_page(pages, page, i, rows) == "agents"
                                               and rows[i].get("run") is None and not rows[i].get("orch")),
                                    selected, spare)
+            gapped = gaps_fit(inline, spare)
         else:
             inline = inline_activity(activity, rows, layout, pages["agents"],
                                      lambda i: row_page(pages, page, i, rows) == "agents",
                                      detail_limit - reserve)
-        extra = sum(map(len, inline.values()))
+        extra = sum(map(len, inline.values())) + (len(inline) if gapped else 0)
         end += extra
         detail_limit -= extra
     if previewing:
@@ -3718,6 +3790,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         number = ordinal(i)
         if number and row_page(pages, page, i, rows) in ("runs", "finished"):
             return 2, 0, "", 5 + len(number)
+        if section == "agents":
+            return 2 + indent, 0, "", 4 + indent
         return list_row_gutter(indent, name_x, width, source)
 
     def name_start(i):
@@ -3744,7 +3818,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         return session_usage(records.get(rows[i]["key"], {}))
 
     agents = (i for i in layout if isinstance(i, int) and row_page(pages, page, i, rows) == "agents")
-    agent_figures, chat_models, chat_columns = agent_row_fields(
+    chat_providers, (agent_figures, chat_models, chat_columns) = chat_fields(
         agents, rows, records, name_start, width, marks, row_end, row_columns, usage_for, ages)
 
     content = []
@@ -4003,6 +4077,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         if provider:
             source = record.get("source") or ""
             put(y, provider_x, provider, palette.get(("provider", source), muted))
+        chat_x, chat_word = chat_providers.get(i, (0, ""))
+        if chat_word and not (overlay and right_edge - len(hint) - 1 < chat_x + cells(chat_word)):
+            put(y, chat_x, chat_word, palette.get(("provider", record.get("source") or ""), muted))
         name_ink = curses.A_DIM if row.get("listening") is False else attachment_ink(row.get("preview"), palette)
         if name:
             put(y, row_name_x, name, name_ink | (ink if chosen else 0))
@@ -4025,14 +4102,16 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             put(y, hint_x, hint, muted)
             if section == "agents" and (can_preview or repo_view or chat_hint):
                 first_field = min(age_x, chat_models[i][0]) if i in chat_models else age_x
-                for start, extra in chat_actions(suffix_x, first_field, hint_x + len(hint), right_edge,
+                for start, extra in chat_actions(
+                        chat_x + cells(chat_word) if chat_word else suffix_x, first_field, hint_x + len(hint), right_edge,
                                                  pages, chat_arrows(can_preview, preview_open, hint_view, repo_view),
                                                  bool(row.get("tmux")), show_chat=bool(chat_hint)):
                     put(y, start, extra, muted)
         if capture is not None:
             prompt_placed = capture.paint(screen, row_prompt, max(1, width - 1), ink)
             capture = None
-        y = faint_rules(i, paint_inline(put, y + 1, branch_x, width, inline.get(i, ()), palette))
+        y = faint_rules(i, paint_inline(put, y + 1, branch_x, width, inline.get(i, ()), palette)
+                        + int(gapped and i in inline))
     # The keys sit right under the list, so the detail and preview start below them.
     if content:
         paint_detail(put, end + reserved, width, content)
@@ -5141,6 +5220,11 @@ def inline_activity(activity, rows, layout, chats, is_chat, budget):
     members = {row["key"] for row in chats}
     events = [event for event in activity.events if event["key"] in members and event["kind"] == "text"]
     return {working[key]: steps for key, steps in inline_steps(events, list(working), budget).items()}
+
+
+def gaps_fit(inline, budget):
+    """Whether a blank line fits under every message group; messages come first."""
+    return bool(inline) and sum(map(len, inline.values())) + len(inline) <= budget
 
 
 def chat_activity(activity, rows, layout, is_chat, selected, budget):

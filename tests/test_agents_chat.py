@@ -204,7 +204,7 @@ class ChatPaintTests(unittest.TestCase):
                             self.assertNotIn(absent, screen.text())
                         self.assertEqual(len(hits), len(rows))
 
-    def test_messages_start_at_the_provider_column_even_for_grandchildren(self):
+    def test_messages_start_under_the_name_even_for_grandchildren(self):
         rows = [chat("parent"), dict(chat("child"), depth=1), dict(chat("grandchild"), depth=2)]
         records = {"parent": {"source": "codex"}, "child": {"source": "cc"}, "grandchild": {"source": "codex"}}
         events = [event for row in rows for event in turn(row["key"])]
@@ -223,7 +223,49 @@ class ChatPaintTests(unittest.TestCase):
                         self.assertEqual(len(messages), 3)
                         for line in messages:
                             self.assertEqual(line.index(line.split()[0]), header.index("●"))
-                            self.assertEqual(line.index(line.split()[1]), header.index(provider))
+                            self.assertEqual(line.index(line.split()[1]), header.index("●") + 2)
+                        self.assertGreater(header.index(provider), header.index(name))
+
+    def test_the_provider_shares_a_column_and_goes_before_a_name_or_model(self):
+        long = "x" * 36
+        rows = [chat("one"), chat("longer-name"), chat(long)]
+        records = {"one": {"source": "cc"}, "longer-name": {"source": "codex"}, long: {"source": "cc"}}
+        for pane in PANES:
+            for width in (159, 100, 80, 60, 44, 34, 28):
+                with self.subTest(module=pane.__name__, width=width):
+                    screen = Screen(34, width)
+                    pages = dict(agents=rows, runs=[], alerts=[], failures=[])
+                    pane.draw(screen, rows, 1, records, "", "", {}, pages, "agents", autometta_available=False)
+                    lines = screen.lines()
+                    one, longer = lines[screen.row_of("one")], lines[screen.row_of("longer-name")]
+                    self.assertEqual((one.index("one"), longer.index("longer-name")), (4, 4))
+                    if width >= 44:
+                        self.assertEqual(one.index("Claude"), longer.index("Codex"))
+                    if width >= 60:
+                        self.assertTrue(any(long in line for line in lines), lines)
+                    if width == 28:
+                        self.assertNotIn("CL", one)
+
+    def test_a_blank_line_follows_each_group_only_when_every_message_still_fits(self):
+        rows = [chat("one"), chat("two")]
+        records = {key: {"source": "cc"} for key in ("one", "two")}
+        events = [event for row in rows for event in turn(row["key"])]
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                gaps = {}
+                for height in range(12, 31):
+                    screen = Screen(height, 80)
+                    pages = dict(agents=rows, runs=[], alerts=[], failures=[])
+                    hits, _, _ = pane.draw(screen, rows, 0, records, "", "", {}, pages, "agents",
+                                           autometta_available=False, activity=chatting(pane, events))
+                    first, second = sorted(hits)
+                    shown = len(block(screen.lines(), "one"))
+                    gaps[height] = second - first - 1 - shown
+                    if gaps[height]:
+                        self.assertEqual((gaps[height], shown), (1, 3))
+                        self.assertFalse(screen.lines()[second - 1].strip())
+                self.assertEqual(gaps[30], 1)
+                self.assertIn(0, gaps.values())
 
     def test_inline_clipping_and_detail_deduplication_agree_at_the_last_cell(self):
         for pane in PANES:

@@ -972,10 +972,10 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual([writes[y, column] for y in hits], ["idle", "working", "reply", "verify"])
                 long_y = next(y for y, index in hits.items() if index == 2)
                 if width == 34:
-                    self.assertEqual(writes[long_y, 7], "aaaaaaaa…aaa東京e\u0301")
+                    self.assertEqual(writes[long_y, 4], "aaaaaaaaaa…aaaa東京e\u0301")
                     self.assertIn(long_name, [text for (_, x), text in writes.items() if x == 0])
                 else:
-                    self.assertEqual(writes[long_y, 13], long_name)
+                    self.assertEqual(writes[long_y, 4], long_name)
 
     def test_hidden_counts_mark_each_sections_cut_edges(self):
         groups = [(None, 3), ("Autometta", 6)]
@@ -999,9 +999,9 @@ class DashboardTests(unittest.TestCase):
         marker = next(call.args for call in screen.addstr.call_args_list if call.args[:2] == (last_y, 59 - len(tag)))
         self.assertTrue(marker[3] & curses.A_BOLD)
         self.assertFalse(marker[3] & curses.A_DIM)
-        name = next(call.args for call in screen.addstr.call_args_list if call.args[:2] == (last_y, 13))
+        name = next(call.args for call in screen.addstr.call_args_list if call.args[:2] == (last_y, 4))
         self.assertFalse(name[3] & curses.A_DIM)
-        first = next(call.args for call in screen.addstr.call_args_list if call.args[:2] == (min(hits), 13))
+        first = next(call.args for call in screen.addstr.call_args_list if call.args[:2] == (min(hits), 4))
         self.assertFalse(first[3] & curses.A_DIM)
 
     def test_list_jump_follows_vim(self):
@@ -1165,7 +1165,7 @@ class DashboardTests(unittest.TestCase):
         writes = {call.args[:2]: call.args[2] for call in screen.addstr.call_args_list}
         self.assertEqual(hits, {1: 0})
         self.assertEqual(writes[1, 26], "working")
-        self.assertEqual(writes[1, 7], "principl…er 28-11")
+        self.assertEqual(writes[1, 4], "principle-…ier 28-11")
         separator = next(y for (y, x), text in writes.items() if text == "─" * 34)
         self.assertEqual(writes[separator + 1, 0] + writes[separator + 2, 0], name)
 
@@ -1335,10 +1335,10 @@ class DashboardTests(unittest.TestCase):
                     self.assertLessEqual(picked[names[0]] + sum(map(pane.cell_width, names[0])), picked["3m"])
                     self.assertIn("not listening", by_row[3])
                     if width == 64:
-                        self.assertIn("Sol", picked)
+                        self.assertTrue({"Sol", "GPT-6.2 Sol"} & picked.keys(), picked)
                         self.assertIn("↵ jump", picked)
                         self.assertNotIn("46.7M 61%", picked)
-                        self.assertIn("61%", by_row[1])
+                        self.assertIn("46.7M 61%", by_row[1])
                         self.assertTrue(all("Experimental" not in text for text in by_row[1]))
                         values = [call.args[2] for call in screen.addstr.call_args_list]
                         self.assertIn("Codex GPT-6.2 Sol 46,700,000 tok · 61% left 3,000 uncached tok", values)
@@ -2801,7 +2801,7 @@ class DashboardTests(unittest.TestCase):
                 for y, index in hits.items():
                     writes = {(col, value) for row, col, value, _ in
                               (call.args for call in screen.addstr.call_args_list) if row == y}
-                    self.assertIn((4, providers[index][1]), writes)
+                    self.assertIn((15, providers[index][1]), writes)
                     self.assertTrue(any(value == als_pane.STATES[status][0] for _, value in writes))
 
     def test_cctop_tmux_binding_requires_exact_live_socket_and_pane(self):
@@ -4567,11 +4567,11 @@ class ListSpaceTests(unittest.TestCase):
                     y = next(y for y, index in frame["hits"].items() if index == edge)
                     self.assertTrue(frame["lines"][y].endswith("│ " + tag), frame["lines"][y])
                     self.assertEqual([line.endswith(" more") for line in frame["lines"].values()].count(True), 1)
-                    self.assertEqual(styles(frame, y, 7), (curses.A_BOLD, dimmed))
+                    self.assertEqual(styles(frame, y, 4), (curses.A_BOLD, dimmed))
                 frame = list_frame(pane, mixed, 2, mixed_pages, (10, 34))
                 y = next(y for y, index in frame["hits"].items() if index == 2)
                 self.assertTrue(frame["lines"][y].endswith("│ ↑ 2 ↓ 2 more"), frame["lines"][y])
-                self.assertEqual(styles(frame, y, 7), (curses.A_BOLD, 0))
+                self.assertEqual(styles(frame, y, 4), (curses.A_BOLD, 0))
 
     def test_finished_edge_reserves_a_marker_field_and_omits_a_whole_figure_when_needed(self):
         rows = [dict(key=f"done{i}", name=f"done{i}", status="run_done", section="finished")
@@ -4668,8 +4668,8 @@ class ListSpaceTests(unittest.TestCase):
         bold, dim = curses.A_BOLD, curses.A_DIM
         original = [
             (0, 0, "AGENTS 1", bold), (0, 10, "[1]", bold), (0, 15, "r:runs 0", dim), (0, 25, "a:alerts", dim),
-            (1, 0, "›", bold), (1, 2, "○", bold), (1, 4, "CL", dim),
-            (1, 7, "c00", bold), (1, 26, "↵ jump", dim), (1, 12, "[n]ew", dim),
+            (1, 0, "›", bold), (1, 2, "○", bold), (1, 9, "CL", dim),
+            (1, 4, "c00", bold), (1, 26, "↵ jump", dim), (1, 13, "[n]ew", dim),
             (3, 0, "─" * 34, dim), (4, 0, "Claude", bold), (5, 0, "No recent activity", dim),
             (2, 0, "? Help  ↵ jump  → preview  n:pane", dim),
         ]
