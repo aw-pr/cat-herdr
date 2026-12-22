@@ -65,6 +65,7 @@ class ChatActivityCase(unittest.TestCase):
         # No test may ask a real tmux server for its pane marks.
         self.marks = self.stack.enter_context(patch.object(saved, "pane_marks", return_value={}))
         activity._cache.clear()
+        activity._prompts.clear()
         log_path.cache_clear()
         self.addCleanup(activity._cache.clear)
         self.addCleanup(log_path.cache_clear)
@@ -454,6 +455,33 @@ class TailBoundaryTest(ChatActivityCase):
         with patch.object(activity, "FEED_LOOKBACK", activity.TAIL_BYTES * 2):
             events = activity.collect([row("chat")], records, text_only=True)
         self.assertEqual(shown(events), [("chat", "text", "inside")])
+
+    def test_a_far_prompt_is_remembered_as_the_transcript_grows(self):
+        def prompt(second, text):
+            return line(second, type="user", message=dict(content=text), origin=dict(kind="human"))
+
+        records = {"a": dict(source="cc", harness_session_id=CLAUDE_ONE)}
+
+        def messages():
+            return [(e["kind"], e["text"]) for e in activity.collect([row("a")], records, text_only=True)]
+
+        noise = line(2, type="user", output="x" * (activity.TAIL_BYTES + 100))
+        with patch.object(activity, "FEED_LOOKBACK", activity.TAIL_BYTES * 3):
+            path = self.claude(CLAUDE_ONE, prompt(1, "Far away") + noise)
+            self.assertEqual(messages(), [("prompt", "Far away")])
+            for n in range(4):
+                with path.open("a") as stream:
+                    stream.write(noise + claude_text(3 + n, f"reply {n}"))
+                self.assertEqual((messages()[0], messages()[-1]), (("prompt", "Far away"), ("text", f"reply {n}")))
+            late = prompt(20, "Written in two parts")
+            with path.open("a") as stream:
+                stream.write(late[:30])
+            self.assertEqual(messages()[0], ("prompt", "Far away"))
+            with path.open("a") as stream:
+                stream.write(late[30:] + noise + noise)
+            self.assertIn(("prompt", "Written in two parts"), messages())
+            path.write_text(noise)
+            self.assertEqual(messages(), [])
 
     def test_quiet_chat_is_not_displaced_by_another_chats_history(self):
         self.claude(CLAUDE_ONE, "".join(claude_text(n, f"quiet {n}") for n in range(4)))

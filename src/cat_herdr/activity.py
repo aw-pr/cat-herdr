@@ -11,7 +11,7 @@ from .usage import log_path, read_record
 
 
 TAIL_BYTES = 262144
-FEED_LOOKBACK = 16 * 1024 * 1024
+FEED_LOOKBACK = 64 * 1024 * 1024
 ACTIVITY_LINES = 3
 STEP_LIMIT = 200
 TEXT_LIMIT = 512
@@ -25,6 +25,8 @@ TERMINAL_CONTROL = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07
 FRACTION = re.compile(r"T\d\d:\d\d:\d\d(\.\d+)")
 
 _cache = OrderedDict()
+# Each transcript's latest prompt step, or None, with the end of the last whole record read by then.
+_prompts = OrderedDict()
 
 
 def safe_line(text):
@@ -165,8 +167,11 @@ def read_tail(path, size):
         return stream.read(size - start), start > 0
 
 
-def earlier_messages(provider, path, size, tail, steps):
-    """Fill the three visible slots across tool-heavy transcript boundaries."""
+def earlier_messages(provider, path, size, tail, steps, known=None):
+    """Fill the three visible slots across tool-heavy transcript boundaries.
+
+    `known` is what `_prompts` holds from an earlier read of this file: the search for a prompt stops
+    where that read ended, so a growing transcript is not searched whole again."""
     find_prompt = not any(event[1] == "prompt" for event in steps)
     missing = ACTIVITY_LINES - int(not find_prompt) - sum(event[1] == "text" for event in steps)
     if not find_prompt and missing <= 0:
@@ -181,7 +186,14 @@ def earlier_messages(provider, path, size, tail, steps):
         lines = saved.lines_from_end(stream, start=start, end=end)
         if first_break < 0:
             next(lines, None)
+        left = end
         for raw in lines:
+            left -= len(raw)
+            if find_prompt and known and left < known[0]:
+                find_prompt = False
+                missing -= int(bool(known[1]))
+                if missing <= 0:
+                    break
             if not ((find_prompt and any(marker in raw for marker in markers))
                     or (missing > 0 and b'"assistant"' in raw)):
                 continue
@@ -196,7 +208,10 @@ def earlier_messages(provider, path, size, tail, steps):
             missing -= len(messages)
             if not find_prompt and missing <= 0:
                 break
-    return tuple(event for batch in reversed(batches) for event in batch)
+    found = tuple(event for batch in reversed(batches) for event in batch)
+    if known and known[1] and not any(event[1] == "prompt" for event in found + tuple(steps)):
+        return (known[1], *found)
+    return found
 
 
 def file_steps(provider, path, *, text_only=False):
@@ -209,9 +224,19 @@ def file_steps(provider, path, *, text_only=False):
     data, cut = read_tail(path, stat.st_size)
     steps = transcript_steps(provider, data, cut, text_only=text_only)
     if text_only and cut:
-        earlier = earlier_messages(provider, path, stat.st_size, data, steps)
+        file = key[:2] + key[3:5]
+        known = _prompts.pop(file, None)
+        if known and known[0] > stat.st_size:
+            known = None
+        earlier = earlier_messages(provider, path, stat.st_size, data, steps, known)
         if earlier:
             steps = tuple(sorted(earlier + steps, key=lambda step: step[0]))
+        whole = data.rfind(b"\n") + 1
+        if whole:
+            prompt = next((step for step in reversed(steps) if step[1] == "prompt"), None)
+            _prompts[file] = stat.st_size - len(data) + whole, prompt
+            while len(_prompts) > CACHED_FILES:
+                _prompts.popitem(last=False)
     _cache[key] = steps
     while len(_cache) > CACHED_FILES:
         _cache.popitem(last=False)
