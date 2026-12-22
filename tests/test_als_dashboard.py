@@ -1522,6 +1522,9 @@ class DashboardTests(unittest.TestCase):
                     self.assertIn("83-arc", chosen(frame))
                     self.assertIn("↵ open card", footer_of(frame))
 
+                    wide = list_frame(pane, rows, 2, pages, (24, 159), page=page, records=records)
+                    self.assertIn("← fold run", wide["footer"])
+
                     short = Mock()
                     short.getmaxyx.return_value = (6, 34)
                     hits, _, _ = pane.draw(short, rows, 2, records, "", "", {}, pages, page)

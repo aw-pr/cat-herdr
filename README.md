@@ -399,6 +399,7 @@ its Help leave them out.
 | `o` | Open Notices from Autometta. Press `o` in Notices to return to Agents. |
 | `Enter` on a run | Toggle its cards beneath it. `←` or `h` folds the cards onto the run. In the tree, `→` or `l` opens the cards, and `←` on a folded run returns to its repo heading. |
 | `Enter`, `←`, `→` on a Runs repo heading | Enter toggles the repo. Left folds it. Right opens it or selects its first run if already open. |
+| `←` or `h` on a card or seat row | `← fold run` hides the run’s cards and selects its heading. The run keeps going. |
 | `Enter` on a card | Open the full card. Page with `PgUp`, `PgDn`, `Space`, `Ctrl-u`, `Ctrl-d`, `g` and `G`. |
 | `v` on a card | Open the card read-only in nvim or vim, when either is installed. |
 | `Enter`, `→` on a halt or alert | Show its detail below the list. `PgUp` and `PgDn` scroll it. `Esc` or `b` closes it and keeps the selection. Failures on Agents lists repo-wide halts from the past 72 hours. Find a card failure in its run's cards on Agents or Runs, or in Alerts. |

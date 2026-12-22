@@ -388,7 +388,8 @@ AGENTS_HELP = (
     )),
     ("What Enter does", (
         ("", "↵ split opens a pane beside the dashboard and n opens the popup. ↵ jump opens the original pane or a popup. A chat without a pane offers y/n to fork or resume it."),
-        ("", "A run unfolds its cards. Right on a halt opens its detail; PgUp and PgDn scroll it."),
+        ("", "A run unfolds its cards. On a card or seat row, Left or h folds the run and selects its heading."),
+        ("", "Right on a halt opens its detail. PgUp and PgDn scroll it."),
         ("v", "open a selected card in nvim or vim, read-only"),
         ("", "A seat row opens its chat's recent activity, read-only; Esc returns to the row."),
         ("", "The selected row shows its own hint: ↵ jump, ↵ tmux, ↵ cards, ↵ fold, ↵ open or ↵ activity."),
@@ -430,7 +431,7 @@ RUNS_HELP = (
     )),
     NUMBERED_JUMP_HELP,
     ("Cards and sessions", (
-        ("← h", "fold the cards onto their run"),
+        ("← h", "fold the cards onto their run and select its heading"),
         ("→ l", "in the tree, open a run's cards or enter an open repo"),
         ("v", "open a selected card in nvim or vim, read-only"),
         ("m", "open Manage Sessions"),
@@ -4044,9 +4045,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             fold = run_expanded(pages, records.get(rows[selected]["key"], {}))
             keys = ("↵ fold" if fold else "↵ cards") + ("  m:manage r/a q" if width >= 22 else " m r/a q")
         elif selected_page == "cards":
-            keys = "↵ open card  " + ("v vim  " if card_viewer() else "") + "← collapse  q"
+            keys = "↵ open card  " + ("v vim  " if card_viewer() else "") + "← fold run  q"
         elif selected_page == "seats":
-            keys = "↵ activity  ← collapse  q"
+            keys = "↵ activity  ← fold run  q"
         elif selected_page == "failures":
             keys = "Esc back · PgUp/PgDn scroll" if failure_scroll is not None else "↵ inspect failure"
         elif selected_page == "repo_group":
@@ -4535,9 +4536,9 @@ def footer_hints(page, section, row, record, pages, *, can_open, viewer, can_pre
         fold = run_expanded(pages, record)
         row_keys = [("↵ fold" if fold else "↵ cards", 0, ""), ("← fold" if fold else "", 1, "")]
     elif section == "cards":
-        row_keys = [("↵ open card", 0, ""), ("v vim" if viewer else "", 2, ""), ("← collapse", 2, "")]
+        row_keys = [("↵ open card", 0, ""), ("v vim" if viewer else "", 2, ""), ("← fold run", 2, "")]
     elif section == "seats":
-        row_keys = [("↵ activity", 0, ""), ("← collapse", 2, "")]
+        row_keys = [("↵ activity", 0, ""), ("← fold run", 2, "")]
     elif section == "failures":
         row_keys = [("↵ inspect failure", 0, "↵ inspect")]
     elif section == "repo_group":

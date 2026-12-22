@@ -1882,9 +1882,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             fold = run_expanded(pages, records.get(rows[selected]["key"], {}))
             keys = ("↵ fold" if fold else "↵ cards") + ("  m:manage r/a q" if width >= 22 else " m r/a q")
         elif selected_page == "cards":
-            keys = "↵ open card  " + ("v vim  " if card_viewer() else "") + "← collapse  q"
+            keys = "↵ open card  " + ("v vim  " if card_viewer() else "") + "← fold run  q"
         elif selected_page == "seats":
-            keys = "↵ activity  ← collapse  q"
+            keys = "↵ activity  ← fold run  q"
         elif selected_page == "failures":
             keys = "Esc back · PgUp/PgDn scroll" if failure_scroll is not None else "↵ inspect failure"
         elif selected_page == "repo_group":
