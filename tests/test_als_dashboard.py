@@ -4249,7 +4249,7 @@ class FooterHintTests(unittest.TestCase):
                                     self.assertIn(toggle + "  " + label, footer)
                                     self.assertIn("↵ jump  [n]ew  [c]hat", lines[selected + 1])
                                     self.assertIn("← hide preview", lines[selected + 1])
-                                    self.assertIn("Shift+N then ↵ attach all", lines[0])
+                                    self.assertIn("Shift+N:attach all", lines[0])
                                     self.assertIn("o:notices", lines[0])
 
     def test_selected_chat_actions_follow_preview_and_jump_mode(self):
@@ -4339,7 +4339,7 @@ class FooterHintTests(unittest.TestCase):
                     line = frame["lines"][index + 1]
                     self.assertIn("↵ jump  [n]ew", line)
                     self.assertIn(Usage(total).compact(), line)
-                    self.assertIn("Shift+N then ↵ attach all", frame["lines"][0])
+                    self.assertIn("Shift+N:attach all", frame["lines"][0])
                     self.assertIn("o:notices", frame["lines"][0])
             loose = chat_rows(0, ("loose",))
             frame = list_frame(pane, loose, 0, dict(pages, agents=loose), (30, 95))
@@ -4382,7 +4382,7 @@ class FooterHintTests(unittest.TestCase):
                 self.assertIn(short["footer_y"] - 1, short["hits"])
                 tall = list_frame(pane, rows, 0, pages, (30, 78), no_tmux_hint="u:no tmux 15")
                 self.assertEqual(tall["footer"], short["footer"])
-                self.assertEqual(footer_rows(tall), ["↑↓ move  Shift+N then ↵ attach all  s:saved chats  1-9 node", short["footer"]])
+                self.assertEqual(footer_rows(tall), ["↑↓ move  Shift+N:attach all  s:saved chats  1-9 node", short["footer"]])
 
     def test_restore_leads_the_footer_at_every_width(self):
         rows = chat_rows(1, ())

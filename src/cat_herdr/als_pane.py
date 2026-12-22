@@ -4364,7 +4364,7 @@ def paint_orchestrator_row(put, y, x, row, age, room, layout, style):
     put(y, x + suffix_x, suffix, style, limit=room - suffix_x)
 
 
-ATTACH_ALL = "Shift+N then ↵ attach all"
+ATTACH_ALL = "Shift+N:attach all"
 
 
 FOLD_KEYS = "+▾ -▸"
@@ -4379,7 +4379,7 @@ def attach_hint(pages, room, autometta_available):
     if not any(chat.get("tmux") for chat in pages["agents"]):
         return ""
     tabs = f"  r:runs {len(pages['runs'])}  a:alerts  o:notices" if autometta_available else ""
-    return fullest_footer(room - len(tabs), ATTACH_ALL, "Shift+N:attach all", "N:attach all", "N:tile", "")
+    return fullest_footer(room - len(tabs), ATTACH_ALL, "N:attach all", "N:tile", "")
 
 
 def chat_arrows(can_preview, preview_open, view, tree):

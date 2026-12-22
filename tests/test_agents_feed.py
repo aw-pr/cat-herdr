@@ -455,13 +455,12 @@ class FeedPaintTests(unittest.TestCase):
         for pane in PANES:
             with self.subTest(module=pane.__name__):
                 for height in range(8, 16):
-                    plain, plain_hits = paint(pane, rows, None, height=height)
+                    plain, plain_hits = paint(pane, rows, feed(pane, [], "off"), height=height)
                     screen, hits = paint(pane, rows, feed(pane, [step("c0", "Note")]), height=height)
                     self.assertEqual(hits, plain_hits)
-                    footer = [line for line in plain.lines() if "? Help" in line]
-                    for line in footer:
-                        self.assertIn(line.split("  Shift+N")[0], screen.text())
-                        self.assertIn("c:chat", screen.text())
+                    footer = plain.line(plain.row_of("? Help"))
+                    self.assertIn("c:chat", footer)
+                    self.assertEqual(screen.line(screen.row_of("? Help")), footer)
                 for height in range(1, 8):
                     for width in (1, 5, 20, 80):
                         for mode in ("feed", "inline"):
