@@ -341,7 +341,8 @@ class FeedPaintTests(unittest.TestCase):
                                      [rows[selected]["name"]])
                     self.assertTrue(lines[1].startswith("├─ First"))
                     self.assertTrue(lines[2].startswith("└─ Second"))
-                    frames.append((lines[1], lines[2], lines[4].index("Short"), lines[8][1:]))
+                    self.assertIn("Long ", lines[5])
+                    frames.append((lines[1], lines[2], lines[4].index("Short"), lines[5][1:]))
                 self.assertEqual(len(set(frames)), 1)
 
     def test_no_steps_shows_a_placeholder_without_a_timestamp(self):
@@ -354,6 +355,22 @@ class FeedPaintTests(unittest.TestCase):
                     self.assertNotIn("12:00:", screen.text())
                     self.assertTrue(activity.shown)
                     self.assertTrue(activity.ready)
+
+    def test_lone_reply_takes_one_row_until_a_prompt_arrives(self):
+        rows = [chat("alpha", status="idle"), chat("beta")]
+        events = [step("alpha", "No response requested."), step("beta", "Next chat", 1)]
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                activity = feed(pane, events)
+                screen, _ = paint(pane, rows, activity)
+                first = screen.row_of("─ Activity") + 1
+                self.assertIn("No response requested.", screen.line(first))
+                self.assertEqual(screen.row_of("Next chat"), first + 1)
+                self.assertEqual(list(activity.window(["alpha", "beta"], 2, "beta")[0]), ["alpha", "beta"])
+                activity.take(events + [step("alpha", "Continue", 2, "prompt")])
+                screen, _ = paint(pane, rows, activity)
+                self.assertIn("Prompt: Continue", screen.line(first + 3))
+                self.assertEqual(screen.row_of("Next chat"), first + 4)
 
     def test_empty_chat_expands_once_then_keeps_following_chat_fixed(self):
         rows = [chat("alpha", status="idle"), chat("beta")]

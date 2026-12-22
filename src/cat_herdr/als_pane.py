@@ -4794,7 +4794,11 @@ def read_activity(rows, records):
 
 
 def feed_chat_height(messages):
-    return FEED_CHAT_HEIGHT if messages else 2
+    if not messages:
+        return 2
+    if len(messages) == 1 and messages[0]["kind"] == "text":
+        return 1
+    return FEED_CHAT_HEIGHT
 
 
 def rolling_messages(events):
@@ -5072,8 +5076,7 @@ def paint_feed(put, top, bottom, width, activity, chats, palette, *, focus=None,
             if row.get("tmux"):
                 filler = "Waiting for first message…" if row.get("status") in ACTIVE_ACTIVITY else "Waiting for first prompt…"
             messages = [dict(kind="empty", text=filler)]
-        if height == 1 or (len(messages) == 1 and messages[0]["kind"] == "text"):
-            # Keep a lone reply beside the name, reserving the same space below it.
+        if height == 1:
             styles = {"time": curses.A_DIM, "live": live_ink, "label": ink, "hint": curses.A_DIM,
                       "summary": message_ink(messages[0], palette)}
             for offset, text, part in feed_line(messages[0], label, cells(label), room, hints, live):

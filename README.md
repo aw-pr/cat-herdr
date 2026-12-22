@@ -180,9 +180,10 @@ above the latest two replies until you send another prompt.
 If no prompt is available in the recent transcript, up to three replies appear.
 The feed stays in memory and reads existing transcripts without saving a copy.
 A new chat shows just “Waiting for first prompt…” below its heading.
-Once messages arrive, the chat reserves three lines and leaves unused lines blank.
-A lone reply with no prompt fits beside the name. Chats follow the order in Agents,
-including the repo tree. Folding a repo hides its chats from the feed.
+A lone reply with no prompt shares the name row and takes no extra space.
+When a prompt arrives, the chat expands to three lines below its name.
+Chats follow the order in Agents, including the repo tree. Folding a repo
+hides its chats from the feed.
 Tool calls and automatic status markers stay out of the feed.
 
 As you move through Agents, the feed brings the selected chat into view
