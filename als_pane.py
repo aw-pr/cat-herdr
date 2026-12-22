@@ -1411,8 +1411,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         lines = stacked_hints(width - 1, hints, footer_rows)
         if activity is None:
             return lines
-        chat_on = activity.chat_in_preview if preview_open and can_preview else activity.chat
-        return with_activity_hint(lines, width - 1, chat_on)
+        return with_activity_hint(lines, width - 1, activity.chat)
 
     listing = footer and not message and not row_prompt and failure_scroll is None
     # A footer too long for one row takes a second when the pane is tall enough to spare it. Any
@@ -1485,7 +1484,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     headed = 0 if plain else furniture
     layout = visible_rows(groups, selected, max(1, end - first - headed))
     inline = {}
-    if details and activity_view in ("inline", "chat") and (not previewing or activity.chat_in_preview):
+    if details and (chat_view or (activity_view == "inline" and not previewing)):
         reserve = ACTIVITY_DETAIL_LINES
         # Other details keep all their lines; a chat keeps its figures and a line each of its last turn.
         row = rows[selected]
@@ -2745,8 +2744,6 @@ def run_dashboard(screen, settings, autosave, usage=None):
             card_offset = page_offset(key, card_offset, max(1, screen.getmaxyx()[0] - 3), 10 ** 9)
             message = ""
         elif can_preview and key in (curses.KEY_RIGHT, ord("l")):
-            if not preview_open:
-                activity.chat_in_preview = False
             preview_open, message = True, ""
         elif page in LIST_PAGES and counted and key == ord("g"):
             pending_line = counted

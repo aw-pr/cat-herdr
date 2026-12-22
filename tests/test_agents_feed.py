@@ -135,7 +135,8 @@ class FeedStateTests(unittest.TestCase):
 
     def test_v_cycles_feed_inline_off_and_the_tree_shows_the_feed_for_inline(self):
         activity = packaged_pane.ActivityFeed()
-        self.assertEqual(activity.mode, "feed")
+        self.assertEqual(activity.mode, "off")
+        activity.cycle()
         self.assertEqual([activity.cycle() and activity.mode for _ in range(3)], ["inline", "off", "feed"])
         activity.mode = "inline"
         self.assertEqual((activity.view(True), activity.view(False), activity.mode), ("feed", "inline", "inline"))
@@ -665,8 +666,8 @@ class FooterTests(unittest.TestCase):
         self.assertEqual(packaged_pane.with_activity_hint(["x" * 10, "y" * 70], 80), ["x" * 10 + "  V:activity",
                                                                                          "y" * 70])
         self.assertEqual(packaged_pane.with_activity_hint(["y" * 70], 80), ["y" * 70])
-        for room, off, on in ((80, "x  V:activity  c:chat", "x  V:activity  c:chat on"), (14, "x  V:activity", "x  c:chat on"),
-                              (9, "x", "x")):
+        for room, off, on in ((80, "x  V:activity  c:chat", "x  V:activity  c:chat on"), (14, "x  c:chat", "x  c:chat on"),
+                              (9, "x  c:chat", "x")):
             self.assertEqual(packaged_pane.with_activity_hint(["x"], room, False), [off])
             self.assertEqual(packaged_pane.with_activity_hint(["x"], room, True), [on])
 
@@ -690,7 +691,7 @@ class DashboardKeyTests(unittest.TestCase):
         screen = Mock()
         screen.getmaxyx.return_value = (30, 100)
         frames = []
-        pressed = iter(keys)
+        pressed = iter([ord("V"), *keys])
         clock = [time.monotonic()]
 
         def read_key():
@@ -712,7 +713,8 @@ class DashboardKeyTests(unittest.TestCase):
              patch.object(pane, "read_activity", reader), \
              patch.object(pane.time, "monotonic", side_effect=lambda: clock[0]):
             pane.run_dashboard(screen, pane.Settings(autometta=False), Mock(refresh=Mock(return_value=(0, ""))))
-        return frames, reader
+        self.assertNotIn("─ Activity", " ".join(frames[0]))
+        return frames[1:], reader
 
     def test_first_down_keeps_activity_until_right_explicitly_opens_the_selected_chat(self):
         for pane in PANES:
@@ -805,7 +807,8 @@ class TimedReadTests(unittest.TestCase):
                     return [step(row["key"], f"Note-{number}", int(number)) for row in rows[:1]]
 
                 with patch.object(pane, "read_activity", side_effect=reader):
-                    board = Dashboard(self, pane)
+                    with patch.object(pane, "ActivityFeed", return_value=feed(pane, [])):
+                        board = Dashboard(self, pane)
                     screen = board.screen
                     self.assertIsNotNone(screen.first(shows("Note", 1)))
                     read = board.timed_read(2)

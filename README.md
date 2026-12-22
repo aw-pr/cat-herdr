@@ -118,8 +118,9 @@ could be established.
 | Key | Action |
 | --- | --- |
 | `Enter` | Follow the row hint. `↵ split` opens a pane beside the dashboard, `↵ jump` opens the chat, and `↵ tmux` offers to reopen it. On a repo heading, toggle the group. |
-| `→` `l` | Show the selected chat’s live tmux preview (`→ chat detail`). |
-| `←` `h` | Close the preview. `← latest (all)` returns to updates from all listed chats, `← inline` to messages under working chats. In the tree, `← repo` selects the heading. |
+| `c` | Toggle recent messages under each agent. Child names start with ↳ and all message branches align under the provider. |
+| `→` `l` | Open the selected agent’s live tmux chat below the list. |
+| `←` `h` | Close the live chat and keep the list as it was. In the repo tree, press again to select the heading. |
 | `n` | Open the chat in a new split beside the dashboard. With `jump = "split"`, `n` opens the popup instead and the row hint shows `n popup`. |
 | `Shift+N` | Open the picker for tiled agent windows. Enter opens all live sessions. |
 | `m` | Manage tmux sessions, starting on the chat's session. |
@@ -167,8 +168,12 @@ The selected row says, dimmed, what `Enter` does there: `↵ jump`, `↵ tmux`,
 
 ### Follow chat activity
 
-With the preview closed, Agents uses the space below the selected row's detail
-for an **Activity** feed. It follows every chat Agents lists, including rows
+Agents starts with a compact list. Press `c` for recent messages and `→` for
+the live chat below. Use either key first. Press `c` again to collapse the
+messages or `←` to close just the live chat.
+
+The separate **Activity** feed is available on demand with `V`.
+It follows every chat Agents lists, including rows
 scrolled out of view, and leaves out chats that `u` hides and the Autometta
 section. Each chat appears once with the local time of its latest
 message. A live status beside the time (such as `● working`) follows

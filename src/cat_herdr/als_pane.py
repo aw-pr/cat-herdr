@@ -357,8 +357,7 @@ AGENTS_HELP = (
     NUMBERED_JUMP_HELP,
     ("Preview and sessions", (
         ("→ l", "show chat detail in the live tmux preview"),
-        ("← h", "close the preview to see the latest messages from all listed chats, inline messages, "
-                "chat lines or the plain list. In the tree, press again to select the repo heading"),
+        ("← h", "close the live preview without changing the chat lines. In the tree, press again for the repo heading"),
         ("n", "open the chat in a new split beside the dashboard, or in a popup when jump is split"),
         ("Shift+N", "attach all live agents in tiles with Enter. To pick a few, clear with a, mark with Space, then Enter"),
         ("", "Up to six sessions per window. Agents in the same session share a tile. Esc cancels."),
@@ -368,13 +367,11 @@ AGENTS_HELP = (
         SUBSCRIPTION_HELP,
     )),
     ("Activity", (
-        ("V", "switch the activity view: a shared feed, messages under each working chat, or off. "
-              "The choice lasts until you quit"),
-        ("c", "show each agent's recent messages under its name in place of the feed or inline messages. "
-              "Press c again for the view you left, with its pause and scroll as they were"),
+        ("c", "toggle recent messages under each agent. The branches line up under the provider, even for child chats"),
+        ("V", "optionally cycle through the shared feed, working chats only, and off. Agents starts with the feed off"),
         ("P", "pause the shared feed, or resume it at the newest message"),
         ("[  ]", "scroll the feed one message older or newer. Scrolling back pauses it"),
-        ("", "With the preview closed, the feed below the detail follows every listed chat, including "
+        ("", "When selected with V, the shared feed follows every listed chat, including "
              "rows scrolled out of view. Your cyan prompt moves up as replies arrive, then stays above the "
              "latest two replies. A symbol beside the message time shows ongoing work."),
         ("", "The highlighted chat follows the Agents selection. Enter and n act on that chat. "
@@ -3580,8 +3577,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         lines = stacked_hints(width - 1, hints, footer_rows)
         if activity is None:
             return lines
-        chat_on = activity.chat_in_preview if preview_open and can_preview else activity.chat
-        return with_activity_hint(lines, width - 1, chat_on)
+        return with_activity_hint(lines, width - 1, activity.chat)
 
     listing = footer and not message and not row_prompt and failure_scroll is None
     # A footer too long for one row takes a second when the pane is tall enough to spare it. Any
@@ -3654,7 +3650,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     headed = 0 if plain else furniture
     layout = visible_rows(groups, selected, max(1, end - first - headed))
     inline = {}
-    if details and activity_view in ("inline", "chat") and (not previewing or activity.chat_in_preview):
+    if details and (chat_view or (activity_view == "inline" and not previewing)):
         reserve = ACTIVITY_DETAIL_LINES
         # Other details keep all their lines; a chat keeps its figures and a line each of its last turn.
         row = rows[selected]
@@ -4390,13 +4386,11 @@ def chat_arrows(can_preview, preview_open, view, tree):
             return "← latest (all)", "← latest"
         if view == "inline":
             return "← inline", "← inline"
-        if view == "chat":
-            return "← chat lines", "← chat"
         return "← hide preview", "← hide"
     left = "← repo" if tree else ""
     if not can_preview:
         return left, left
-    right = "→ chat detail" if view != "off" else "→ preview"
+    right = {"chat": "→ live chat", "off": "→ preview"}.get(view, "→ chat detail")
     return (f"{left} {right}", "←repo →detail") if tree else (right, "→ detail")
 
 
@@ -4837,9 +4831,8 @@ class ActivityFeed:
     A pause holds the steps of that moment; chats that leave the list drop out of them at once."""
 
     def __init__(self):
-        self.mode = "feed"
+        self.mode = "off"
         self.chat = False
-        self.chat_in_preview = False
         self.events = []
         self.held = None
         self.order = []
@@ -4853,14 +4846,12 @@ class ActivityFeed:
     def cycle(self):
         """Step to the next view. From the chat view that is the one after the view it covered."""
         self.chat = False
-        self.chat_in_preview = False
         self.mode = ACTIVITY_MODES[(ACTIVITY_MODES.index(self.mode) + 1) % len(ACTIVITY_MODES)]
         return ACTIVITY_MESSAGES[self.mode]
 
     def toggle_chat(self, *, preview=False):
-        """Toggle visible lines even when the preview is covering an earlier chat view."""
-        self.chat = not (self.chat_in_preview if preview else self.chat)
-        self.chat_in_preview = preview and self.chat
+        """Toggle message rows independently of the selected pane's live preview."""
+        self.chat = not self.chat
         if preview:
             # A status message would displace a preview row and change the footer height.
             return ""
@@ -5184,10 +5175,10 @@ def turn_in_view(prompt, reply, seen):
 def with_activity_hint(lines, room, chat=None):
     """The footer with V added to the lowest of its lines that has room, so it never takes a line of its own.
 
-    With `chat` given, c and its state join V where both fit; the chat view keeps c when only one does."""
+    Prefer the chat toggle when both hints cannot fit."""
     hints = [ACTIVITY_HINT]
     if chat is not None:
-        hints = [f"{ACTIVITY_HINT}  {CHAT_HINTS[chat]}", CHAT_HINTS[chat] if chat else ACTIVITY_HINT]
+        hints = [f"{ACTIVITY_HINT}  {CHAT_HINTS[chat]}", CHAT_HINTS[chat]]
     for hint in hints:
         for index in range(len(lines) - 1, -1, -1):
             if cells(lines[index]) + 2 + cells(hint) <= room:
@@ -6132,8 +6123,6 @@ def run_dashboard(screen, settings, autosave, usage=None):
             card_offset = page_offset(key, card_offset, max(1, screen.getmaxyx()[0] - 3), 10 ** 9)
             message = ""
         elif can_preview and key in (curses.KEY_RIGHT, ord("l")):
-            if not preview_open:
-                activity.chat_in_preview = False
             preview_open, message = True, ""
         elif page in LIST_PAGES and counted and key == ord("g"):
             pending_line = counted

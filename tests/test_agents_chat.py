@@ -339,7 +339,7 @@ class ChatPaintTests(unittest.TestCase):
                     self.assertNotIn("No recent activity", detail)
                     self.assertEqual(len(block(lines, " alpha")), 2)
 
-    def test_an_open_preview_takes_the_space_and_the_feed_state_is_untouched(self):
+    def test_preview_preserves_chat_lines_and_the_paused_feed_state(self):
         rows = [chat("alpha"), chat("beta")]
         rows[0]["preview"] = dict(attached="1", windows={"%0": ("%0", 0, 0, 80, 24)})
         first = [step("alpha", f"Old{n}", n) for n in range(9)]
@@ -353,7 +353,7 @@ class ChatPaintTests(unittest.TestCase):
                 activity.toggle_chat()
                 activity.take(first + [step("alpha", "Fresh", 20)])
                 screen, _ = paint(pane, rows, activity, preview_open=True)
-                self.assertEqual(message_lines(screen.lines()), [])
+                self.assertEqual(words(block(screen.lines(), " alpha")), ["Old7", "Old8", "Fresh"])
                 self.assertFalse(activity.ready or activity.shown)
                 screen, _ = paint(pane, rows, activity)
                 self.assertEqual(words(block(screen.lines(), " alpha")), ["Old7", "Old8", "Fresh"])
@@ -441,28 +441,32 @@ class ChatKeyTests(unittest.TestCase):
         for i, row in enumerate(rows):
             row["preview"] = dict(attached="1", windows={str(i): (f"%{i}", 0, 0, 80, 24)})
         for pane in PANES:
-            for initial in ("", "c"):
-                with self.subTest(module=pane.__name__, initial=initial):
-                    keys = list(map(ord, initial + "lcjcchq"))
-                    frames, reader = self.run_keys(pane, keys, rows, [turn("alpha") + turn("beta", 5)])
-                    opened, both, moved, hidden, again, closed = frames[-6:]
-                    self.assertEqual(reader.call_count, 1)
-                    for frame in (opened, hidden):
+            for order in ("lc", "cl"):
+                with self.subTest(module=pane.__name__, order=order):
+                    keys = list(map(ord, order + "jcchcq"))
+                    events = turn("alpha") + turn("beta", 5)
+                    frames, reader = self.run_keys(pane, keys, rows, [events, events])
+                    plain, first, both, moved, hidden, again, closed, final = frames
+                    self.assertEqual(reader.call_count, 2)
+                    self.assertTrue(all("─ Activity" not in " ".join(frame) for frame in frames))
+                    self.assertEqual(len(message_lines(first)), 6 if order == "cl" else 0)
+                    self.assertEqual("Live preview %0" in first, order == "lc")
+                    for frame in (plain, hidden, final):
                         self.assertEqual(message_lines(frame), [])
-                    self.assertIn("Live preview %0", opened)
                     self.assertIn("Live preview %1", hidden)
-                    self.assertEqual(opened.index("Live preview %0"), hidden.index("Live preview %1"))
-                    self.assertEqual(opened.index("Preview bottom"), hidden.index("Preview bottom"))
+                    if order == "lc":
+                        self.assertEqual(first.index("Live preview %0"), hidden.index("Live preview %1"))
+                        self.assertEqual(first.index("Preview bottom"), hidden.index("Preview bottom"))
                     for frame, target in ((both, "%0"), (moved, "%1"), (again, "%1")):
                         self.assertEqual(len(message_lines(frame)), 6)
                         self.assertEqual(words(block(frame, " beta")), ["AskBETA", "MiddleBETA", "LatestBETA"])
                         top = frame.index("Live preview " + target)
                         self.assertTrue(all(not line for line in frame[top + 1:frame.index("Preview bottom")]))
                         self.assertGreater(top, max(i for i, line in enumerate(frame) if "LatestBETA" in line))
-                        self.assertNotIn("─ Activity", " ".join(frame))
                     self.assertIn("beta", chosen(moved))
                     self.assertNotIn("Live preview", " ".join(closed))
                     self.assertEqual(len(message_lines(closed)), 6)
+                    self.assertIn("beta", chosen(final))
 
     def test_preview_survives_when_chat_lines_shrink_and_return(self):
         rows = [chat("alpha"), chat("beta")]
@@ -484,9 +488,9 @@ class ChatKeyTests(unittest.TestCase):
         reads = [turn("alpha"), [*turn("alpha"), *turn("beta", 10)], [*turn("alpha"), *turn("beta", 10)]]
         for pane in PANES:
             with self.subTest(module=pane.__name__):
-                keys = [ord("V"), ord("V"), TICK, ord("c"), ord("j"), ord("k"), ord("j"), ord("c"), ord("q")]
+                keys = [ord("V"), ord("V"), ord("V"), TICK, ord("c"), ord("j"), ord("k"), ord("j"), ord("c"), ord("q")]
                 frames, reader = self.run_keys(pane, keys, rows, reads)
-                off, entered, down, up, down_again, left = frames[3:]
+                off, entered, down, up, down_again, left = frames[4:]
                 self.assertEqual(reader.call_count, 2, "one read on entry from off and none per move")
                 self.assertEqual(message_lines(off), [])
                 self.assertNotIn("─ Activity", " ".join(off))
@@ -513,9 +517,10 @@ class ChatKeyTests(unittest.TestCase):
         events = [step("alpha", "ReplyALPHA"), step("beta", "ReplyBETA", 1)]
         for pane in PANES:
             with self.subTest(module=pane.__name__):
-                keys = [ord("c"), ord("V"), ord("V"), ord("V"), ord("V"), ord("q")]
+                keys = [ord("V"), ord("c"), ord("V"), ord("V"), ord("V"), ord("V"), ord("q")]
                 frames, _ = self.run_keys(pane, keys, rows, [events] * 4)
-                feed_view, chat_view, inline, off, back, again = frames
+                plain, feed_view, chat_view, inline, off, back, again = frames
+                self.assertNotIn("─ Activity", " ".join(plain))
                 self.assertIn("─ Activity", " ".join(feed_view))
                 self.assertEqual(len(message_lines(chat_view)), 2)
                 self.assertIn("Activity: messages under working chats", inline[-1])
@@ -531,10 +536,10 @@ class ChatKeyTests(unittest.TestCase):
         later = first + [step("beta", "FreshBETA", 40)]
         for pane in PANES:
             with self.subTest(module=pane.__name__):
-                keys = [ord("P"), ord("["), ord("["), ord("c"), ord("P"), ord("["), ord("]"), TICK, ord("c"),
+                keys = [ord("V"), ord("P"), ord("["), ord("["), ord("c"), ord("P"), ord("["), ord("]"), TICK, ord("c"),
                         ord("]"), ord("q")]
                 frames, _ = self.run_keys(pane, keys, rows, [first, later, later])
-                scrolled, entered, pause, older, newer, ticked, restored, stepped = frames[3:]
+                scrolled, entered, pause, older, newer, ticked, restored, stepped = frames[4:]
                 self.assertIn("paused · 2 newer", " ".join(scrolled))
                 for frame in (entered, pause, older, newer):
                     self.assertEqual(frame[:20], entered[:20])
