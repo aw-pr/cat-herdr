@@ -112,6 +112,8 @@ line.
 
 Working chats and chats waiting for input keep priority. Idle chats show
 the most recently active first, with child chats under their parents.
+A chat with no name of its own goes by its title, else its first prompt, else
+the start of its session id.
 For Codex in tmux, Cat Herdr matches the thread to its status feed and uses
 recent transcript activity if the feed has no time. A dash means no time
 could be established.

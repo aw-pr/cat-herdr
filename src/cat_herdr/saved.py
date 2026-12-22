@@ -1770,6 +1770,21 @@ def last_message_epoch(provider, path):
     return None
 
 
+def latest_title(path):
+    """The last custom title in the end of a Claude transcript, which repeats it as it grows, or ""."""
+    try:
+        with open(path, "rb") as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 4 * ARCHIVE_TAIL_BLOCK))
+            for raw in reversed(stream.read().split(b"\n")):
+                if b"customTitle" in raw:
+                    title = transcript_line(raw).get("customTitle")
+                    if isinstance(title, str) and title:
+                        return title
+    except OSError:
+        pass
+    return ""
+
+
 def title_and_prompt(provider, path):
     """(last custom title, first prompt the user typed) of a transcript, whole and as written, "" for one it lacks.
 

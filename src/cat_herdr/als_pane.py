@@ -131,7 +131,7 @@ def agent_list(rows, show_without_tmux):
 
 
 def list_name(row, field="name"):
-    name = row.get(field, row["name"])
+    name = row.get("title") or row.get(field, row["name"])
     return f"↳ {name}" if row.get("depth") else name
 
 
@@ -402,6 +402,8 @@ AGENTS_HELP = (
         ("", "Chats with a tmux pane come first, then working, reply and idle within each group."),
         ("", "A chat's name is green when a terminal is attached to its tmux session, orange when none is. "
              "A child chat without its own pane takes its parent's colour."),
+        ("", "A chat with no name of its own goes by its title, else its first prompt, else the start of "
+             "its session id."),
         ("", "↳ marks child chats in the same name column as their parents. A listed "
              "parent shows its children even when u hides chats without tmux. When the parent leaves, the "
              "child moves to the top level with its own children."),
@@ -605,6 +607,51 @@ def codex_session_ended(record):
 
 
 PANE_SCAN_FAILED = "Could not read live tmux panes"
+
+
+CHAT_TITLE_CHARS = 32
+LEADING_COMMENT = re.compile(r"\A\s*<!--.*?-->\s*", re.S)
+# What read_title found by log path, and what the list shows by chat.
+_titles = {}
+_chat_titles = {}
+
+
+def read_title(provider, path, modified, size):
+    """A chat's title, else its first prompt. One found before stands until the log's end names another."""
+    known_size, known = _titles.get(path, (0, ""))
+    if size < known_size:
+        known = ""
+    elif known and size == known_size:
+        return known
+    title = saved.latest_title(path) if provider == "cc" else ""
+    if not title:
+        title = known or next(filter(None, saved.title_and_prompt("claude" if provider == "cc" else provider, path)), "")
+        title = LEADING_COMMENT.sub("", title, count=1) or title
+    _titles[path] = size, title
+    return title
+
+
+def id_named(rows, records):
+    """(row, identity) of each chat with no pane and no name but its session id."""
+    for row in rows:
+        identity = published_identity(records.get(row["key"], {}))
+        if identity and not row.get("tmux") and row["name"] == identity[1]:
+            yield row, identity
+
+
+def read_titles(rows, records):
+    """Read the title of each listed chat known only by its id, on the refresh thread as this reads chat logs."""
+    for _, identity in id_named(rows, records):
+        if identity[0] in ("cc", "codex"):
+            title = saved.plain_line(read_transcript(identity, read_title, ""), 4 * CHAT_TITLE_CHARS)
+            _chat_titles[identity] = fit(title, CHAT_TITLE_CHARS)
+
+
+def title_chats(rows, records):
+    """Show the titles read so far, or the start of the id. The name stays the id, which other lookups match on."""
+    for row, identity in id_named(rows, records):
+        row["title"] = _chat_titles.get(identity) or identity[1][:8]
+    return rows
 
 
 def session_snapshot(cctop=True):
@@ -3189,7 +3236,7 @@ def selection_details(row, record, section, width, limit, show_name, palette, us
         return [(row.get("stage") or Path(row["repo"]).name, curses.A_BOLD),
                 (f"{alert_time(row, full=True)} · {row.get('summary') or row['kind']}", curses.A_DIM)]
 
-    name = printable(row["name"])
+    name = printable(row.get("title") or row["name"])
     identity = reopen_identity(record) if section == "agents" and not row.get("tmux") else None
     prompt, reply = last_turn(identity) if identity else ("", "")
     # The chat view may already show this turn whole under the row.
@@ -5278,7 +5325,7 @@ def paint_feed(put, top, bottom, width, activity, chats, palette, *, focus=None,
     room = width - 1 - x
     for key, messages in groups.items():
         row = members[key]
-        label = printable(row["name"])
+        label = printable(row.get("title") or row["name"])
         ink = row_ink(row, palette)
         hints = ()
         if key == selected:
@@ -5916,6 +5963,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
         listed = agent_list(snapshot[0]["agents"], shown)
         held.refresh()
         hold_turns(listed, snapshot[1])
+        read_titles(listed, snapshot[1])
         events = read_activity(listed, snapshot[1]) if wanted else None
         return snapshot, managed, tmux_sessions(), events, wanted
 
@@ -5991,7 +6039,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 ident = run_ident(records, run_row)
                 if ident in expanded and ident not in tree_cards:
                     tree_cards[ident] = card_tree(pages, records, run_row)
-        pages["agents"] = agent_list(chats, show_without_tmux)
+        pages["agents"] = title_chats(agent_list(chats, show_without_tmux), records)
         hidden_count = len(chats) - len(pages["agents"])
         if page in ("card", "seat"):
             rows, keys, selected = [], [], 0

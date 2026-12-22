@@ -27,7 +27,7 @@ from src.cat_herdr.als_pane import SAVED_CHATS_HELP, TMUX_HELP, saved_chats_page
 from src.cat_herdr.als_pane import TimedRead, background_refresh, next_key, PANE_SCAN_FAILED
 from src.cat_herdr.als_pane import (ACTIVITY_DETAIL_LINES, ActivityFeed, inline_activity, gaps_fit, chat_fields, chat_hint_spot, chat_provider, paint_feed, paint_inline,
                                     read_activity, with_activity_hint, prepare_agents,
-                                    CHAT_HINTS, CHAT_SHORT_HINTS, CHAT_MIN_ROOM, chat_activity, yield_rows, row_ink, flat_text, messages_in_full, turn_in_view)
+                                    CHAT_HINTS, CHAT_SHORT_HINTS, CHAT_MIN_ROOM, chat_activity, yield_rows, row_ink, title_chats, read_titles, flat_text, messages_in_full, turn_in_view)
 from src.cat_herdr.als_pane import (hold_turns, attach_hint, fold_hint, chat_actions, chat_arrows, repo_arrows, cells, OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
                                     AgentRepoTree, RunRepoTree, SEAT_ACTIVITY_HELP, agent_list, agent_row_fields,
                                     card_seats, draw_seat_activity, paint_seat_row, seat_card_key,
@@ -272,6 +272,7 @@ def session_snapshot(cctop=True):
     bind_codex_panes(rows, records, native, ended_ids)
     merge_rows(rows, records, native, ended_ids, activity_time)
     link_parents(rows, records)
+    title_chats(rows, records)
     native_pids = {item["sid"]: item["pid"] for item in native if item["provider"] == "claude" and item["pid"]}
     for row in rows:
         record = records[row["key"]]
@@ -1182,7 +1183,7 @@ def selection_details(row, record, section, width, limit, show_name, palette, us
         return [(row.get("stage") or Path(row["repo"]).name, curses.A_BOLD),
                 (f"{alert_time(row, full=True)} · {row.get('summary') or row['kind']}", curses.A_DIM)]
 
-    name = printable(row["name"])
+    name = printable(row.get("title") or row["name"])
     identity = reopen_identity(record) if section == "agents" and not row.get("tmux") else None
     prompt, reply = last_turn(identity) if identity else ("", "")
     # The chat view may already show this turn whole under the row.
