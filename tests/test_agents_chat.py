@@ -43,7 +43,7 @@ def block(lines, needle):
 
 
 def words(lines):
-    return [line.split()[1] if line.split()[1] != "Prompt:" else line.split()[2] for line in lines]
+    return [line.split()[1] for line in lines]
 
 
 def message_lines(lines):
@@ -230,7 +230,7 @@ class ChatPaintTests(unittest.TestCase):
     def test_a_new_prompt_follows_the_last_reply_then_stays_above_the_newest(self):
         before = [step("a", "Old", 0, "prompt"), step("a", "A", 1), step("a", "B", 2)]
         updates = [step("a", "New", 3, "prompt"), step("a", "C", 4), step("a", "D", 5), step("a", "E", 6)]
-        expected = (["B", "Prompt: New"], ["Prompt: New", "C"], ["Prompt: New", "D"], ["Prompt: New", "E"])
+        expected = (["B", "New"], ["New", "C"], ["New", "D"], ["New", "E"])
         for pane in PANES:
             activity = chatting(pane, before)
             for n, lines in enumerate(expected, 1):
@@ -244,7 +244,6 @@ class ChatPaintTests(unittest.TestCase):
             activity = chatting(pane, [step("a", "Question", kind="prompt"), step("a", "Answer", 1)])
             for palette, expected in (({curses.COLOR_CYAN: 123}, 123), ({}, curses.A_BOLD)):
                 screen, _ = paint(pane, [chat("a")], activity, palette=palette)
-                self.assertEqual(screen.style_at("Prompt:"), expected)
                 self.assertEqual(screen.style_at("Question"), expected)
                 self.assertEqual(screen.style_at("Answer"), 0)
                 self.assertEqual(screen.style_at("└ "), curses.A_DIM)

@@ -201,8 +201,8 @@ class FeedPaintTests(unittest.TestCase):
             activity = feed(pane, events)
             screen, _ = paint(pane, [chat("a")], activity)
             lines = screen.lines()
-            start = screen.row_of("Prompt: Build it")
-            self.assertEqual(lines[start:start + 3], ["├─ Prompt: Build it", "├─ Second", "└─ Third"])
+            start = screen.row_of("Build it")
+            self.assertEqual(lines[start:start + 3], ["├─ Build it", "├─ Second", "└─ Third"])
             self.assertEqual([e["text"] for e in activity.window(["a"], 3)[0]["a"]], ["Build it", "Third"])
             activity.toggle_pause()
             activity.take(events + [step("a", "Now what?", 5, "prompt")])
@@ -210,7 +210,7 @@ class FeedPaintTests(unittest.TestCase):
             activity.toggle_pause()
             screen, _ = paint(pane, [chat("a")], activity)
             self.assertIn("12:00:05 ● working", screen.text())
-            self.assertIn("└─ Prompt: Now what?", screen.text())
+            self.assertIn("└─ Now what?", screen.text())
             self.assertIn("├─ Third", screen.text())
             activity.scroll(1)
             self.assertEqual(activity.window(["a"], 4)[0]["a"][-1]["text"], "Third")
@@ -220,8 +220,8 @@ class FeedPaintTests(unittest.TestCase):
         updates = [step("a", "New", 3, "prompt"), step("a", "C", 4), step("a", "D", 5), step("a", "E", 6)]
         for pane in PANES:
             activity = feed(pane, before)
-            for n, expected in enumerate((["A", "B", "Prompt: New"], ["B", "Prompt: New", "C"],
-                                          ["Prompt: New", "C", "D"], ["Prompt: New", "D", "E"]), 1):
+            for n, expected in enumerate((["A", "B", "New"], ["B", "New", "C"],
+                                          ["New", "C", "D"], ["New", "D", "E"]), 1):
                 activity.take(before + updates[:n])
                 screen, _ = paint(pane, [chat("a")], activity)
                 start = screen.row_of("─ Activity") + 2
@@ -235,7 +235,6 @@ class FeedPaintTests(unittest.TestCase):
                 activity = feed(pane, [step("a", "Question", kind="prompt"), *replies])
                 for palette, expected in (({curses.COLOR_CYAN: 123}, 123), ({}, curses.A_BOLD)):
                     screen, _ = paint(pane, [chat("a")], activity, palette=palette)
-                    self.assertEqual(screen.style_at("Prompt:"), expected)
                     self.assertEqual(screen.style_at("Question"), expected)
                     if replies:
                         self.assertEqual(screen.style_at("Answer"), 0)
@@ -370,7 +369,7 @@ class FeedPaintTests(unittest.TestCase):
                 self.assertEqual(list(activity.window(["alpha", "beta"], 2, "beta")[0]), ["alpha", "beta"])
                 activity.take(events + [step("alpha", "Continue", 2, "prompt")])
                 screen, _ = paint(pane, rows, activity)
-                self.assertIn("Prompt: Continue", screen.line(first + 3))
+                self.assertIn("Continue", screen.line(first + 3))
                 self.assertEqual(screen.row_of("Next chat"), first + 4)
 
     def test_empty_chat_expands_once_then_keeps_following_chat_fixed(self):
@@ -392,11 +391,11 @@ class FeedPaintTests(unittest.TestCase):
                 positions.add(screen.row_of("Next chat"))
                 self.assertEqual(screen.row_of("Next chat"), first + 4)
                 expected = [
-                    ["", "", "└─ Prompt: Question"],
-                    ["", "├─ Prompt: Question", "└─ First"],
-                    ["├─ Prompt: Question", "├─ First", "└─ Second"],
-                    ["├─ Prompt: Question", "├─ Second", "└─ Third"],
-                    ["├─ Second", "├─ Third", "└─ Prompt: Again"],
+                    ["", "", "└─ Question"],
+                    ["", "├─ Question", "└─ First"],
+                    ["├─ Question", "├─ First", "└─ Second"],
+                    ["├─ Question", "├─ Second", "└─ Third"],
+                    ["├─ Second", "├─ Third", "└─ Again"],
                 ]
                 self.assertEqual(screen.lines()[first + 1:first + 4], expected[count - 1])
             self.assertEqual(len(positions), 1)

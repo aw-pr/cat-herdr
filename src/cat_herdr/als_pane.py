@@ -5192,10 +5192,6 @@ def row_ink(row, palette):
     return attachment_ink(row.get("preview") or row.get("parent_preview"), palette)
 
 
-def message_line(event):
-    return "Prompt: " + event["text"] if event["kind"] == "prompt" else event["text"]
-
-
 def feed_line(event, label, label_cells, room, hints=(), live=""):
     """(x, text, part) for a feed line's time, chat label and summary, within `room` cells.
 
@@ -5214,7 +5210,7 @@ def feed_line(event, label, label_cells, room, hints=(), live=""):
             parts.append((x, live, "live"))
             x += cells(live) + 1
     if room > x:
-        summary = fit(message_line(event), room - x)
+        summary = fit(event["text"], room - x)
         parts.append((x, summary, "summary"))
         # Selection must not shift or shorten the message.
         if hints:
@@ -5251,7 +5247,7 @@ def paint_messages(put, y, x, room, messages, palette, branches=FEED_BRANCHES):
         if indent:
             put(y, x, branches[1] if last else branches[0], curses.A_DIM)
         if room > indent:
-            put(y, x + indent, fit(message_line(event), room - indent), message_ink(event, palette))
+            put(y, x + indent, fit(event["text"], room - indent), message_ink(event, palette))
         y += 1
     return y
 
@@ -5396,7 +5392,7 @@ def messages_in_full(events, x, width):
     seen = set()
     room = inline_text_room(x, width, clocked=bool(events) and "at" in events[-1])
     for event in events:
-        line = message_line(event)
+        line = event["text"]
         if fit(line, room) == printable(line) and "\n" not in event["text"].strip():
             seen.add((event["kind"], flat_text(event["text"])))
     return seen
