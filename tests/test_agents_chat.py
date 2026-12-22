@@ -64,31 +64,31 @@ class ChatLayoutTests(unittest.TestCase):
         return {rows[i]["key"]: [event["text"] for event in messages] for i, messages in shown.items()}
 
     def test_the_richest_layout_that_fits_wins_and_never_exceeds_the_spare_rows(self):
-        full = dict(a=["AskA", "MiddleA", "LatestA"], b=["AskB", "MiddleB", "LatestB"],
-                    c=["AskC", "MiddleC", "LatestC"])
+        full = dict(a=["AskA", "LatestA"], b=["AskB", "LatestB"],
+                    c=["AskC", "LatestC"])
         latest = dict(a=full["a"], b=["LatestB"], c=["LatestC"])
         for budget in range(-2, 14):
             shown = self.project(budget)
             self.assertLessEqual(sum(map(len, shown.values())), max(0, budget))
-            expected = (full if budget >= 9 else latest if budget >= 5 else dict(a=full["a"]) if budget >= 3
-                        else dict(a=["AskA", "LatestA"]) if budget == 2 else dict(a=["LatestA"]) if budget == 1
+            expected = (full if budget >= 6 else latest if budget >= 4 else dict(a=full["a"]) if budget >= 2
+                        else dict(a=["LatestA"]) if budget == 1
                         else {})
             self.assertEqual(shown, expected, budget)
 
     def test_empty_and_non_agent_selections_get_no_focus_expansion(self):
         for selected in (3, 4):
-            self.assertEqual(self.project(8, selected), dict(a=["LatestA"], b=["LatestB"], c=["LatestC"]))
+            self.assertEqual(self.project(5, selected), dict(a=["LatestA"], b=["LatestB"], c=["LatestC"]))
             self.assertEqual(self.project(2, selected), {})
         self.assertNotIn("empty", self.project(40))
         self.assertNotIn("run", self.project(40))
 
-    def test_missing_prompts_show_up_to_three_replies_and_two_keep_the_newest(self):
+    def test_missing_prompts_show_the_two_newest_replies(self):
         replies = [step("a", f"R{n}", n) for n in range(5)]
-        self.assertEqual(self.project(9, events=replies), dict(a=["R2", "R3", "R4"]))
+        self.assertEqual(self.project(9, events=replies), dict(a=["R3", "R4"]))
         self.assertEqual(self.project(2, events=replies), dict(a=["R3", "R4"]))
         self.assertEqual(self.project(1, events=replies[:1]), dict(a=["R0"]))
         late_prompt = replies[:2] + [step("a", "Again", 9, "prompt")]
-        self.assertEqual(self.project(9, events=late_prompt), dict(a=["R0", "R1", "Again"]))
+        self.assertEqual(self.project(9, events=late_prompt), dict(a=["R1", "Again"]))
         self.assertEqual(self.project(1, events=late_prompt), dict(a=["Again"]))
 
     def test_the_chat_view_covers_the_chosen_view_and_v_leaves_it_one_step_on(self):
@@ -118,10 +118,10 @@ class ChatPaintTests(unittest.TestCase):
                     screen, hits = paint(pane, rows, chatting(pane, events, mode))
                     lines = screen.lines()
                     text = screen.text()
-                    self.assertEqual(words(block(lines, " alpha")), ["AskALPHA", "MiddleALPHA", "LatestALPHA"])
-                    self.assertEqual(words(block(lines, " beta")), ["AskBETA", "MiddleBETA", "LatestBETA"])
+                    self.assertEqual(words(block(lines, " alpha")), ["AskALPHA", "LatestALPHA"])
+                    self.assertEqual(words(block(lines, " beta")), ["AskBETA", "LatestBETA"])
                     self.assertEqual(block(lines, " quiet"), [])
-                    self.assertEqual(len(message_lines(lines)), 6)
+                    self.assertEqual(len(message_lines(lines)), 4)
                     for absent in ("─ Activity", "Waiting for first", "No recent messages", "exec_command", "OldALPHA"):
                         self.assertNotIn(absent, text)
                     for name in (" alpha", " beta", " quiet"):
@@ -143,21 +143,20 @@ class ChatPaintTests(unittest.TestCase):
                 with self.subTest(module=pane.__name__, width=width):
                     screen, _ = paint(pane, rows, chatting(pane, events), width=width)
                     found = block(screen.lines(), " alpha")
-                    self.assertEqual(len(found), 3)
-                    self.assertTrue(found[0].rstrip().endswith("…") and found[2].count("…") == 1)
+                    self.assertEqual(len(found), 2)
+                    self.assertTrue(found[0].rstrip().endswith("…") and found[1].count("…") == 1)
                     self.assertTrue(all(packaged_pane.cells(line) < width for line in found))
                     timed = [clock in line for line in found]
-                    self.assertEqual(timed, [False, False, width >= 44])
+                    self.assertEqual(timed, [False, width >= 44])
                     if width >= 44:
-                        self.assertTrue(found[2].endswith(clock))
+                        self.assertTrue(found[1].endswith(clock))
                         self.assertEqual(screen.style_at(clock), curses.A_DIM)
                     self.assertEqual(screen.text().count("12:00:0"), int(width >= 44))
 
-    def test_a_new_prompt_rises_as_replies_arrive_then_stays_above_the_last_two(self):
+    def test_a_new_prompt_follows_the_last_reply_then_stays_above_the_newest(self):
         before = [step("a", "Old", 0, "prompt"), step("a", "A", 1), step("a", "B", 2)]
         updates = [step("a", "New", 3, "prompt"), step("a", "C", 4), step("a", "D", 5), step("a", "E", 6)]
-        expected = (["A", "B", "Prompt: New"], ["B", "Prompt: New", "C"], ["Prompt: New", "C", "D"],
-                    ["Prompt: New", "D", "E"])
+        expected = (["B", "Prompt: New"], ["Prompt: New", "C"], ["Prompt: New", "D"], ["Prompt: New", "E"])
         for pane in PANES:
             activity = chatting(pane, before)
             for n, lines in enumerate(expected, 1):
@@ -193,8 +192,8 @@ class ChatPaintTests(unittest.TestCase):
                                              width=width, **options)
                         lines = screen.lines()
                         own, nested = block(lines, " parent"), block(lines, "↳ child")
-                        self.assertEqual(words(own), ["AskPARENT", "MiddlePARENT", "LatestPARENT"])
-                        self.assertEqual(words(nested), ["AskCHILD", "MiddleCHILD", "LatestCHILD"])
+                        self.assertEqual(words(own), ["AskPARENT", "LatestPARENT"])
+                        self.assertEqual(words(nested), ["AskCHILD", "LatestCHILD"])
                         name = lines[screen.row_of("↳ child")]
                         self.assertEqual(name.index("↳"), lines[screen.row_of(" parent")].index("parent"))
                         column = 2 if label == "flat" else 4
@@ -220,7 +219,7 @@ class ChatPaintTests(unittest.TestCase):
                         header = lines[screen.row_of(name)]
                         self.assertEqual(header.index(name), lines[1].index("parent"))
                         messages = block(lines, name)
-                        self.assertEqual(len(messages), 3)
+                        self.assertEqual(len(messages), 2)
                         for line in messages:
                             self.assertEqual(line.index(line.split()[0]), header.index("●"))
                             self.assertEqual(line.index(line.split()[1]), header.index("●") + 2)
@@ -291,7 +290,7 @@ class ChatPaintTests(unittest.TestCase):
                     shown = len(block(screen.lines(), "one"))
                     gaps[height] = second - first - 1 - shown
                     if gaps[height]:
-                        self.assertEqual((gaps[height], shown), (1, 3))
+                        self.assertEqual((gaps[height], shown), (1, 2))
                         self.assertFalse(screen.lines()[second - 1].strip())
                 self.assertEqual(gaps[30], 1)
                 self.assertIn(0, gaps.values())
@@ -327,8 +326,8 @@ class ChatPaintTests(unittest.TestCase):
                     if height < 8:
                         self.assertEqual(count, 0, height)
                 self.assertEqual(shown, sorted(shown), "more rows never show fewer messages")
-                self.assertEqual(shown[-1], 18)
-                self.assertTrue({0, 1, 2, 3, 8, 18} <= set(shown), shown)
+                self.assertEqual(shown[-1], 12)
+                self.assertTrue({0, 1, 2, 7, 12} <= set(shown), shown)
                 for width in (1, 5, 12, 20):
                     for height in (6, 20, 40):
                         screen, hits = paint(pane, rows, chatting(pane, events), height=height, width=width)
@@ -438,10 +437,10 @@ class ChatPaintTests(unittest.TestCase):
                 activity.toggle_chat()
                 activity.take(first + [step("alpha", "Fresh", 20)])
                 screen, _ = paint(pane, rows, activity, preview_open=True)
-                self.assertEqual(words(block(screen.lines(), " alpha")), ["Old7", "Old8", "Fresh"])
+                self.assertEqual(words(block(screen.lines(), " alpha")), ["Old8", "Fresh"])
                 self.assertFalse(activity.ready or activity.shown)
                 screen, _ = paint(pane, rows, activity)
-                self.assertEqual(words(block(screen.lines(), " alpha")), ["Old7", "Old8", "Fresh"])
+                self.assertEqual(words(block(screen.lines(), " alpha")), ["Old8", "Fresh"])
                 self.assertFalse(activity.ready or activity.shown, "P and the brackets have nothing to act on")
                 self.assertEqual((activity.mode, activity.held, activity.back, activity.start, activity.order), kept)
                 activity.toggle_chat()
@@ -534,7 +533,7 @@ class ChatKeyTests(unittest.TestCase):
                     plain, first, both, moved, hidden, again, closed, final = frames
                     self.assertEqual(reader.call_count, 2)
                     self.assertTrue(all("─ Activity" not in " ".join(frame) for frame in frames))
-                    self.assertEqual(len(message_lines(first)), 6 if order == "cl" else 0)
+                    self.assertEqual(len(message_lines(first)), 4 if order == "cl" else 0)
                     self.assertEqual("Live preview %0" in first, order == "lc")
                     for frame in (plain, hidden, final):
                         self.assertEqual(message_lines(frame), [])
@@ -543,14 +542,14 @@ class ChatKeyTests(unittest.TestCase):
                         self.assertEqual(first.index("Live preview %0"), hidden.index("Live preview %1"))
                         self.assertEqual(first.index("Preview bottom"), hidden.index("Preview bottom"))
                     for frame, target in ((both, "%0"), (moved, "%1"), (again, "%1")):
-                        self.assertEqual(len(message_lines(frame)), 6)
-                        self.assertEqual(words(block(frame, " beta")), ["AskBETA", "MiddleBETA", "LatestBETA"])
+                        self.assertEqual(len(message_lines(frame)), 4)
+                        self.assertEqual(words(block(frame, " beta")), ["AskBETA", "LatestBETA"])
                         top = frame.index("Live preview " + target)
                         self.assertTrue(all(not line for line in frame[top + 1:frame.index("Preview bottom")]))
                         self.assertGreater(top, max(i for i, line in enumerate(frame) if "LatestBETA" in line))
                     self.assertIn("beta", chosen(moved))
                     self.assertNotIn("Live preview", " ".join(closed))
-                    self.assertEqual(len(message_lines(closed)), 6)
+                    self.assertEqual(len(message_lines(closed)), 4)
                     self.assertIn("beta", chosen(final))
 
     def test_preview_survives_when_chat_lines_shrink_and_return(self):
@@ -566,7 +565,7 @@ class ChatKeyTests(unittest.TestCase):
                     self.assertGreaterEqual(frame.index("Preview bottom") - frame.index("Live preview %0") + 1, 6)
                     self.assertIn("alpha", chosen(frame))
                 self.assertEqual(message_lines(small), [])
-                self.assertEqual(len(message_lines(large)), 6)
+                self.assertEqual(len(message_lines(large)), 4)
 
     def test_entering_from_off_reads_one_fresh_snapshot_and_moving_reads_nothing(self):
         rows = [chat("alpha"), chat("beta")]
@@ -579,7 +578,7 @@ class ChatKeyTests(unittest.TestCase):
                 self.assertEqual(reader.call_count, 2, "one read on entry from off and none per move")
                 self.assertEqual(message_lines(off), [])
                 self.assertNotIn("─ Activity", " ".join(off))
-                self.assertEqual(words(block(entered, " beta")), ["AskBETA", "MiddleBETA", "LatestBETA"])
+                self.assertEqual(words(block(entered, " beta")), ["AskBETA", "LatestBETA"])
                 self.assertIn("t:tree  c:chat on", entered[0])
                 self.assertEqual([chosen_name(frame, ("alpha", "beta")) for frame in (entered, down, up, down_again)],
                                  ["alpha", "beta", "alpha", "beta"])
@@ -594,8 +593,8 @@ class ChatKeyTests(unittest.TestCase):
             with self.subTest(module=pane.__name__):
                 frames, reader = self.run_keys(pane, [ord("c"), TICK, ord("q")], rows,
                                                [turn("alpha"), [*turn("alpha"), step("alpha", "NewestALPHA", 9)]])
-                self.assertEqual(words(block(frames[1], " alpha")), ["AskALPHA", "MiddleALPHA", "LatestALPHA"])
-                self.assertEqual(words(block(frames[2], " alpha")), ["AskALPHA", "LatestALPHA", "NewestALPHA"])
+                self.assertEqual(words(block(frames[1], " alpha")), ["AskALPHA", "LatestALPHA"])
+                self.assertEqual(words(block(frames[2], " alpha")), ["AskALPHA", "NewestALPHA"])
                 self.assertEqual(reader.call_count, 2)
 
     def test_v_in_the_chat_view_returns_to_the_saved_view_then_steps_once(self):
@@ -629,7 +628,7 @@ class ChatKeyTests(unittest.TestCase):
                 self.assertIn("paused · 2 newer", " ".join(scrolled))
                 for frame in (entered, pause, older, newer):
                     self.assertEqual(frame[:20], entered[:20])
-                    self.assertEqual(words(block(frame, " alpha")), ["Old27", "Old28", "Old29"])
+                    self.assertEqual(words(block(frame, " alpha")), ["Old28", "Old29"])
                     self.assertNotIn("─ Activity", " ".join(frame))
                 self.assertEqual(words(block(ticked, " beta")), ["FreshBETA"])
                 self.assertEqual(feed_part(restored), feed_part(scrolled), "the feed returns as it was left")
@@ -644,7 +643,7 @@ class ChatKeyTests(unittest.TestCase):
             with self.subTest(module=pane.__name__), \
                  patch.object(pane, "focus_session", return_value="") as jump, \
                  patch.object(pane, "split_session", return_value="") as split:
-                keys = [ord("c"), " gamma", "MiddleBETA", " beta", 10, ord("n"), ord("1"), TICK, ord("G"), ord("k"),
+                keys = [ord("c"), " gamma", "AskBETA", " beta", 10, ord("n"), ord("1"), TICK, ord("G"), ord("k"),
                         ord("q")]
                 frames, _ = self.run_keys(pane, keys, rows, [events] * 12)
                 plain = frames[0]
@@ -656,7 +655,7 @@ class ChatKeyTests(unittest.TestCase):
                 self.assertIn("[1]", plain[0])
                 for frame in frames[1:]:
                     self.assertIn("[1]", frame[0])
-                    self.assertEqual([len(block(frame, f" {name}")) for name in ("alpha", "beta", "gamma")], [3, 3, 3])
+                    self.assertEqual([len(block(frame, f" {name}")) for name in ("alpha", "beta", "gamma")], [2, 2, 2])
                     self.assertEqual(sum(line.startswith("›") for line in frame), 1)
 
     def test_a_resize_in_place_refits_the_layout_and_keeps_autometta_rows_and_the_selection(self):
@@ -666,9 +665,9 @@ class ChatKeyTests(unittest.TestCase):
         records = dict(live=dict(repo="/project", run_id="run-x", stage="02-b", card_ids=("01-a", "02-b")))
         cards = [dict(id=card, state=state, total=None, percent=None, attempts=0, path=f"cards/{card}.md",
                       objective=f"Objective of {card}.") for card, state in (("01-a", "completed"), ("02-b", "pending"))]
-        sizes = ((60, 100), (37, 100), (27, 100), (22, 100), (21, 100), (20, 100), (17, 70), (38, 70))
-        expected = ([3] * 6, [1, 1, 3, 1, 1, 1], [0, 0, 3, 0, 0, 0], [0, 0, 2, 0, 0, 0], [0, 0, 1, 0, 0, 0],
-                    [0] * 6, [0] * 6, [3] * 6)
+        sizes = ((60, 100), (30, 100), (25, 100), (22, 100), (21, 100), (20, 100), (17, 70), (38, 70))
+        expected = ([2] * 6, [1, 1, 2, 1, 1, 1], [0, 0, 2, 0, 0, 0], [0, 0, 2, 0, 0, 0], [0, 0, 1, 0, 0, 0],
+                    [0] * 6, [0] * 6, [2] * 6)
         for pane in PANES:
             with self.subTest(module=pane.__name__):
                 keys = [ord("j"), ord("j"), ord("c"), ord("x"), *sizes[1:], ord("q")]

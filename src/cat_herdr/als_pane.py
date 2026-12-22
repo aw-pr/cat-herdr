@@ -4950,6 +4950,8 @@ CHAT_HINTS = {False: "c:chat", True: "c:chat on"}
 CHAT_MESSAGE = "Chat: messages under agents"
 # Below this many cells beside the list's names the chat view shows no messages.
 CHAT_MIN_ROOM = 8
+# Messages the chat view shows under each agent: its latest prompt and newest reply.
+CHAT_LINES = 2
 # Lines a selected chat's detail keeps above the shared feed or below inline steps.
 ACTIVITY_DETAIL_LINES = 4
 FEED_CHAT_HEIGHT = 1 + ACTIVITY_LINES
@@ -5317,16 +5319,16 @@ def gaps_fit(inline, budget):
 def chat_activity(activity, rows, layout, is_chat, selected, budget):
     """The chat view's messages under the agents in view, oldest first, keyed by row index.
 
-    The richest layout within `budget` lines wins: the rolling messages of every agent, then the
-    latest of each with the selected agent's in full, then the selected agent's alone, cut to the
+    The richest layout within `budget` lines wins: the two lines of every agent, then the
+    latest of each with both of the selected agent's, then the selected agent's alone, cut to the
     lines left. Agents without readable messages take no line."""
     shown = {rows[i]["key"]: i for i in layout if isinstance(i, int) and is_chat(i)}
     recent = {shown[key]: messages for key, messages
               in rolling_messages([event for event in activity.events if event["key"] in shown]).items()}
     focus = selected if selected in recent else None
-    everyone = dict.fromkeys(recent, ACTIVITY_LINES)
-    latest = {i: ACTIVITY_LINES if i == focus else 1 for i in recent}
-    alone = {} if focus is None else {focus: min(ACTIVITY_LINES, budget)}
+    everyone = dict.fromkeys(recent, CHAT_LINES)
+    latest = {i: CHAT_LINES if i == focus else 1 for i in recent}
+    alone = {} if focus is None else {focus: min(CHAT_LINES, budget)}
     for counts in (everyone, latest, alone):
         lines = {i: shown_messages(recent[i], count) for i, count in counts.items() if count > 0}
         if sum(map(len, lines.values())) <= budget:

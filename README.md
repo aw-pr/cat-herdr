@@ -184,9 +184,10 @@ opening the preview. The flat or tree view is remembered between launches.
 Chat lines start hidden each time.
 
 A child has a `↳` before its name. Message branches line up with status dots,
-and text starts under the provider name. Your cyan prompt moves up as replies
-arrive, then stays above the latest two replies. Without a prompt, up to three
-replies appear. The newest line shows the local time when space permits.
+and text starts under the chat name. Each chat shows two lines: your latest
+prompt in cyan and the newest reply under it. A prompt with no reply yet sits
+under the previous reply. Without a prompt, the latest two replies appear.
+The newest line shows the local time when space permits.
 Agents with no readable messages, folded repos, hidden chats and Autometta
 rows get no message lines.
 
