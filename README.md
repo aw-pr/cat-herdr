@@ -200,6 +200,7 @@ list stays visible until the next successful refresh.
 | Key | Action |
 | --- | --- |
 | `V` | Switch between the shared feed, messages under each working chat, and off. The choice lasts until you quit. |
+| `c` | Show recent messages under the agent names in place of the feed or inline messages. Press it again for the view you left. |
 | `P` | Pause the feed, or resume it at the newest message. A paused feed says so in its heading. |
 | `[` `]` | Scroll the feed one message older or newer. Scrolling back pauses it. |
 
@@ -210,8 +211,37 @@ inline messages when you switch back to flat. An open preview takes the space
 first. Closing it brings back the view and any pause. A short pane shrinks or
 drops the activity before any row, detail or key.
 
-Anyone who can see your screen can read these messages.
-Press `V` until activity is off to hide it.
+Press `c` for the chat view. It puts each agent's recent messages under its
+name, working or idle, in the flat list and the repo tree, and replaces the
+separate feed and the inline messages while it is on. Nested agents keep their
+messages under their own names. The lines follow the feed's rules: up to
+three, oldest first, one line each, with your prompt in cyan above the latest
+two replies and one local time beside the newest line when there is room.
+Agents with no readable messages, folded repos, hidden chats and the
+Autometta section get no lines and no placeholder.
+
+The chat view only uses rows the list, the keys and the selected row's detail
+do not need, and picks the fullest layout that fits. With room it shows three
+lines under every agent. Next it shows the latest line of each agent and three
+under the selected one. Then it shows the selected agent's lines alone, down
+to its latest message when a single row is spare. A short pane shows the plain
+list. The layout is worked out again when you move, when the list refreshes
+and when the pane changes size, and the selection stays on the same row.
+Messages cannot be selected or clicked, so the arrows, `j`, `k`, jump numbers,
+`Enter` and `n` act on agent rows as before. The detail keeps the selected
+agent's model, usage and age, and leaves out a saved chat's last prompt and
+reply when both already show in full under its name.
+
+`→` or `l` still opens the live preview, which takes the space first, and `←`
+or `h` closes it and returns to the chat lines. A second `c` returns to the
+view you left, with the feed's pause and scroll position as they were. In the
+chat view `V` returns to that view and then moves on to the next one. `P` and
+the brackets act on the shared feed only. The footer shows `c:chat`, or
+`c:chat on` while the chat view is up, when it has room. Cat Herdr does not
+remember the chat view after you quit.
+
+Anyone who can see your screen can read these messages, prompts included.
+Press `c` to leave the chat view, then `V` until activity is off, to hide them.
 
 Chats without a tmux pane appear once a status feed reports them (see
 [Optional integrations](#optional-integrations)). Selecting one shows its

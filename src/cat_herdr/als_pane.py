@@ -361,8 +361,8 @@ AGENTS_HELP = (
     NUMBERED_JUMP_HELP,
     ("Preview and sessions", (
         ("→ l", "show chat detail in the live tmux preview"),
-        ("← h", "close the preview to see the latest messages from all listed chats, inline messages or "
-                "the plain list. In the tree, press again to select the repo heading"),
+        ("← h", "close the preview to see the latest messages from all listed chats, inline messages, "
+                "chat lines or the plain list. In the tree, press again to select the repo heading"),
         ("n", "open the chat in a new split beside the dashboard, or in a popup when jump is split"),
         ("Shift+N", "attach all live agents in tiles with Enter. To pick a few, clear with a, mark with Space, then Enter"),
         ("", "Up to six sessions per window. Agents in the same session share a tile. Esc cancels."),
@@ -374,6 +374,8 @@ AGENTS_HELP = (
     ("Activity", (
         ("V", "switch the activity view: a shared feed, messages under each working chat, or off. "
               "The choice lasts until you quit"),
+        ("c", "show each agent's recent messages under its name in place of the feed or inline messages. "
+              "Press c again for the view you left, with its pause and scroll as they were"),
         ("P", "pause the shared feed, or resume it at the newest message"),
         ("[  ]", "scroll the feed one message older or newer. Scrolling back pauses it"),
         ("", "With the preview closed, the feed below the detail follows every listed chat, including "
@@ -384,8 +386,16 @@ AGENTS_HELP = (
         ("", "The inline view shows up to three messages under each working chat in the flat list. "
              "The tree shows the feed instead. An open preview takes the space first, and a short pane "
              "drops the activity before any row or key."),
+        ("", "The chat view covers working and idle agents in the flat list and the tree. With room it "
+             "shows three lines under every agent, then the latest line of each with three under the "
+             "selected agent, then the selected agent's alone. It never takes a row from the list, the "
+             "keys or the detail, and it lasts until you quit."),
+        ("", "In the chat view V returns to the view you left and moves on to the next. P and the "
+             "brackets act on the shared feed only. Right opens the preview, which takes the space "
+             "first, and Left returns to the chat lines."),
         ("", "Activity omits tools and automatic status markers. Anyone who can see your "
-             "screen can read prompts and replies. Press V until activity is off to hide them."),
+             "screen can read prompts and replies. Press c to leave the chat view, then V until "
+             "activity is off, to hide them."),
     )),
     ("What Enter does", (
         ("", "↵ split opens a pane beside the dashboard and n opens the popup. ↵ jump opens the original pane or a popup. A chat without a pane offers y/n to fork or resume it."),
@@ -3140,7 +3150,7 @@ def finished_details(record, width, limit):
     return lines[:limit]
 
 
-def selection_details(row, record, section, width, limit, show_name, palette, usage=Usage()):
+def selection_details(row, record, section, width, limit, show_name, palette, usage=Usage(), seen=()):
     if section == "seats":
         return seat_detail_lines(row, record, width, limit, palette)
     if section == "finished":
@@ -3155,6 +3165,10 @@ def selection_details(row, record, section, width, limit, show_name, palette, us
     name = printable(row["name"])
     identity = reopen_identity(record) if section == "agents" and not row.get("tmux") else None
     prompt, reply = last_turn(identity) if identity else ("", "")
+    # The chat view may already show this turn whole under the row.
+    repeated = turn_in_view(prompt, reply, seen)
+    if repeated:
+        prompt = reply = ""
     # Leave room for the provider line and both sides of the turn below a long name.
     turn_lines = (2 + bool(reply)) if prompt else 0
     name_limit = max(0, limit - turn_lines)
@@ -3232,7 +3246,11 @@ def selection_details(row, record, section, width, limit, show_name, palette, us
             lines.append(label)
             lines.extend((line, 0) for line in turn_paragraphs(reply, width, limit - len(lines)))
     else:
-        lines.append((activity_line(row, record) or "No recent activity", curses.A_DIM))
+        recent = activity_line(row, record)
+        if recent and ("prompt", flat_text(recent)) in seen:
+            recent, repeated = "", True
+        if recent or not repeated:
+            lines.append((recent or "No recent activity", curses.A_DIM))
     return lines[:limit]
 
 
@@ -3549,7 +3567,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     feed_rows = pages.get("agent_rows", pages["agents"]) if activity_view == "feed" else ()
     feed_rows = [row for row in feed_rows if row.get("section") != "repo_group"]
     has_feed = activity_view == "feed" and bool(activity.listed({row["key"] for row in feed_rows}))
-    hint_view = activity_view if has_feed or activity_view == "inline" else "off"
+    chat_view = activity_view == "chat"
+    hint_view = activity_view if has_feed or activity_view in ("inline", "chat") else "off"
 
     def footer_lines(footer_rows, can_preview, index=selected):
         toggles = (page == "agents" and pages.get("repo_toggle")) or (page == "runs" and autometta_available)
@@ -3563,7 +3582,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             restore_hint=restore_hint, subscription_usage=subscription_usage, jump_numbers=jump_numbers,
             tree=(repo_view or runs_tree) if toggles else None, wide=width >= 64, activity_view=hint_view)
         lines = stacked_hints(width - 1, hints, footer_rows)
-        return lines if activity is None else with_activity_hint(lines, width - 1)
+        return lines if activity is None else with_activity_hint(lines, width - 1, activity.chat)
 
     listing = footer and not message and not row_prompt and failure_scroll is None
     # A footer too long for one row takes a second when the pane is tall enough to spare it. Any
@@ -3636,18 +3655,25 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     layout = visible_rows(groups, selected, max(1, end - first - headed))
     # An open preview or halt detail takes precedence over activity, which only uses spare lines.
     inline = {}
-    if details and not previewing and activity_view == "inline":
+    if details and not previewing and activity_view in ("inline", "chat"):
         reserve = ACTIVITY_DETAIL_LINES
         # Other details keep all their lines; a chat keeps its figures and a line each of its last turn.
         row = rows[selected]
-        if selected_page in ("cards", "finished", "runs", "failures"):
+        if selected_page in ("cards", "finished", "runs", "failures") or (chat_view and selected_page == "seats"):
             reserve = max(reserve, len(selection_details(row, records.get(row["key"], {}), selected_page, width,
                                                          detail_limit, True, palette, selected_usage)))
         elif selected_page == "agents":
             reserve = chat_detail_floor(row, records.get(row["key"], {}), width, palette, selected_usage)
-        inline = inline_activity(activity, rows, layout, pages["agents"],
-                                 lambda i: row_page(pages, page, i, rows) == "agents",
-                                 detail_limit - reserve)
+        if chat_view:
+            spare = detail_limit - reserve if width - 3 - chat_name_x >= CHAT_MIN_ROOM else 0
+            inline = chat_activity(activity, rows, layout,
+                                   lambda i: (row_page(pages, page, i, rows) == "agents"
+                                              and rows[i].get("run") is None and not rows[i].get("orch")),
+                                   selected, spare)
+        else:
+            inline = inline_activity(activity, rows, layout, pages["agents"],
+                                     lambda i: row_page(pages, page, i, rows) == "agents",
+                                     detail_limit - reserve)
         extra = sum(map(len, inline.values()))
         end += extra
         detail_limit -= extra
@@ -3737,8 +3763,11 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             label = STATES.get(row.get("status"), UNKNOWN)[0]
             _, _, name_room = row_columns(selected, label)
             show_name = sum(map(cell_width, printable(list_name(row)))) > name_room
+        seen = ()
+        if chat_view and selected in inline:
+            seen = messages_in_full(inline[selected], chat_branch_x(row, name_start(selected), width), width)
         content = selection_details(row, records.get(row["key"], {}), selected_page,
-                                    width, detail_limit, show_name, palette, selected_usage)
+                                    width, detail_limit, show_name, palette, selected_usage, seen=seen)
     if previewing:
         preview_height = body - list_lines - (1 + len(content) if content else 0)
     hits, tabs = {}, {}
@@ -4000,7 +4029,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         if capture is not None:
             prompt_placed = capture.paint(screen, row_prompt, max(1, width - 1), ink)
             capture = None
-        y = faint_rules(i, paint_inline(put, y + 1, row_name_x + 2, width, inline.get(i, ()), palette))
+        branch_x = chat_branch_x(row, row_name_x, width) if chat_view else row_name_x + 2
+        y = faint_rules(i, paint_inline(put, y + 1, branch_x, width, inline.get(i, ()), palette))
     # The keys sit right under the list, so the detail and preview start below them.
     if content:
         paint_detail(put, end + reserved, width, content)
@@ -4358,6 +4388,8 @@ def chat_arrows(can_preview, preview_open, view, tree):
             return "← latest (all)", "← latest"
         if view == "inline":
             return "← inline", "← inline"
+        if view == "chat":
+            return "← chat lines", "← chat"
         return "← hide preview", "← hide"
     left = "← repo" if tree else ""
     if not can_preview:
@@ -4736,6 +4768,10 @@ ACTIVITY_MODES = ("feed", "inline", "off")
 ACTIVITY_MESSAGES = {"feed": "Activity: shared feed", "inline": "Activity: messages under working chats",
                      "off": "Activity: off"}
 ACTIVITY_HINT = "V:activity"
+CHAT_HINTS = {False: "c:chat", True: "c:chat on"}
+CHAT_MESSAGE = "Chat: messages under agents"
+# Below this many cells beside the list's names the chat view shows no messages.
+CHAT_MIN_ROOM = 8
 # Lines a selected chat's detail keeps above the shared feed or below inline steps.
 ACTIVITY_DETAIL_LINES = 4
 FEED_CHAT_HEIGHT = 1 + ACTIVITY_LINES
@@ -4761,6 +4797,33 @@ def feed_chat_height(messages):
     return FEED_CHAT_HEIGHT if messages else 2
 
 
+def rolling_messages(events):
+    """Each chat's rolling ACTIVITY_LINES messages, newest first, keyed by chat in newest-first order."""
+    groups = {}
+    prompted = set()
+    for event in reversed(events):
+        key = event["key"]
+        messages = groups.setdefault(key, [])
+        if event["kind"] == "prompt":
+            if key in prompted:
+                continue
+            prompted.add(key)
+            # Pin just the latest prompt. Older replies fill any space above it.
+            del messages[ACTIVITY_LINES - 1:]
+            messages.append(event)
+        elif len(messages) < ACTIVITY_LINES:
+            messages.append(event)
+    return groups
+
+
+def shown_messages(messages, lines):
+    """Up to `lines` of a chat's rolling messages, oldest first. Two keep the prompt above the latest reply."""
+    count = min(len(messages), lines)
+    if count == 2 and messages[-1]["kind"] == "prompt":
+        return [messages[-1], messages[0]]
+    return messages[:count][::-1]
+
+
 class ActivityFeed:
     """The Agents page's activity for one dashboard session: the steps the last snapshot read,
     the chosen view, and the shared feed's pause and scroll.
@@ -4769,6 +4832,7 @@ class ActivityFeed:
 
     def __init__(self):
         self.mode = "feed"
+        self.chat = False
         self.events = []
         self.held = None
         self.order = []
@@ -4780,11 +4844,25 @@ class ActivityFeed:
         self.shown = False
 
     def cycle(self):
+        """Step to the next view. From the chat view that is the one after the view it covered."""
+        self.chat = False
         self.mode = ACTIVITY_MODES[(ACTIVITY_MODES.index(self.mode) + 1) % len(ACTIVITY_MODES)]
         return ACTIVITY_MESSAGES[self.mode]
 
+    def toggle_chat(self):
+        """Cover the chosen view with the chat view, or uncover it with its pause and scroll as they were."""
+        self.chat = not self.chat
+        return CHAT_MESSAGE if self.chat else ACTIVITY_MESSAGES[self.mode]
+
+    @property
+    def wanted(self):
+        """Whether the snapshot should read the chats' steps."""
+        return self.chat or self.mode != "off"
+
     def view(self, tree):
         """The view to draw: the repo tree has no inline steps, so it shows the feed in their place."""
+        if self.chat:
+            return "chat"
         return "feed" if self.mode == "inline" and tree else self.mode
 
     def take(self, events):
@@ -4828,20 +4906,7 @@ class ActivityFeed:
             counts[key] += 1
             self.capacity += 1
         self.back = max(0, min(self.back, self.total - self.capacity))
-        groups = {}
-        prompted = set()
-        for event in reversed(events[:self.total - self.back]):
-            key = event["key"]
-            messages = groups.setdefault(key, [])
-            if event["kind"] == "prompt":
-                if key in prompted:
-                    continue
-                prompted.add(key)
-                # Pin just the latest prompt. Older replies fill any space above it.
-                del messages[ACTIVITY_LINES - 1:]
-                messages.append(event)
-            elif len(messages) < ACTIVITY_LINES:
-                messages.append(event)
+        groups = rolling_messages(events[:self.total - self.back])
         if not self.paused or not self.order:
             self.order = list(members)
         keys = [key for key in self.order if key in members and (not self.back or key in groups)]
@@ -4871,11 +4936,7 @@ class ActivityFeed:
             if visible and height > capacity:
                 break
             capacity -= height
-            count = min(len(messages), lines)
-            if count == 2 and messages[-1]["kind"] == "prompt":
-                visible[key] = [messages[-1], messages[0]]
-            else:
-                visible[key] = messages[:count][::-1]
+            visible[key] = shown_messages(messages, lines)
         return visible, self.back
 
 
@@ -5045,7 +5106,7 @@ def paint_feed(put, top, bottom, width, activity, chats, palette, *, focus=None,
 def paint_inline(put, y, x, width, events, palette):
     """Use the agent row as the parent, with one timestamp beside its newest message."""
     room = width - 1 - x
-    if events and room >= ACTIVITY_CLOCK_ROOM:
+    if events and room >= ACTIVITY_CLOCK_ROOM and "at" in events[-1]:
         put(y + len(events) - 1, x + room - 8, activity_clock(events[-1]["at"]), curses.A_DIM)
         room -= 10
     return paint_messages(put, y, x, room, events, palette)
@@ -5060,11 +5121,76 @@ def inline_activity(activity, rows, layout, chats, is_chat, budget):
     return {working[key]: steps for key, steps in inline_steps(events, list(working), budget).items()}
 
 
-def with_activity_hint(lines, room):
-    """The footer with V added to the lowest of its lines that has room, so it never takes a line of its own."""
-    for index in range(len(lines) - 1, -1, -1):
-        if cells(lines[index]) + 2 + cells(ACTIVITY_HINT) <= room:
-            return [*lines[:index], f"{lines[index]}  {ACTIVITY_HINT}", *lines[index + 1:]]
+def chat_activity(activity, rows, layout, is_chat, selected, budget):
+    """The chat view's messages under the agents in view, oldest first, keyed by row index.
+
+    The richest layout within `budget` lines wins: the rolling messages of every agent, then the
+    latest of each with the selected agent's in full, then the selected agent's alone, cut to the
+    lines left. Agents without readable messages take no line."""
+    shown = {rows[i]["key"]: i for i in layout if isinstance(i, int) and is_chat(i)}
+    recent = {shown[key]: messages for key, messages
+              in rolling_messages([event for event in activity.events if event["key"] in shown]).items()}
+    focus = selected if selected in recent else None
+    everyone = dict.fromkeys(recent, ACTIVITY_LINES)
+    latest = {i: ACTIVITY_LINES if i == focus else 1 for i in recent}
+    alone = {} if focus is None else {focus: min(ACTIVITY_LINES, budget)}
+    for counts in (everyone, latest, alone):
+        lines = {i: shown_messages(recent[i], count) for i, count in counts.items() if count > 0}
+        if sum(map(len, lines.values())) <= budget:
+            return lines
+    return {}
+
+
+def chat_branch_x(row, name_x, width):
+    """Where a chat's messages start: under its name, which a nested agent has further right.
+
+    The nested column holds while a readable message fits there; the time beside it is paint_inline's call."""
+    x = name_x + 2
+    depth = row.get("depth") or 0
+    nested = x + cells(NEST_STEP * depth + "↳ ") if depth else x
+    return nested if width - 1 - nested >= CHAT_MIN_ROOM else x
+
+
+def inline_text_room(x, width, clocked=True):
+    """Cells each message has under a row whose branch starts at `x`. A time beside the newest narrows them all."""
+    room = width - 1 - x
+    if clocked and room >= ACTIVITY_CLOCK_ROOM:
+        room -= 10
+    return room - (3 if room > 4 else 0)
+
+
+def flat_text(text):
+    return " ".join(tidy_turn(text).split())
+
+
+def messages_in_full(events, x, width):
+    """The (kind, text) of the messages under a row that are readable whole, none of them clipped."""
+    seen = set()
+    room = inline_text_room(x, width, clocked=bool(events) and "at" in events[-1])
+    for event in events:
+        line = message_line(event)
+        if fit(line, room) == printable(line) and "\n" not in event["text"].strip():
+            seen.add((event["kind"], flat_text(event["text"])))
+    return seen
+
+
+def turn_in_view(prompt, reply, seen):
+    """Whether a chat's last prompt and reply are both among the messages `seen` whole under its row."""
+    return (bool(prompt) and ("prompt", flat_text(prompt)) in seen
+            and (not reply or ("text", flat_text(reply)) in seen))
+
+
+def with_activity_hint(lines, room, chat=None):
+    """The footer with V added to the lowest of its lines that has room, so it never takes a line of its own.
+
+    With `chat` given, c and its state join V where both fit; the chat view keeps c when only one does."""
+    hints = [ACTIVITY_HINT]
+    if chat is not None:
+        hints = [f"{ACTIVITY_HINT}  {CHAT_HINTS[chat]}", CHAT_HINTS[chat] if chat else ACTIVITY_HINT]
+    for hint in hints:
+        for index in range(len(lines) - 1, -1, -1):
+            if cells(lines[index]) + 2 + cells(hint) <= room:
+                return [*lines[:index], f"{lines[index]}  {hint}", *lines[index + 1:]]
     return lines
 
 
@@ -5569,7 +5695,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
         return snapshot, managed, tmux_sessions(), events
 
     def wants_activity():
-        return page == "agents" and activity.mode != "off"
+        return page == "agents" and activity.wanted
 
     def saved_chats(snapshot):
         current, latest, _ = snapshot
@@ -5861,8 +5987,12 @@ def run_dashboard(screen, settings, autosave, usage=None):
             count, count_origin, message = 0, None, ""
         if key == ord("q"):
             return
-        if page == "agents" and key == ord("V"):
-            if activity.mode == "off":
+        if page == "agents" and key == ord("c"):
+            if not activity.wanted:
+                refresh_at = 0
+            message = activity.toggle_chat()
+        elif page == "agents" and key == ord("V"):
+            if not activity.wanted:
                 refresh_at = 0
             message = activity.cycle()
         elif page == "agents" and key == ord("P") and activity.ready and (activity.shown or activity.paused):

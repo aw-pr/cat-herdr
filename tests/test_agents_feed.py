@@ -640,13 +640,18 @@ class FooterTests(unittest.TestCase):
                     changed = [y for y in range(height) if screen.line(y) != plain.line(y)]
                     self.assertLessEqual(len(changed), 1, (width, height))
                     for y in changed:
-                        self.assertEqual(screen.line(y), plain.line(y) + "  V:activity")
+                        self.assertEqual([screen.line(y)],
+                                         packaged_pane.with_activity_hint([plain.line(y)], width - 1, False))
                     if width >= 140 or (width, height) == (80, 34):
                         self.assertTrue(changed, (width, height))
                     self.assertNotIn("V:activity", plain.text())
         self.assertEqual(packaged_pane.with_activity_hint(["x" * 10, "y" * 70], 80), ["x" * 10 + "  V:activity",
                                                                                          "y" * 70])
         self.assertEqual(packaged_pane.with_activity_hint(["y" * 70], 80), ["y" * 70])
+        for room, off, on in ((80, "x  V:activity  c:chat", "x  V:activity  c:chat on"), (14, "x  V:activity", "x  c:chat on"),
+                              (9, "x", "x")):
+            self.assertEqual(packaged_pane.with_activity_hint(["x"], room, False), [off])
+            self.assertEqual(packaged_pane.with_activity_hint(["x"], room, True), [on])
 
 
 def painted(screen):
