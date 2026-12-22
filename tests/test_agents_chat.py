@@ -70,14 +70,14 @@ class ChatLayoutTests(unittest.TestCase):
         for budget in range(-2, 14):
             shown = self.project(budget)
             self.assertLessEqual(sum(map(len, shown.values())), max(0, budget))
-            expected = (full if budget >= 6 else latest if budget >= 4 else dict(a=full["a"]) if budget >= 2
+            expected = (full if budget >= 6 else dict(latest, b=full["b"]) if budget == 5 else latest if budget == 4 else dict(a=full["a"]) if budget >= 2
                         else dict(a=["LatestA"]) if budget == 1
                         else {})
             self.assertEqual(shown, expected, budget)
 
     def test_empty_and_non_agent_selections_get_no_focus_expansion(self):
         for selected in (3, 4):
-            self.assertEqual(self.project(5, selected), dict(a=["LatestA"], b=["LatestB"], c=["LatestC"]))
+            self.assertEqual(self.project(3, selected), dict(a=["LatestA"], b=["LatestB"], c=["LatestC"]))
             self.assertEqual(self.project(2, selected), {})
         self.assertNotIn("empty", self.project(40))
         self.assertNotIn("run", self.project(40))
@@ -105,6 +105,62 @@ class ChatLayoutTests(unittest.TestCase):
             self.assertEqual((activity.chat, activity.mode), (False, after))
         activity.mode = "off"
         self.assertFalse(activity.wanted)
+
+
+class ChatRoomTests(unittest.TestCase):
+    """The sections below the chats give up rows so that prompts fit."""
+
+    def draw(self, pane, height, selected=0, done=20, width=80):
+        rows = [chat(f"c{n}") for n in range(6)]
+        events = [event for n in range(6) for event in turn(f"c{n}")]
+        runs = [dict(key=f"run{n}", name=f"run{n}", status="done", section="finished") for n in range(done)]
+        records = {run["key"]: dict(done=1, total=1, repo="/r", run_id=run["key"]) for run in runs}
+        screen = Screen(height, width)
+        pages = dict(agents=rows, runs=runs, alerts=[], failures=[])
+        with patch.object(pane, "paint_window", return_value={}):
+            hits, _, _ = pane.draw(screen, rows + runs, selected, records, "", "", {}, pages, "agents", {},
+                                   autometta_available=False, activity=chatting(pane, events))
+        lines = screen.lines()
+        return [len(block(lines, f" c{n}")) for n in range(6)], sum(i in hits.values() for i in range(6, 6 + done)), hits, lines
+
+    def test_runs_give_way_to_prompts_but_keep_a_third_of_their_rows(self):
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                for height in range(20, 60):
+                    counts, runs, hits, _ = self.draw(pane, height)
+                    self.assertEqual(sum(i < 6 for i in hits.values()), 6, "no chat gives way")
+                    self.assertGreaterEqual(runs, 6)
+                counts, runs, _, _ = self.draw(pane, 38)
+                self.assertEqual(counts, [2] * 6)
+                self.assertTrue(7 <= runs < 20, runs)
+                counts, runs, _, _ = self.draw(pane, 60)
+                self.assertEqual((counts, runs), ([2] * 6, 20))
+
+    def test_runs_shrink_below_the_number_of_chats(self):
+        groups = [(None, 17), ("Autometta", 22), ("Failures", 0)]
+        full = packaged_pane.visible_rows(groups, 0, 40)
+        for selected in (0, 16, 30, 38):
+            layout, given = packaged_pane.yield_rows(groups, selected, 40, 13)
+            self.assertEqual((len(layout), given), (len(full) - 13, 13))
+            self.assertEqual([i for i in layout if isinstance(i, int) and i < 17], list(range(17)))
+            self.assertIn(selected, layout)
+        self.assertEqual(packaged_pane.yield_rows(groups, 0, 40, 99)[1], 22 - 8)
+        self.assertEqual(packaged_pane.yield_rows(groups, 0, 40, -3), (full, 0))
+        self.assertEqual(packaged_pane.yield_rows([(None, 0), (None, 0), (None, 0)], 0, 5, 3), ([], 0))
+
+    def test_prompts_fill_from_the_top_when_some_do_not_fit(self):
+        for pane in PANES:
+            seen = [self.draw(pane, height)[0] for height in range(20, 40)]
+            partial = [counts for counts in seen if set(counts) == {1, 2}]
+            self.assertTrue(partial)
+            for counts in partial:
+                self.assertEqual(counts, sorted(counts, reverse=True))
+
+    def test_moving_between_chats_never_moves_the_list(self):
+        for pane in PANES:
+            for height in (30, 34, 38):
+                frames = [self.draw(pane, height, selected)[1] for selected in range(6)]
+                self.assertEqual(len(set(frames)), 1, frames)
 
 
 class ChildColourTests(unittest.TestCase):
@@ -354,7 +410,7 @@ class ChatPaintTests(unittest.TestCase):
                         for y in range(height):
                             self.assertLessEqual(packaged_pane.cells(screen.line(y)), width)
 
-    def test_a_selected_run_or_card_keeps_its_whole_detail_and_no_agent_expands(self):
+    def test_a_selected_run_or_card_keeps_its_whole_detail(self):
         chats = [chat(f"c{n}") for n in range(8)]
         events = [event for n in range(8) for event in turn(f"c{n}")]
         run = dict(key="run", name="demo · 02", status="worker", section="runs")
@@ -368,7 +424,7 @@ class ChatPaintTests(unittest.TestCase):
         rows = [*chats, run, card]
         pages = dict(agents=chats, runs=[run], alerts=[], failures=[], tree=[card])
         for pane in PANES:
-            for selected, needle in ((len(rows) - 1, "objective in view"), (len(rows) - 2, "second line")):
+            for selected, needle, spare in ((len(rows) - 1, "objective in view", 4), (len(rows) - 2, "second line", 1)):
                 with self.subTest(module=pane.__name__, selected=rows[selected]["key"]):
                     frames, hits = {}, {}
                     for mode in ("off", "chat"):
@@ -383,7 +439,8 @@ class ChatPaintTests(unittest.TestCase):
                     self.assertTrue(any(needle in line for line in frames["chat"]), frames["chat"])
                     self.assertEqual(frames["chat"], frames["off"])
                     self.assertEqual(sorted(hits["chat"].values()), sorted(hits["off"].values()))
-                    self.assertEqual([len(block(lines, f" c{n}")) for n in range(8)], [1] * 8)
+                    self.assertEqual([len(block(lines, f" c{n}")) for n in range(8)],
+                                     [1 + (n < spare) for n in range(8)])
                     self.assertIn("Autometta", screen.text())
                     self.assertIn("02-demo", screen.text())
 
@@ -684,7 +741,7 @@ class ChatKeyTests(unittest.TestCase):
         cards = [dict(id=card, state=state, total=None, percent=None, attempts=0, path=f"cards/{card}.md",
                       objective=f"Objective of {card}.") for card, state in (("01-a", "completed"), ("02-b", "pending"))]
         sizes = ((60, 100), (30, 100), (25, 100), (22, 100), (21, 100), (20, 100), (17, 70), (38, 70))
-        expected = ([2] * 6, [1, 1, 2, 1, 1, 1], [0, 0, 2, 0, 0, 0], [0, 0, 2, 0, 0, 0], [0, 0, 1, 0, 0, 0],
+        expected = ([2] * 6, [2, 2, 2, 2, 1, 1], [0, 0, 2, 0, 0, 0], [0, 0, 2, 0, 0, 0], [0, 0, 1, 0, 0, 0],
                     [0] * 6, [0] * 6, [2] * 6)
         for pane in PANES:
             with self.subTest(module=pane.__name__):

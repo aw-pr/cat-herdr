@@ -27,7 +27,7 @@ from src.cat_herdr.als_pane import SAVED_CHATS_HELP, TMUX_HELP, saved_chats_page
 from src.cat_herdr.als_pane import TimedRead, background_refresh, next_key, PANE_SCAN_FAILED
 from src.cat_herdr.als_pane import (ACTIVITY_DETAIL_LINES, ActivityFeed, inline_activity, gaps_fit, chat_fields, chat_hint_spot, chat_provider, paint_feed, paint_inline,
                                     read_activity, with_activity_hint, prepare_agents,
-                                    CHAT_HINTS, CHAT_MIN_ROOM, chat_activity, row_ink, flat_text, messages_in_full, turn_in_view)
+                                    CHAT_HINTS, CHAT_MIN_ROOM, chat_activity, yield_rows, row_ink, flat_text, messages_in_full, turn_in_view)
 from src.cat_herdr.als_pane import (hold_turns, attach_hint, fold_hint, chat_actions, chat_arrows, repo_arrows, cells, OPEN_PROMPT, FOOTER_TWO_ROWS_HEIGHT, recent_finished, unfold_new_live_runs, footer_hints, stacked_hints, fullest_footer, hint_line, view_hints, RowCapture, Shutdown, ending_on_shutdown_signals, AGENTS_HELP, CARD_STATES, HELP_TITLES, RUNS_HELP, SESSION_COLUMNS_HELP,
                                     AgentRepoTree, RunRepoTree, SEAT_ACTIVITY_HELP, agent_list, agent_row_fields,
                                     card_seats, draw_seat_activity, paint_seat_row, seat_card_key,
@@ -1500,11 +1500,21 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         elif selected_page == "agents":
             reserve = chat_detail_floor(row, records.get(row["key"], {}), width, palette, selected_usage)
         if chat_view:
-            spare = detail_limit - reserve if width - 1 - branch_x >= CHAT_MIN_ROOM else 0
-            inline = chat_activity(activity, rows, layout,
-                                   lambda i: (row_page(pages, page, i, rows) == "agents"
-                                              and rows[i].get("run") is None and not rows[i].get("orch")),
-                                   selected, spare)
+            def is_chat(i):
+                return (row_page(pages, page, i, rows) == "agents"
+                        and rows[i].get("run") is None and not rows[i].get("orch"))
+
+            roomy = width - 1 - branch_x >= CHAT_MIN_ROOM
+            if roomy:
+                # Sized for a plain chat, not the selected row, so moving the selection never moves the list.
+                kept = 4 + PREVIEW_LINES if sized_for_preview else ACTIVITY_DETAIL_LINES
+                wanted = chat_activity(activity, rows, layout, is_chat, selected, sys.maxsize)
+                short = sum(map(len, wanted.values())) - (detail_limit - kept)
+                layout, given = yield_rows(groups, selected, max(1, end - first - headed), short)
+                end -= given
+                detail_limit += given
+            spare = detail_limit - reserve if roomy else 0
+            inline = chat_activity(activity, rows, layout, is_chat, selected, spare)
             gapped = gaps_fit(inline, spare)
         else:
             inline = inline_activity(activity, rows, layout, pages["agents"],

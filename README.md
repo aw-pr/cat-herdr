@@ -191,8 +191,10 @@ The newest line shows the local time when space permits.
 Agents with no readable messages, folded repos, hidden chats and Autometta
 rows get no message lines.
 
-On shorter screens the list shows one update per chat and expands the
-selected chat. With less room it shows only the selected chat's messages,
+On shorter screens the runs below give up some rows, keeping at least a third,
+so every chat can show its prompt. If that is not enough, every chat shows its
+newest line, and prompts are added for the selected chat and then from the
+top. With less room it shows only the selected chat's messages,
 then just the list. Message lines are never selection or click targets.
 The detail keeps the model, usage and age and omits a saved turn already
 shown in full above.

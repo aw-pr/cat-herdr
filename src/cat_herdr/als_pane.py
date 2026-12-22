@@ -372,9 +372,10 @@ AGENTS_HELP = (
         ("", "Agents starts compact. Press c for chat lines in either the flat list or the repo tree. "
              "Look for c:chat beside t and in the footer. The selected row shows [c]hat when space permits. "
              "The active hint reads c:chat on or c:on."),
-        ("", "Working and idle chats show up to three lines. A cyan prompt moves up as replies arrive. "
-             "Branches line up with status dots and text with provider names. When space is tight, "
-             "the selected chat gets priority. Chat lines cannot be selected."),
+        ("", "Working and idle chats show two lines: the latest prompt in cyan and the newest reply. "
+             "Branches line up with status dots and text with chat names. When space is tight, the runs below "
+             "give up rows first, then prompts go from the bottom of the list, then other chats' lines. "
+             "Chat lines cannot be selected."),
         ("", "Right opens the selected chat's live preview below the list. Left closes just the preview. "
              "Press c before or after Right. Chat lines start hidden each time you launch the dashboard."),
         ("V", "cycle through the optional shared feed, working chats only, and off. From chat lines, "
@@ -2975,8 +2976,10 @@ def list_sections(pages, page, rows):
     return [(None, 0), (None, split), ("Finished", len(rows) - split)]
 
 
-def visible_rows(groups, selected, lines):
-    """Lay out each nonempty section, keeping the selected row in view."""
+def visible_rows(groups, selected, lines, first=0):
+    """Lay out each nonempty section, keeping the selected row in view.
+
+    The first section gets `first` rows before the rest are shared out."""
     groups = [(label, count) for label, count in groups if count]
     total = sum(count for _, count in groups)
     headers = sum(label is not None for label, _ in groups)
@@ -2988,7 +2991,9 @@ def visible_rows(groups, selected, lines):
 
     # Give every section a row before giving more space to a busy section.
     limits = [0] * len(groups)
-    remaining = capacity
+    if first:
+        limits[0] = min(first, groups[0][1], capacity - len(groups) + 1)
+    remaining = capacity - sum(limits)
     while remaining:
         for i, (_, count) in enumerate(groups):
             if limits[i] < count:
@@ -3005,6 +3010,22 @@ def visible_rows(groups, selected, lines):
         layout.extend(range(start, start + limit))
         begin += count
     return layout
+
+
+def yield_rows(groups, selected, lines, short):
+    """(layout, rows given up): the sections below the chats give up to `short` rows to chat messages.
+
+    They keep at least a third of the rows they had and never fewer than CHAT_KEEPS_ROWS. No chat gives way."""
+    def chats(layout):
+        return [i for i in layout if isinstance(i, int) and i < groups[0][1]]
+
+    full = visible_rows(groups, selected, lines)
+    others = sum(isinstance(i, int) for i in full) - len(chats(full))
+    for given in range(min(short, others - max(CHAT_KEEPS_ROWS, (others + 2) // 3)), 0, -1):
+        layout = visible_rows(groups, selected, lines - given, len(chats(full)))
+        if chats(layout) == chats(full) and len(layout) == len(full) - given:
+            return layout, given
+    return full, 0
 
 
 def hidden_counts(groups, layout):
@@ -3822,11 +3843,21 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         elif selected_page == "agents":
             reserve = chat_detail_floor(row, records.get(row["key"], {}), width, palette, selected_usage)
         if chat_view:
-            spare = detail_limit - reserve if width - 1 - branch_x >= CHAT_MIN_ROOM else 0
-            inline = chat_activity(activity, rows, layout,
-                                   lambda i: (row_page(pages, page, i, rows) == "agents"
-                                              and rows[i].get("run") is None and not rows[i].get("orch")),
-                                   selected, spare)
+            def is_chat(i):
+                return (row_page(pages, page, i, rows) == "agents"
+                        and rows[i].get("run") is None and not rows[i].get("orch"))
+
+            roomy = width - 1 - branch_x >= CHAT_MIN_ROOM
+            if roomy:
+                # Sized for a plain chat, not the selected row, so moving the selection never moves the list.
+                kept = 4 + PREVIEW_LINES if sized_for_preview else ACTIVITY_DETAIL_LINES
+                wanted = chat_activity(activity, rows, layout, is_chat, selected, sys.maxsize)
+                short = sum(map(len, wanted.values())) - (detail_limit - kept)
+                layout, given = yield_rows(groups, selected, max(1, end - first - headed), short)
+                end -= given
+                detail_limit += given
+            spare = detail_limit - reserve if roomy else 0
+            inline = chat_activity(activity, rows, layout, is_chat, selected, spare)
             gapped = gaps_fit(inline, spare)
         else:
             inline = inline_activity(activity, rows, layout, pages["agents"],
@@ -4954,6 +4985,8 @@ CHAT_MESSAGE = "Chat: messages under agents"
 CHAT_MIN_ROOM = 8
 # Messages the chat view shows under each agent: its latest prompt and newest reply.
 CHAT_LINES = 2
+# Rows the sections below the chats keep when chat messages need room.
+CHAT_KEEPS_ROWS = 6
 # Lines a selected chat's detail keeps above the shared feed or below inline steps.
 ACTIVITY_DETAIL_LINES = 4
 FEED_CHAT_HEIGHT = 1 + ACTIVITY_LINES
@@ -5323,17 +5356,21 @@ def gaps_fit(inline, budget):
 def chat_activity(activity, rows, layout, is_chat, selected, budget):
     """The chat view's messages under the agents in view, oldest first, keyed by row index.
 
-    The richest layout within `budget` lines wins: the two lines of every agent, then the
-    latest of each with both of the selected agent's, then the selected agent's alone, cut to the
-    lines left. Agents without readable messages take no line."""
+    The richest layout within `budget` lines wins: the latest of every agent, with both lines of the
+    selected agent and then of as many others as fit from the top, or else the selected agent's
+    alone, cut to the lines left. Agents without readable messages take no line."""
     shown = {rows[i]["key"]: i for i in layout if isinstance(i, int) and is_chat(i)}
     recent = {shown[key]: messages for key, messages
               in rolling_messages([event for event in activity.events if event["key"] in shown]).items()}
     focus = selected if selected in recent else None
-    everyone = dict.fromkeys(recent, CHAT_LINES)
-    latest = {i: CHAT_LINES if i == focus else 1 for i in recent}
+    filled = {i: CHAT_LINES if i == focus else 1 for i in recent}
+    left = budget - sum(min(count, len(recent[i])) for i, count in filled.items())
+    for i in sorted(recent):
+        if left > 0 and filled[i] < min(CHAT_LINES, len(recent[i])):
+            filled[i] += 1
+            left -= 1
     alone = {} if focus is None else {focus: min(CHAT_LINES, budget)}
-    for counts in (everyone, latest, alone):
+    for counts in (filled, alone):
         lines = {i: shown_messages(recent[i], count) for i, count in counts.items() if count > 0}
         if sum(map(len, lines.values())) <= budget:
             return lines
