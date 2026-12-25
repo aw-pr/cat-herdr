@@ -303,15 +303,15 @@ class ChatPaintTests(unittest.TestCase):
         rows = [chat("one"), chat("longer-name"), chat(long)]
         records = {"one": {"source": "cc"}, "longer-name": {"source": "codex"}, long: {"source": "cc"}}
         for pane in PANES:
-            for width in (159, 100, 80, 60, 44, 34, 28):
+            for width in (159, 100, 80, 60, 48, 34, 28):
                 with self.subTest(module=pane.__name__, width=width):
                     screen = Screen(34, width)
                     pages = dict(agents=rows, runs=[], alerts=[], failures=[])
                     pane.draw(screen, rows, 1, records, "", "", {}, pages, "agents", autometta_available=False)
                     lines = screen.lines()
-                    one, longer = lines[screen.row_of("one")], lines[screen.row_of("longer-name")]
-                    self.assertEqual((one.index("one"), longer.index("longer-name")), (4, 4))
-                    if width >= 44:
+                    one, longer = lines[screen.row_of("one")], lines[screen.row_of("longer-")]
+                    self.assertEqual((one.index("one"), longer.index("longer-")), (4, 4))
+                    if width >= 48:
                         self.assertEqual(one.index("Claude"), longer.index("Codex"))
                     if width >= 60:
                         self.assertTrue(any(long in line for line in lines), lines)
@@ -710,14 +710,14 @@ class ChatKeyTests(unittest.TestCase):
                 self.assertNotIn("FreshBETA", " ".join(restored))
                 self.assertIn("paused · 1 newer", " ".join(stepped))
 
-    def test_clicks_jump_numbers_enter_and_n_act_on_agent_rows_and_messages_are_not_targets(self):
+    def test_clicks_enter_and_n_act_on_agent_rows_and_messages_are_not_targets(self):
         rows = [chat("alpha"), chat("beta"), chat("gamma")]
         events = [event for key in ("alpha", "beta", "gamma") for event in turn(key)]
         for pane in PANES:
             with self.subTest(module=pane.__name__), \
                  patch.object(pane, "focus_session", return_value="") as jump, \
                  patch.object(pane, "split_session", return_value="") as split:
-                keys = [ord("c"), " gamma", "AskBETA", " beta", 10, ord("n"), ord("1"), TICK, ord("G"), ord("k"),
+                keys = [ord("c"), " gamma", "AskBETA", " beta", 10, ord("n"), ord("g"), TICK, ord("G"), ord("k"),
                         ord("q")]
                 frames, _ = self.run_keys(pane, keys, rows, [events] * 12)
                 plain = frames[0]
@@ -726,11 +726,27 @@ class ChatKeyTests(unittest.TestCase):
                                   "beta"])
                 self.assertEqual(jump.call_args.args[0]["key"], "beta")
                 self.assertEqual(split.call_args.args[0]["key"], "beta")
-                self.assertIn("[1]", plain[0])
+                self.assertNotIn("[1]", plain[0])
                 for frame in frames[1:]:
-                    self.assertIn("[1]", frame[0])
                     self.assertEqual([len(block(frame, f" {name}")) for name in ("alpha", "beta", "gamma")], [2, 2, 2])
                     self.assertEqual(sum(line.startswith("›") for line in frame), 1)
+
+    def test_rows_are_numbered_and_a_count_moves_only_with_a_jump_key(self):
+        rows = [chat("alpha"), chat("beta"), chat("gamma")]
+        live = dict(key="live", name="project · 02", status="worker", section="runs", waiting=False)
+        records = dict(live=dict(repo="/project", run_id="run-x", stage="02-b", card_ids=("01-a", "02-b")))
+        names = ("alpha", "beta", "gamma", "project")
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                keys = [ord(key) for key in "2G3gg4G1ggq"]
+                frames, _ = self.run_keys(pane, keys, rows, [[]] * 12, runs=[live], records=records)
+                for label in (" alpha (1)", " beta (2)", " gamma (3)", " project · 2 cards (4)"):
+                    self.assertTrue(any(label in line for line in frames[0]), label)
+                self.assertFalse(any("[1]" in line or "[2]" in line for line in frames[0]))
+                # A digit alone selects nothing, the run included; 2G, 3gg, 4G and 1gg each land on that row.
+                self.assertEqual([chosen_name(frame, names) for frame in frames],
+                                 ["alpha", "alpha", "beta", "beta", "gamma", "gamma", "gamma", "project", "project",
+                                  "alpha", "alpha"])
 
     def test_a_resize_in_place_refits_the_layout_and_keeps_autometta_rows_and_the_selection(self):
         rows = [chat(f"c{n}") for n in range(6)] + [chat("quiet", status="idle")]
@@ -753,7 +769,7 @@ class ChatKeyTests(unittest.TestCase):
                         self.assertEqual([len(block(frame, f" c{n}")) for n in range(6)], counts)
                         self.assertIn(" c2", chosen(frame))
                         self.assertEqual(len(frame), size[0])
-                        for needle in ("─ Autometta", "project · 2 cards", "01-a", "02-b"):
+                        for needle in ("─ Autometta", "project · 2 cards (8)", "01-a", "02-b"):
                             self.assertTrue(any(needle in line for line in frame), needle)
                         for n in range(6):
                             self.assertTrue(any(f" c{n}" in line for line in frame))

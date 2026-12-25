@@ -104,7 +104,7 @@ line.
 | --- | --- |
 | `↑` `k`, `↓` `j` | Move the selection without opening the preview. Press `→` or `l` to open it. |
 | `3j`, `3↓` | Type a count before a move to repeat it, as in vim. Works in every list, in Help and in a full card. |
-| `g`, `G` | First or last row. `10G` or `10gg` goes to the tenth selectable row; `10j` moves down ten rows from where you started. On Agents and Runs, `10g` selects node 10. |
+| `g`, `G` | First or last row. `10G` or `10gg` goes to the row numbered `(10)`; `10j` moves down ten rows. |
 | `H`, `M`, `L` | Top, middle or bottom row on screen. |
 | `Ctrl-u`, `Ctrl-d` | Half a screen up or down. |
 | `PgUp`, `PgDn` | A whole screen up or down. |
@@ -147,15 +147,14 @@ For example, if your outer session uses `Ctrl+Alt+A` and you mapped `Hyper+A` to
 
 Each tile attaches to an existing tmux session. Agents in the same session share a tile. Deselect agents running directly in the dashboard’s own session to avoid nesting it inside itself. Chats without a live tmux pane stay out of the picker. Closing the tiled windows leaves the original sessions running. Outside tmux, Cat Herdr creates a new `ch-agents` session with a numbered suffix if needed.
 
-Shortcut labels belong to headings. On flat Agents, `[1]` on the Agents heading
-selects the first listed chat; live run headings are numbered after it. Tree
-view numbers the repo headings instead, followed by the live runs. Individual
-chats, fleet/child orchestrators and cards have no labels. Runs labels the
-runs in flat view and the repo headings in tree view. Press 1–9 to select a
-node immediately, 0 for node 10, or a count followed by lowercase g for any
-node. A run shortcut selects
-the run and opens its cards. Press it again on the selected run to fold them.
-Enter still toggles the selected run. Use ↑ and ↓ to move between visible headings and chats.
+On Agents and Runs, each chat, run and repo heading shows its row number in
+brackets after its name, as in `car-clf (3)`. Type the number, then `G` or
+`gg`, to select that row: `3G` selects `car-clf (3)`. A number alone selects
+nothing. The grey number after it counts the rows from the selected one:
+type it, then `j` or `k`. Cards, seats and failures count as rows and show no number, so the
+numbers skip over them. A run or repo heading shows its number after its
+card or chat count, as in `cat-herdr · 4 chats (1)`.
+Enter toggles the selected run. Use ↑ and ↓ to move between visible headings and chats.
 On a heading, Enter toggles it, ← collapses it, and → expands it or selects
 its first chat if it is already expanded. On a chat, ← closes an open preview
 or returns to the heading. Linked worktrees share a heading with their main

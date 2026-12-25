@@ -888,7 +888,7 @@ class DashboardTests(unittest.TestCase):
                     self.assertIn("u:no tmux 1", footer_of(frame))
                     self.assertFalse(any("Lone chat" in line for line in frame.values()))
                 for frame in (tree, all_shown):
-                    heading = next(y for y, line in frame.items() if "host-repo (3)" in line)
+                    heading = next(y for y, line in frame.items() if "host-repo · 3 chats (" in line)
                     self.assertIn("Host chat", frame[heading + 1])
                     self.assertFalse(any("child-repo" in line for line in frame.values()))
                 self.assertTrue(any("Lone chat" in line for line in all_shown.values()))
@@ -963,7 +963,7 @@ class DashboardTests(unittest.TestCase):
         rows = agents + [run]
         pages = dict(agents=agents, runs=[run], alerts=[], failures=[])
         screen = Mock()
-        for width, selected, column in ((80, 0, 47), (34, 2, 26), (80, 3, 47)):
+        for width, selected, column in ((80, 0, 53), (34, 2, 26), (80, 3, 53)):
             with self.subTest(width=width, selected=selected):
                 screen.getmaxyx.return_value = (20, width)
                 screen.addstr.reset_mock()
@@ -972,10 +972,10 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual([writes[y, column] for y in hits], ["idle", "working", "reply", "verify"])
                 long_y = next(y for y, index in hits.items() if index == 2)
                 if width == 34:
-                    self.assertEqual(writes[long_y, 4], "aaaaaaaaaa…aaaa東京e\u0301")
+                    self.assertEqual(writes[long_y, 4], "aaaaaaaaaa…京e\u0301 (3)")
                     self.assertIn(long_name, [text for (_, x), text in writes.items() if x == 0])
                 else:
-                    self.assertEqual(writes[long_y, 4], long_name)
+                    self.assertEqual(writes[long_y, 4], long_name + (" (3) 1" if selected else " (3) 2"))
 
     def test_hidden_counts_mark_each_sections_cut_edges(self):
         groups = [(None, 3), ("Autometta", 6)]
@@ -1059,9 +1059,9 @@ class DashboardTests(unittest.TestCase):
             for selected in (0, 1):
                 with self.subTest(module=pane.__name__, selected=selected):
                     screen = Mock()
-                    screen.getmaxyx.return_value = (20, 100)
+                    screen.getmaxyx.return_value = (20, 108)
                     hits, _, _ = pane.draw(screen, [live, old], selected, records, "", "", {}, pages, "runs")
-                    frame = painted(screen, 100)
+                    frame = painted(screen, 108)
                     old_y = next(y for y, i in hits.items() if i == 1)
                     head_y = next(y for y, line in frame.items() if line.startswith("─ Finished ─"))
                     self.assertLess(next(y for y, i in hits.items() if i == 0), head_y)
@@ -1070,7 +1070,7 @@ class DashboardTests(unittest.TestCase):
                     clock = pane.run_clock(moment)
                     note = ["3", "of", "3", *clock.split(), "1h15m"]
                     hint = ["↵", "cards"] if selected else []
-                    self.assertEqual(fields, [*(["›"] if selected else []), "✓", "[2]", "batch", "done", *note, *hint,
+                    self.assertEqual(fields, [*(["›"] if selected else []), "✓", "batch", "(2)", *([] if selected else ["1"]), "done", *note, *hint,
                                               "50%", "1k"])
                     self.assertTrue(frame[0].startswith("RUNS 1 · 1 finished"))
                     if selected:
@@ -1099,8 +1099,8 @@ class DashboardTests(unittest.TestCase):
                     screen.getmaxyx.return_value = (20, width)
                     hits, _, _ = pane.draw(screen, [live, old], 0, records, "", "", {}, pages, page)
                     line = painted(screen, width)[next(y for y, i in hits.items() if i == 1)]
-                    self.assertTrue(line.startswith("  ✗ [2] batch"), line)
-                    rest = " ".join(line.split()[3:])
+                    self.assertTrue(line.startswith("  ✗ batch (2) 1 "), line)
+                    rest = " ".join(line.split()[4:])
                     self.assertTrue(rest.startswith("failed"), line)
                     step = (rest[len("failed"):].removesuffix(figures).strip(), rest.endswith(figures))
                     if not reached or reached[-1] != step:
@@ -1152,7 +1152,7 @@ class DashboardTests(unittest.TestCase):
         hits, _, _ = als_pane.draw(screen, agents + [failure], 0, {}, "", "", {}, pages, "agents")
         writes = {call.args[:2]: call.args[2] for call in screen.addstr.call_args_list}
         self.assertEqual(list(hits.values()), [0, 2])
-        self.assertEqual(writes[1, 41], "working")
+        self.assertEqual(writes[1, 49], "working")
 
     def test_narrow_selected_name_keeps_its_ends_and_wraps_in_detail(self):
         name = "principle-agent-東京-validation-e\u0301-verifier 28-11"
@@ -1165,7 +1165,7 @@ class DashboardTests(unittest.TestCase):
         writes = {call.args[:2]: call.args[2] for call in screen.addstr.call_args_list}
         self.assertEqual(hits, {1: 0})
         self.assertEqual(writes[1, 26], "working")
-        self.assertEqual(writes[1, 4], "principle-…ier 28-11")
+        self.assertEqual(writes[1, 4], "principle-…-11 (1)")
         separator = next(y for (y, x), text in writes.items() if text == "─" * 34)
         self.assertEqual(writes[separator + 1, 0] + writes[separator + 2, 0], name)
 
@@ -1321,7 +1321,7 @@ class DashboardTests(unittest.TestCase):
             wide = None
             with patch.object(packaged_pane, "session_model", side_effect=lambda record: record["model"]), \
                  patch.object(pane, "session_usage", return_value=Usage(46700000, 61, 3000)):
-                for width in (140, 64, 140):
+                for width in (140, 69, 140):
                     screen.getmaxyx.return_value = (20, width)
                     screen.addstr.reset_mock()
                     hits, _, _ = pane.draw(screen, rows, 0, records, "", "", {}, pages, "agents")
@@ -1332,16 +1332,18 @@ class DashboardTests(unittest.TestCase):
                     self.assertEqual(len({row["reply"] for index, row in by_row.items() if index}), 1)
                     picked = by_row[0]
                     self.assertIn("›", picked)
-                    self.assertLessEqual(picked[names[0]] + sum(map(pane.cell_width, names[0])), picked["3m"])
+                    numbered = names[0] + " (1)"
+                    self.assertLessEqual(picked[numbered] + sum(map(pane.cell_width, numbered)), picked["3m"])
                     self.assertIn("not listening", by_row[3])
-                    if width == 64:
+                    if width == 69:
                         self.assertTrue({"Sol", "GPT-6.2 Sol"} & picked.keys(), picked)
                         self.assertIn("↵ jump", picked)
                         self.assertNotIn("46.7M 61%", picked)
                         self.assertIn("46.7M 61%", by_row[1])
                         self.assertTrue(all("Experimental" not in text for text in by_row[1]))
                         values = [call.args[2] for call in screen.addstr.call_args_list]
-                        self.assertIn("Codex GPT-6.2 Sol 46,700,000 tok · 61% left 3,000 uncached tok", values)
+                        self.assertTrue(any(str(value).endswith("GPT-6.2 Sol 46,700,000 tok · 61% left 3,000 uncached tok")
+                                            for value in values), values)
                     else:
                         self.assertIn(labels[0], picked)
                         self.assertIn(labels[1], by_row[1])
@@ -1381,7 +1383,7 @@ class DashboardTests(unittest.TestCase):
             screen = Mock()
             first = None
             for width, shown in ((80, wide), (64, wide), (52, ("Astra", "Opus 40%")),
-                                 (42, ("Astra", "Opus")), (38, ("Opus 40%",)), (80, wide)):
+                                 (42, ("Astra", "Opus")), (40, ("Opus 40%",)), (80, wide)):
                 with self.subTest(module=pane, width=width):
                     screen.getmaxyx.return_value = (12, width)
                     screen.addstr.reset_mock()
@@ -1541,7 +1543,7 @@ class DashboardTests(unittest.TestCase):
                     frames = frames[len(opening):]
                     for i, frame in enumerate(frames):
                         self.assertEqual(frame[0].startswith(page), i not in (3, 9), frame[0])
-                    self.assertIn(" project · 2 cards ", chosen(frames[0]))
+                    self.assertRegex(chosen(frames[0]), r" project · 2 cards \(\d\) ")
                     self.assertIn("↵ cards", chosen(frames[0]))
                     self.assertIn("↵ cards", footer_of(frames[0]))
                     self.assertFalse(any("01-a" in line for line in frames[0].values()))
@@ -1563,17 +1565,17 @@ class DashboardTests(unittest.TestCase):
                     self.assertIn("01-a", chosen(frames[4]))
                     viewer.assert_called_once_with(Path("/project/cards/01-a.md"))
                     # Left folds the cards onto their run.
-                    self.assertIn(" project · 2 cards ", chosen(frames[6]))
+                    self.assertRegex(chosen(frames[6]), r" project · 2 cards \(\d\) ")
                     self.assertFalse(any("01-a" in line for line in frames[6].values()))
                     # A click on the run unfolds it; a click on a card only selects it.
-                    self.assertIn(" project · 2 cards ", chosen(frames[7]))
+                    self.assertRegex(chosen(frames[7]), r" project · 2 cards \(\d\) ")
                     self.assertTrue(any("01-a" in line for line in frames[7].values()))
                     self.assertIn("02-b", chosen(frames[8]))
                     self.assertNotIn("Full card body.", frames[8].values())
                     self.assertIn("Full card body.", frames[9].values())
                     self.assertIn("02-b", chosen(frames[10]))
                     # h folds from a card; Enter on the run unfolds and Enter again folds.
-                    self.assertIn(" project · 2 cards ", chosen(frames[11]))
+                    self.assertRegex(chosen(frames[11]), r" project · 2 cards \(\d\) ")
                     self.assertFalse(any("01-a" in line for line in frames[11].values()))
                     self.assertTrue(any("01-a" in line for line in frames[12].values()))
                     self.assertFalse(any("01-a" in line for line in frames[13].values()))
@@ -1596,7 +1598,7 @@ class DashboardTests(unittest.TestCase):
                 record = dict(repo="/orchard", run_id="run-live", card_ids=many)
                 frame = list_frame(pane, [row], 0, pages, (16, 100), "agents", {"live": record})
                 y = next(y for y, i in frame["hits"].items() if i == 0)
-                self.assertIn("orchard · 3 cards", frame["lines"][y])
+                self.assertIn("orchard · 3 cards (1)", frame["lines"][y])
                 self.assertIn((y, frame["lines"][y].index(" · 3 cards"), " · 3 cards", curses.A_DIM),
                               frame["calls"])
                 self.assertTrue(any(text == "orchard" for line, _, text, _ in frame["calls"] if line == y))
@@ -1656,8 +1658,8 @@ class DashboardTests(unittest.TestCase):
                 self.assertFalse(any(line.startswith("─ Finished") for line in main.values()))
                 self.assertTrue(runs[0].startswith("RUNS 1 · 2 finished"))
                 self.assertTrue(any(line.startswith("─ Finished ─") for line in runs.values()))
-                self.assertEqual([" ".join(line.split()[2:6]) for line in finished(runs)],
-                                 ["project · 2 cards", "archive · 2 cards"])
+                self.assertEqual([" ".join(line.split()[1:6]) for line in finished(runs)],
+                                 ["project · 2 cards (2)", "archive · 2 cards (3)"])
                 self.assertEqual(chosen(runs).split(), chosen(main).split())
                 # f is no longer a toggle, and Right and l open nothing on a run row, live or finished.
                 self.assertEqual(frames[1], main)
@@ -1665,7 +1667,7 @@ class DashboardTests(unittest.TestCase):
                     self.assertEqual(frame, runs)
                 for frame in frames[7:9]:
                     self.assertEqual(frame, frames[6])
-                self.assertIn(" project · 2 cards ", chosen(frames[6]))
+                self.assertRegex(chosen(frames[6]), r" project · 2 cards \(\d\) ")
                 self.assertIn("run-new · project", frames[6].values())
                 for frame in frames[:9]:
                     self.assertFalse(any(word in footer_of(frame) for word in ("dash", "f all", "f 24h", "l cards")), footer_of(frame))
@@ -1703,7 +1705,7 @@ class DashboardTests(unittest.TestCase):
                 frame = painted(screen, 60)
                 self.assertIn(len(rows) - 1, hits.values())
                 self.assertIn(0, hits.values())
-                self.assertTrue(chosen(frame).startswith("› ✓ [13]"))
+                self.assertRegex(chosen(frame), r"^› ✓ demo \(13\) ")
                 self.assertTrue(any(line.endswith("more") and "↑" in line for line in frame.values()))
                 empty = Mock()
                 empty.getmaxyx.return_value = (12, 60)
@@ -1834,7 +1836,7 @@ class DashboardTests(unittest.TestCase):
                 ordered = [(call.args[0], call.args[2]) for call in screen.addstr.call_args_list]
                 autometta_y = next(y for y, text in ordered if "Autometta" in text)
                 failures_y = next(y for y, text in ordered if "Failures" in text)
-                chat_y = next(y for y, text in ordered if text == "chat")
+                chat_y = next(y for y, text in ordered if text == "chat (1)")
                 dispatch_y = next(y for y, text in ordered if "arc · 03" in text)
                 waiting_y = next(y for y, text in ordered if "bay · run-bay" in text)
                 self.assertLess(chat_y, autometta_y)
@@ -2801,7 +2803,7 @@ class DashboardTests(unittest.TestCase):
                 for y, index in hits.items():
                     writes = {(col, value) for row, col, value, _ in
                               (call.args for call in screen.addstr.call_args_list) if row == y}
-                    self.assertIn((15, providers[index][1]), writes)
+                    self.assertIn((21, providers[index][1]), writes)
                     self.assertTrue(any(value == als_pane.STATES[status][0] for _, value in writes))
 
     def test_cctop_tmux_binding_requires_exact_live_socket_and_pane(self):
@@ -3736,7 +3738,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(tree.parents["card"], alpha)
 
     def test_runs_repo_tree_keys_and_run_selection_after_refresh(self):
-        keys = "rt2", (10, curses.KEY_RIGHT, curses.KEY_RIGHT), "?", (
+        keys = "rtk", (10, curses.KEY_RIGHT, curses.KEY_RIGHT), "?", (
             curses.KEY_RIGHT, curses.KEY_LEFT, curses.KEY_LEFT), "t", "t", "g10j10G"
         keys = [key for group in keys for key in (map(ord, group) if isinstance(group, str) else group)]
         for pane in (als_pane, packaged_pane):
@@ -3746,17 +3748,17 @@ class DashboardTests(unittest.TestCase):
                 selected = [chosen(frame) for frame in frames]
                 self.assertIn("project", selected[1])
                 self.assertIn("2 cards", selected[2])
-                self.assertIn("[2] project · 2 runs", selected[3])
+                self.assertRegex(selected[3], r"project · 2 runs \(\d\)")
                 self.assertIn("▸", selected[4])
                 self.assertIn("▾", selected[5])
                 self.assertIn("worker", selected[6])
                 self.assertEqual(selected[6], selected[7])
                 self.assertTrue(any("01-a" in line for line in frames[8].values()))
                 self.assertFalse(any("01-a" in line for line in frames[9].values()))
-                self.assertIn("[2] project · 2 runs", selected[10])
+                self.assertRegex(selected[10], r"project · 2 runs \(\d\)")
                 self.assertIn("project", selected[11])
                 self.assertIn("worker", selected[12])
-                self.assertIn("[1] archive · 1 run", selected[13])
+                self.assertIn("archive · 1 run (1)", selected[13])
                 self.assertIn("done", selected[16])
                 self.assertIn("done", selected[19])
 
@@ -3771,12 +3773,12 @@ class DashboardTests(unittest.TestCase):
                     return any(text in line for line in frame.values())
 
                 tree_shut, tree_open = frames[4], frames[5]
-                self.assertTrue(shows(tree_shut, "▸ [1] archive") and shows(tree_shut, "▸ [2] project"))
+                self.assertTrue(shows(tree_shut, "▸ archive · 1 run (1)") and shows(tree_shut, "▸ project · 2 runs (2)"))
                 self.assertFalse(shows(tree_shut, "2 cards"))
                 # The selected finished run is hidden, so its heading takes the selection.
-                self.assertIn("▸ [2] project", chosen(tree_shut))
-                self.assertTrue(shows(tree_open, "▾ [1] archive") and shows(tree_open, "▾ [2] project"))
-                self.assertIn("▾ [2] project", chosen(tree_open))
+                self.assertIn("▸ project · 2 runs (2)", chosen(tree_shut))
+                self.assertTrue(shows(tree_open, "▾ archive · 1 run (1)") and shows(tree_open, "▾ project · 2 runs ("))
+                self.assertIn("▾ project · 2 runs (", chosen(tree_open))
                 # Only the live run's cards open: finished runs stay folded.
                 self.assertTrue(shows(tree_open, "01-a") and shows(tree_open, "02-b"))
                 self.assertEqual(sum("0" in line and "-" in line and ("01-a" in line or "02-b" in line)
@@ -3785,9 +3787,9 @@ class DashboardTests(unittest.TestCase):
                 on_card, flat_shut, flat_open = frames[8], frames[9], frames[10]
                 self.assertIn("02-b", chosen(on_card))
                 self.assertFalse(shows(flat_shut, "01-a"))
-                self.assertIn("[1] project", chosen(flat_shut))
+                self.assertIn("project · 2 cards (1)", chosen(flat_shut))
                 self.assertTrue(shows(flat_open, "01-a"))
-                self.assertIn("[1] project", chosen(flat_open))
+                self.assertIn("project · 2 cards (1)", chosen(flat_open))
                 self.assertTrue(shows(frames[11], "01-a"))
                 self.assertFalse(shows(frames[12], "01-a"))
 
@@ -4290,7 +4292,7 @@ class FooterHintTests(unittest.TestCase):
             for mode, opened, expected in (("feed", False, "→ chat detail"), ("feed", True, "← latest (all)"),
                                            ("inline", True, "← inline"), ("off", True, "← hide preview")):
                 activity.mode = mode
-                for width in (80, 159):
+                for width in (88, 159):
                     with self.subTest(module=pane.__name__, mode=mode, opened=opened, width=width):
                         frame = list_frame(pane, rows, 0, pages, (30, width), preview_open=opened, activity=activity)
                         self.assertIn(expected, frame["lines"][1])
@@ -4365,7 +4367,7 @@ class FooterHintTests(unittest.TestCase):
             with self.subTest(module=pane.__name__):
                 wide = self.footer(pane, 200)
                 for hint in ("u:hide no tmux", "? Help", "↑↓ move", "↵ jump", "→ preview", "n:new pane", "m:manage",
-                             "s:saved", "1-9 node", "r:runs", "a:alerts", "o:notices", "q:quit"):
+                             "s:saved", "3G row 3", "r:runs", "a:alerts", "o:notices", "q:quit"):
                     self.assertIn(hint, wide)
                 middle = self.footer(pane, 100)
                 self.assertIn("n:new pane", middle)
@@ -4385,7 +4387,7 @@ class FooterHintTests(unittest.TestCase):
                 self.assertIn(short["footer_y"] - 1, short["hits"])
                 tall = list_frame(pane, rows, 0, pages, (30, 78), no_tmux_hint="u:no tmux 15")
                 self.assertEqual(tall["footer"], short["footer"])
-                self.assertEqual(footer_rows(tall), ["↑↓ move  Shift+N:attach all  s:saved chats  1-9 node", short["footer"]])
+                self.assertEqual(footer_rows(tall), ["↑↓ move  Shift+N:attach all  s:saved chats  3G row 3", short["footer"]])
 
     def test_restore_leads_the_footer_at_every_width(self):
         rows = chat_rows(1, ())
@@ -4580,12 +4582,12 @@ class ListSpaceTests(unittest.TestCase):
                                     done=1, total=1, figures=(42000, 50)) for row in rows}
         pages = dict(agents=[], runs=[], finished=rows, alerts=[], failures=[])
         for pane in PANES:
-            for width, figures in ((100, r"50%\s+42k"), (63, r"42k")):
+            for width, figures in ((100, r"50%\s+42k"), (72, r"42k")):
                 with self.subTest(module=pane.__name__, width=width):
                     frame = list_frame(pane, rows, 0, pages, (16, width), "runs", records)
                     edge = max(frame["hits"])
                     line = frame["lines"][edge]
-                    self.assertRegex(line, rf"\bdone9 +done\s+(?:1 of 1\s+)?{figures} +│ ↓ 4 more$")
+                    self.assertRegex(line, rf"\bdone9 \(10\) 9 +done\s+(?:1 of 1\s+)?{figures} +│ ↓ 4 more$")
                     divider = line.index("│")
                     for y, x, text, style in frame["calls"]:
                         if y == edge and x < divider:
@@ -4667,9 +4669,9 @@ class ListSpaceTests(unittest.TestCase):
         pages = dict(agents=rows, runs=[], alerts=[], failures=[])
         bold, dim = curses.A_BOLD, curses.A_DIM
         original = [
-            (0, 0, "AGENTS 1", bold), (0, 10, "[1]", bold), (0, 15, "r:runs 0", dim), (0, 25, "a:alerts", dim),
-            (1, 0, "›", bold), (1, 2, "○", bold), (1, 9, "CL", dim),
-            (1, 4, "c00", bold), (1, 26, "↵ jump", dim), (1, 13, "[n]ew", dim),
+            (0, 0, "AGENTS 1", bold), (0, 10, "r:runs 0", dim), (0, 20, "a:alerts", dim), (0, 30, "o:n…", dim),
+            (1, 0, "›", bold), (1, 2, "○", bold), (1, 15, "CL", dim),
+            (1, 4, "c00 (1)", bold), (1, 26, "↵ jump", dim), (1, 19, "[n]ew", dim),
             (3, 0, "─" * 34, dim), (4, 0, "Claude", bold), (5, 0, "No recent activity", dim),
             (2, 0, "? Help  ↵ jump  → preview  n:pane", dim),
         ]
@@ -4679,6 +4681,21 @@ class ListSpaceTests(unittest.TestCase):
                 self.assertEqual(frame["calls"], original)
                 self.assertEqual(frame["hits"], {1: 0})
                 self.assertIsNone(frame["preview"])
+
+    def test_each_row_shows_in_grey_how_many_rows_it_is_from_the_selection(self):
+        rows = chat_rows(4, ())
+        pages = dict(agents=rows, runs=[], alerts=[], failures=[])
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                frame = list_frame(pane, rows, 2, pages, (20, 100))
+                lines = {i: frame["lines"][y] for y, i in frame["hits"].items()}
+                for index, label in enumerate((" c00 (1) 2 ", " c01 (2) 1 ", " c02 (3) ", " c03 (4) 1 ")):
+                    self.assertIn(label, lines[index])
+                self.assertNotRegex(lines[2], r"\(3\) \d")
+                hops = [(text, style) for _, _, text, style in frame["calls"] if text in ("2", "1")]
+                self.assertEqual(hops, [("2", curses.A_DIM), ("1", curses.A_DIM), ("1", curses.A_DIM)])
+                # The selected row keeps the same room, so the providers stay in one column.
+                self.assertEqual(len({line.index("Claude") for line in lines.values()}), 1)
 
     def test_right_opens_the_preview_and_left_returns_the_list_to_its_hidden_height(self):
         rows = [dict(key=f"c{n}", name=f"c{n}", status="idle", tmux={"session": f"c{n}"}) for n in range(20)]

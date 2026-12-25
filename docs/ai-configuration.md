@@ -413,7 +413,7 @@ first, then finished runs newest first. Each run shows its card name or count.
 | `+` or `=` | Unfold every repo and every live run. Finished runs stay folded. |
 | Left | Fold the selected repo or run. On a folded run, select its repo heading. |
 | Right | Open the selected repo or run. On an open repo, select its first run. |
-| `1`–`9`, `0` | Jump to a numbered repo heading. |
+| `3G`, `3gg` | Select the row numbered `(3)`. Each repo heading and run shows its row number after its name. |
 
 ## Subscription accounts
 

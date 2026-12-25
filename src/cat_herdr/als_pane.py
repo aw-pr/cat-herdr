@@ -130,9 +130,25 @@ def agent_list(rows, show_without_tmux):
     return [row for family in families for row in family]
 
 
-def list_name(row, field="name"):
+def list_name(row, field="name", *, numbered=True):
     name = row.get("title") or row.get(field, row["name"])
-    return f"↳ {name}" if row.get("depth") else name
+    name = f"↳ {name}" if row.get("depth") else name
+    return f"{name} ({row['line']}) {row['hop']}" if numbered and row.get("line") else name
+
+
+def numbered(rows, selected):
+    """Copies of the rows, each knowing its place in the list, which 3G or 3gg selects, and
+    how many rows it is from the selected one, the count for j or k. That row keeps the
+    room blank, so the columns stay put as the selection moves."""
+    return [dict(row, line=line, hop=str(abs(line - 1 - selected)) if line - 1 != selected else " ")
+            for line, row in enumerate(rows, 1)]
+
+
+def paint_hop(put, y, end, row, style):
+    """Grey the distance at the end of a label that finishes at column `end`."""
+    hop = row["hop"].strip()
+    if hop:
+        put(y, end - len(hop), hop, style)
 
 
 PROVIDERS = {"cc": "Claude", "codex": "Codex", "opencode": "OpenCode", "pi": "Pi"}
@@ -181,14 +197,15 @@ JUMP_HELP = (("g  G", "first or last row; 5G goes to row five"),
              ("C-u C-d", "half a screen up or down; PgUp PgDn a whole screen"))
 NUMBERED_JUMP_HELP = ("Move by more than one row", (
     COUNT_HELP,
-    ("g  G", "first or last row; 10G or 10gg selects row ten, including unnumbered rows"),
+    ("g  G", "first or last row; 10G or 10gg selects the row numbered (10)"),
+    ("", "The number after a name is its row in the list. Cards, seats and failures count as rows "
+         "and show no number, so the numbers skip over them."),
+    ("", "The grey number after it counts the rows from the selected one: type it, then j or k."),
     JUMP_HELP[1],
     ("C-u C-d", "half a screen up or down"),
     ("PgUp PgDn", "a whole screen up or down"),
 ))
-NODE_HELP = ("Node shortcuts", (
-    ("1–9  0", "jump to a heading; a run opens its cards. Press its number again to fold. 0 selects node ten."),
-    ("10g", "select node ten. Use a count and lowercase g for any node"),
+FOLD_HELP = ("Fold and unfold", (
     ("-  +", "fold every repo heading and run, or unfold every heading and live run. Finished runs stay folded"),
 ))
 VIEW_HELP = (("a", "open Alerts", True), ("o", "open Notices", True))
@@ -419,7 +436,7 @@ AGENTS_HELP = (
     )),
     ("Observed model and effort", MODEL_HELP),
     ("Scrolling", (SCROLL_HELP,)),
-    NODE_HELP,
+    FOLD_HELP,
     TMUX_HELP,
 )
 RUNS_HELP = (
@@ -461,7 +478,7 @@ RUNS_HELP = (
     )),
     CARD_COLUMNS_HELP,
     ("Scrolling", (SCROLL_HELP,)),
-    NODE_HELP,
+    FOLD_HELP,
     ("Run rows", (
         ("", "Flat rows show the repo with the card name or count. Tree rows show the card name or count."),
         ("", "A live run shows its state: worker, verify, fix or referee while an agent "
@@ -2651,7 +2668,7 @@ def paint_subscription_header(put, usage, width, palette):
 def status_column(rows, name_x, width, age_room=0, *, name_field="name"):
     if width < 17:
         return None
-    anchor = min(name_x + 28, width - 8)
+    anchor = min(name_x + 36, width - 8)
     longest_name = longest_label = 0
     for row in rows:
         label = STATES.get(row["status"], UNKNOWN)[0]
@@ -3410,42 +3427,6 @@ def paint_detail(put, divider, width, content):
             put(divider + offset, 0, *prefix[0])
 
 
-def list_jump_numbers(pages, page, rows):
-    """Map each navigation node's landing row to its page-local shortcut."""
-    if page not in LIST_PAGES:
-        return {}
-    flat_agents = page == "agents" and "agent_rows" not in pages
-    flat_runs = page != "runs" or not pages.get("runs_tree")
-    nodes = {}
-    for index, row in enumerate(rows):
-        if row.get("orch") or row.get("run") is not None:
-            continue
-        section = row_page(pages, page, index, rows)
-        if (section == "repo_group" or (flat_runs and section in ("runs", "finished"))
-                or (flat_agents and section == "agents")):
-            nodes[index] = len(nodes) + 1
-            if section == "agents":
-                flat_agents = False
-    return nodes
-
-
-def select_node(pages, page, rows, index, records, cursors, expanded):
-    """Focus the node; report whether its run tree needs refreshing."""
-    row = rows[index]
-    same_node = cursors.get(page) == row["key"]
-    cursors[page] = row["key"]
-    if row_page(pages, page, index, rows) not in ("runs", "finished"):
-        return False
-    ident = run_ident(records, row)
-    if ident not in expanded:
-        expanded.add(ident)
-        return True
-    if same_node:
-        expanded.remove(ident)
-        return True
-    return False
-
-
 def list_row_gutter(indent, name_x, width, source):
     """Place the status cue, provider and name within the row indentation."""
     cue_x = 2 + indent
@@ -3486,7 +3467,7 @@ def chat_provider(source, width, short=False):
     return fit(provider, 8)
 
 
-CHAT_PROVIDER_REACH = 26
+CHAT_PROVIDER_REACH = 33
 
 
 class HintSpot(NamedTuple):
@@ -3748,9 +3729,8 @@ def agent_row_fields(indices, rows, records, name_start, width, marks, row_end, 
 
 def draw(screen, rows, selected, records, message, empty, palette, pages, page, preview=None, *,
          preview_open=False, autometta_available=True, failure_scroll=None, no_tmux_hint="", restore_hint="",
-         subscription_usage=None, jump_numbers=None, row_prompt="", quota=(), activity=None):
-    if jump_numbers is None:
-        jump_numbers = list_jump_numbers(pages, page, rows)
+         subscription_usage=None, row_prompt="", quota=(), activity=None):
+    rows = numbered(rows, selected)
     height, width = screen.getmaxyx()
     quota_line = quota_header(quota, width, palette) if quota else None
     screen.erase()
@@ -3798,7 +3778,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             can_open=bool(rows) and bool(reopen_identity(record)),
             viewer=section == "cards" and bool(card_viewer()), can_preview=can_preview,
             preview_open=preview_open, autometta_available=autometta_available, no_tmux_hint=no_tmux_hint,
-            restore_hint=restore_hint, jump_numbers=jump_numbers,
+            restore_hint=restore_hint,
             tree=(repo_view or runs_tree) if toggles else None, wide=width >= 64, activity_view=hint_view,
             chat_hint=chat)
         lines = stacked_hints(width - 1, hints, footer_rows)
@@ -3952,16 +3932,12 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     def row_end(i):
         return marks[i][0] - 1 if i in marks else width - 1
 
-    def ordinal(i):
-        return f"[{jump_numbers[i]}]" if i in jump_numbers and row_page(pages, page, i, rows) != "agents" else ""
-
     def gutter(i):
         section = row_page(pages, page, i, rows)
         indent = chat_name_x - name_x if section == "agents" else run_indent
         source = records.get(rows[i]["key"], {}).get("source") or ""
-        number = ordinal(i)
-        if number and row_page(pages, page, i, rows) in ("runs", "finished"):
-            return 2, 0, "", 5 + len(number)
+        if section in ("runs", "finished"):
+            return 2, 0, "", 4
         if section == "agents":
             return 2 + indent, 0, "", 4 + indent
         return list_row_gutter(indent, name_x, width, source)
@@ -4008,7 +3984,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         if selected_page != "failures" and not feed_detail:
             label = STATES.get(row.get("status"), UNKNOWN)[0]
             _, _, name_room = row_columns(selected, label)
-            show_name = sum(map(cell_width, printable(list_name(row)))) > name_room
+            listed = f"{list_name(row, numbered=False)} ({row['line']})"
+            show_name = sum(map(cell_width, printable(listed))) > name_room
         seen = ()
         if chat_view and selected in inline:
             seen = messages_in_full(inline[selected], branch_x, width)
@@ -4031,9 +4008,6 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             heading += f" · {finished} finished"
         put(heading_y, 0, heading, ink | palette.get(curses.COLOR_CYAN, 0))
         x = len(heading) + 2
-        if page == "agents" and not repo_view and pages["agents"]:
-            put(heading_y, x, "[1]", ink)
-            x += 5
         if (page == "agents" and pages.get("repo_toggle")) or (page == "runs" and autometta_available):
             hint = "t:flat" if repo_view or runs_tree else "t:tree"
             put(heading_y, x, hint, muted)
@@ -4090,20 +4064,18 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         if i in marks:
             marker_x, marker = marks[i]
             put(y, marker_x, marker, ink, limit=width - 1 - marker_x)
-        number = ordinal(i)
         if section == "repo_group":
             put(y, 0, "›" if i == selected else " ", ink)
             marker = "▸" if row["folded"] else "▾"
             name = printable(row["name"])
-            if runs_tree:
-                count = row["run_count"]
-                suffix = f" · {count} " + ("run" if count == 1 else "runs")
-                prefix = f"{marker} {number} "
-                name = name_layout(name, room - len(prefix) - len(suffix))
-                caption = f"{prefix}{name}{suffix}" if name else prefix + printable(row["name"])
-            else:
-                caption = f"{marker} {number} {name} ({row['chat_count']})"
+            count, unit = (row["run_count"], "run") if runs_tree else (row["chat_count"], "chat")
+            suffix = f" · {count} {unit}{'' if count == 1 else 's'} ({row['line']}) {row['hop']}".rstrip()
+            prefix = f"{marker} "
+            name = name_layout(name, room - len(prefix) - len(suffix))
+            caption = f"{prefix}{name}{suffix}" if name else prefix + printable(row["name"])
             put(y, 2, caption, ink, limit=room)
+            if name and 2 + cells(caption) <= room:
+                paint_hop(put, y, 2 + cells(caption), row, muted)
             if i == selected:
                 arrows = hint_line(*repo_arrows(row, runs_tree))
                 if cells(caption) + 2 + cells(arrows) <= room:
@@ -4144,10 +4116,13 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         cue_x, provider_x, provider, row_name_x = gutter(i)
         put(y, cue_x, symbol, state_ink | ink)
         a_run = section in ("runs", "finished")
-        shown = Path(record["repo"]).name if a_run and not runs_tree and record.get("repo") else list_name(row)
+        # A flat run is named by its repo and cards, so its number follows both.
+        flat_run = a_run and not runs_tree and record.get("repo")
+        tag = f" ({row['line']}) {row['hop']}" if flat_run else ""
+        shown = Path(record["repo"]).name if flat_run else list_name(row)
         label_x, age_width, name_room = row_columns(i, label)
         run_provider = ""
-        if number and a_run and width >= 30:
+        if a_run and width >= 30:
             source = record.get("source") or ""
             run_provider = PROVIDERS.get(source, source)
             if width < 40:
@@ -4157,7 +4132,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 name_room -= suffix
             else:
                 run_provider = ""
-        name = name_layout(printable(shown), name_room)
+        name = name_layout(printable(shown), name_room - len(tag))
         run_segments = []
         if section == "runs" and label_x is not None:
             name_end = row_name_x + sum(map(cell_width, name))
@@ -4197,9 +4172,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 name = name_layout(printable(shown), max(name_room, last_status_x - row_name_x - 2))
                 label_x = max(label_x, row_name_x + sum(map(cell_width, name)) + 2)
             else:
-                run_suffix = run_name_suffix(record.get("card_ids", ()), last_status_x - suffix_x - 2)
+                run_suffix = run_name_suffix(record.get("card_ids", ()), last_status_x - suffix_x - 2 - len(tag))
             if run_suffix:
-                label_x = max(label_x, suffix_x + sum(map(cell_width, run_suffix)) + 2)
+                label_x = max(label_x, suffix_x + sum(map(cell_width, run_suffix)) + len(tag) + 2)
         hint = row_hint(section, row, record, pages) if chosen and (label_x is not None or section == "agents") else ""
         hide_figure = hide_label = hide_model = hide_age = overlay = False
         if label_x is not None:
@@ -4243,14 +4218,18 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             put(y, chat_x, chat_word, palette.get(("provider", record.get("source") or ""), muted))
         name_ink = row_ink(row, palette)
         if name:
-            put(y, row_name_x, name, name_ink | (ink if chosen else 0))
-        if number and section in ("runs", "finished"):
-            put(y, 4, number, ink)
-            if run_provider:
-                after_name = row_name_x + sum(map(cell_width, name)) + 1
-                put(y, after_name, run_provider, palette.get(("provider", source), muted))
+            put(y, row_name_x, name.rstrip(), name_ink | (ink if chosen else 0))
+            if not tag and name.endswith(row["hop"]):
+                paint_hop(put, y, row_name_x + sum(map(cell_width, name)), row, muted)
+        if run_provider:
+            after_name = row_name_x + sum(map(cell_width, name)) + 1
+            put(y, after_name, run_provider, palette.get(("provider", source), muted))
         if run_suffix:
             put(y, suffix_x, run_suffix, muted if len(record["card_ids"]) > 1 else name_ink | (ink if chosen else 0))
+        if tag:
+            tag_x = suffix_x + sum(map(cell_width, run_suffix))
+            put(y, tag_x, tag.rstrip(), name_ink | (ink if chosen else 0))
+            paint_hop(put, y, tag_x + len(tag), row, muted)
         # Say what Enter does in the room after the row's own text, never over a figure.
         if hint and section == "agents" and label_x is None:
             overlay = True
@@ -4773,7 +4752,7 @@ def stacked_hints(room, hints, rows=1):
 
 
 def footer_hints(page, section, row, record, pages, *, can_open, viewer, can_preview, preview_open, autometta_available,
-                 no_tmux_hint, restore_hint, jump_numbers, tree, wide=True, activity_view="off",
+                 no_tmux_hint, restore_hint, tree, wide=True, activity_view="off",
                  chat_hint=""):
     """Every key that acts on the selected row, as (text, rank, short) in footer order.
 
@@ -4812,7 +4791,7 @@ def footer_hints(page, section, row, record, pages, *, can_open, viewer, can_pre
              else "", 4, "N:attach all"),
             ("- fold all, + expand live" if agents and (tree or pages.get("runs")) else "", 5, FOLD_KEYS),
             ("m:manage sessions" if agents else "m:manage", 3, "m:manage", 6), ("s:saved chats" if agents and not restore_hint else "", 3, "s:saved", 6),
-            ("1-9 node" if jump_numbers else "", 5, ""), ("Esc back" if not agents else "", 1, "Esc"),
+            ("3G row 3" if section else "", 5, ""), ("Esc back" if not agents else "", 1, "Esc"),
             ("  ".join(views), 2, "/".join(view[0] for view in views), 6), ("q:quit", 1, "q", 6)]
 
 
@@ -5923,11 +5902,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
     seat = None
     seat_offset, seat_follow = 0, True
     count = 0
-    count_origin = None
-    count_until = 0.0
-    pending_line = 0
-    folds_before_count = set()
-    deferred_motion = None
+    second_g_until = 0.0
     expanded = set()
     seen_live = set()
     tree_cards = {}
@@ -6134,13 +6109,12 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 empty_text = no_agents_hint(restorable)
             hint = "u:hide no tmux" if show_without_tmux else f"u:no tmux {hidden_count}"
             pages["split_agents"] = settings.tmux_jump == "split"
-            jump_numbers = list_jump_numbers(pages, page, rows)
             hits, tabs, can_preview = draw(screen, rows, selected, records, autosave_error or message, empty_text,
                                            palette, pages, page, preview, preview_open=preview_open,
                                            autometta_available=autometta_available, failure_scroll=failure_scroll,
                                            no_tmux_hint=hint if hidden_count or show_without_tmux else "",
                                            restore_hint=f"s:restore {restorable}" if restorable else "",
-                                           subscription_usage=usage, jump_numbers=jump_numbers, quota=quota,
+                                           subscription_usage=usage, quota=quota,
                                            row_prompt=OPEN_PROMPT if pending_chat and not autosave_error else "",
                                            activity=activity if page == "agents" else None)
         timeout = 2000 if timed is not None else max(1, int((refresh_at - time.monotonic()) * 1000))
@@ -6149,20 +6123,12 @@ def run_dashboard(screen, settings, autosave, usage=None):
         timeout = min(timeout, 250) if usage and usage.refreshing else timeout
         if timed is None:
             screen.timeout(timeout)
-        replaying = deferred_motion is not None
-        if replaying:
-            key = deferred_motion
-        else:
-            key = screen.getch() if timed is None else next_key(screen, timeout, timed)
-        deferred_motion = None
+        key = screen.getch() if timed is None else next_key(screen, timeout, timed)
         if key == curses.KEY_RESIZE:
             screen.clearok(True)
             continue
-        expired = not replaying and time.monotonic() >= count_until
-        if count and page in LIST_PAGES and (expired or key == curses.KEY_MOUSE):
-            count, count_origin, message = 0, None, ""
-        if pending_line and (expired or key not in (-1, ord("g"))):
-            pending_line = 0
+        if count and page in LIST_PAGES and key == curses.KEY_MOUSE:
+            count, message = 0, ""
         if key != -1:
             autosave_error = ""
         if key == 3:
@@ -6214,50 +6180,20 @@ def run_dashboard(screen, settings, autosave, usage=None):
             key = curses.KEY_ENTER
         if key == -1:
             continue
-        # Digits act immediately, but a completed Vim motion uses the list as
-        # it was before the prefix. Rebuild it before resolving row positions.
-        if (page in LIST_PAGES and (count or pending_line) and expanded != folds_before_count
-                and key in (*LIST_JUMP_KEYS, ord("j"), ord("k"), curses.KEY_DOWN, curses.KEY_UP)):
-            expanded = folds_before_count.copy()
-            if count_origin is not None:
-                cursors[page] = count_origin
-            deferred_motion = key
+        # 3gg is one motion: its first g has already moved, so the second is not a jump to the top.
+        second_g, second_g_until = key == ord("g") and time.monotonic() < second_g_until, 0.0
+        if second_g:
             continue
         section = row_page(pages, page, selected, rows) if rows else None
         current_repo_tree = repo_tree if page == "agents" else runs_repo_tree
-        limit = sys.maxsize if page in LIST_PAGES else 999
-        if pending_line and key == ord("g") and page in LIST_PAGES:
-            if rows:
-                cursors[page] = keys[min(pending_line, len(rows)) - 1]
-            pending_line, message = 0, ""
-            continue
-        new_count = count_digit(count, key, limit=limit)
-        if page in LIST_PAGES and (new_count is not None or key == ord("0")):
-            if not count:
-                count_origin = keys[selected] if rows else None
-                folds_before_count = expanded.copy()
-            # Single keys act now. A following Vim motion still uses its original row.
-            digit = key - ord("0")
-            targets = tuple(jump_numbers)
-            target = digit or 10
-            if target <= len(targets):
-                select_node(pages, page, rows, targets[target - 1], records, cursors, expanded)
-            count = new_count or 0
-            count_until = time.monotonic() + 1.0
-            message = str(count) if count >= 10 else ""
-            continue
+        new_count = count_digit(count, key, limit=sys.maxsize if page in LIST_PAGES else 999)
         if new_count is not None:
             count = new_count
             message = str(count)
             continue
         counted, repeat = count, max(1, min(count, 999))
         if count:
-            if page in LIST_PAGES and key == ord("g") and count_origin in keys:
-                cursors[page] = count_origin
-            if key in (ord("j"), ord("k"), curses.KEY_DOWN, curses.KEY_UP, 4, 21, curses.KEY_NPAGE, curses.KEY_PPAGE):
-                if count_origin in keys:
-                    selected = keys.index(count_origin)
-            count, count_origin, message = 0, None, ""
+            count, message = 0, ""
         if key == ord("q"):
             return
         if page == "agents" and key == ord("c"):
@@ -6403,15 +6339,10 @@ def run_dashboard(screen, settings, autosave, usage=None):
             message = ""
         elif can_preview and key in (curses.KEY_RIGHT, ord("l")):
             preview_open, message = True, ""
-        elif page in LIST_PAGES and counted and key == ord("g"):
-            pending_line = counted
-            count_until = time.monotonic() + 1.0
-            if jump_numbers:
-                index = tuple(jump_numbers)[min(counted, len(jump_numbers)) - 1]
-                select_node(pages, page, rows, index, records, cursors, expanded)
-            message = ""
         elif rows and page != "card" and key in LIST_JUMP_KEYS:
             cursors[page] = keys[list_jump(key, selected, set(hits.values()), len(rows), counted)]
+            if counted and key == ord("g"):
+                second_g_until = time.monotonic() + 1.0
             message = ""
         elif rows and key in (curses.KEY_UP, ord("k"), curses.KEY_DOWN, ord("j")):
             step = -repeat if key in (curses.KEY_UP, ord("k")) else repeat
