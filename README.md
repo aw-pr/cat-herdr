@@ -61,7 +61,8 @@ then `d` (`Ctrl-b` `d` by default) brings you back and leaves the agent
 running. When the dashboard itself runs inside tmux 3.2 or later, the session
 opens in a popup over it and the same keys close the popup.
 
-Press `c` to see recent messages under each agent. Press `→` for the selected
+The selected chat shows its latest prompt and newest reply. Press `c` to see
+them under every agent. Press `→` for the selected
 chat's live preview below the list. Use `←` to close just the preview, `?` for
 help and `q` to quit.
 
@@ -172,8 +173,9 @@ The selected row says, dimmed, what `Enter` does there: `↵ jump`, `↵ tmux`,
 
 ### Follow chat activity
 
-Agents starts with a compact list. Press **`c`** to show recent messages
-under working and idle agents. Press it again to return to the previous
+Agents starts with the latest prompt and newest reply under the selected chat
+only. They follow the selection. Press **`c`** to show recent messages
+under all working and idle agents. Press it again to return to the previous
 view. The heading and footer show `c:chat on` beside `t:tree` or `t:flat`
 when space permits. While messages show, it reads `c:chat off`. Narrow panes
 shorten these to `c:on` and `c:off`. The selected row also shows `[c]hat` where it fits.
@@ -182,7 +184,7 @@ This shortcut affects the whole list.
 Press **`→`** or `l` to open the selected chat's live tmux preview below
 the list. Press **`←`** or `h` to close it. You can use `c` before or after
 opening the preview. The flat or tree view is remembered between launches.
-Chat lines start hidden each time.
+Each launch starts with the selected chat's lines only.
 
 A child has a `↳` before its name. Message branches line up with status dots,
 and text starts under the chat name. Each chat shows two lines: your latest
@@ -204,7 +206,7 @@ shown in full above.
 
 | Key | Action |
 | --- | --- |
-| `V` | Cycle through the shared feed, working chats only, and off. When chat lines are on, advance from the view `c` covered. |
+| `V` | Cycle through the selected chat only, the shared feed, working chats only, and off. When chat lines are on, advance from the view `c` covered. |
 | `P` | Pause the shared feed or resume at its newest message. |
 | `[` `]` | Scroll the shared feed one message older or newer. Scrolling back pauses it. |
 

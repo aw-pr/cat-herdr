@@ -133,11 +133,10 @@ class FeedStateTests(unittest.TestCase):
         self.assertEqual(([event["text"] for event in shown["a"]], back), (["s1", "s3"], 2))
         self.assertEqual(activity.window({"a"}, 3), activity.window({"a"}, 3), "stable for the same chats")
 
-    def test_v_cycles_feed_inline_off_and_the_tree_shows_the_feed_for_inline(self):
+    def test_v_cycles_selected_feed_inline_off_and_the_tree_shows_the_feed_for_inline(self):
         activity = packaged_pane.ActivityFeed()
-        self.assertEqual(activity.mode, "off")
-        activity.cycle()
-        self.assertEqual([activity.cycle() and activity.mode for _ in range(3)], ["inline", "off", "feed"])
+        self.assertEqual((activity.mode, activity.view(True), activity.wanted), ("selected", "selected", True))
+        self.assertEqual([activity.cycle() and activity.mode for _ in range(4)], ["feed", "inline", "off", "selected"])
         activity.mode = "inline"
         self.assertEqual((activity.view(True), activity.view(False), activity.mode), ("feed", "inline", "inline"))
         activity.mode = "off"
@@ -793,6 +792,26 @@ class DashboardKeyTests(unittest.TestCase):
 
 
 class TimedReadTests(unittest.TestCase):
+    def test_the_default_view_paints_the_list_before_any_transcript_is_read(self):
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                threads = []
+
+                def reader(rows, records):
+                    threads.append(threading.current_thread())
+                    return [step(rows[0]["key"], "Note-1")]
+
+                with patch.object(pane, "read_activity", side_effect=reader):
+                    board = Dashboard(self, pane)
+                    self.assertIsNotNone(board.screen.first(shows("alpha", 1)))
+                    self.assertEqual(threads, [])
+                    read = board.timed_read(2)
+                    read["release"].set()
+                    self.assertIsNotNone(board.screen.first(shows("Note", 1)))
+                    self.assertEqual(threads, [read["thread"]])
+                    board.quit()
+                    self.assertEqual(board.error, [])
+
     def test_steps_arrive_with_background_reads_and_an_overtaken_read_never_paints(self):
         for pane in PANES:
             with self.subTest(module=pane.__name__):

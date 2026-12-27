@@ -93,7 +93,7 @@ class ChatLayoutTests(unittest.TestCase):
 
     def test_the_chat_view_covers_the_chosen_view_and_v_leaves_it_one_step_on(self):
         activity = packaged_pane.ActivityFeed()
-        for mode, after in (("feed", "inline"), ("inline", "off"), ("off", "feed")):
+        for mode, after in (("selected", "feed"), ("feed", "inline"), ("inline", "off"), ("off", "selected")):
             activity.mode = mode
             self.assertEqual(activity.toggle_chat(), packaged_pane.CHAT_MESSAGE)
             self.assertEqual((activity.view(False), activity.view(True), activity.mode), ("chat", "chat", mode))
@@ -546,6 +546,56 @@ def feed_part(frame, lines=6):
     return frame[top:top + lines]
 
 
+class SelectedChatTests(unittest.TestCase):
+    """The view each launch starts with: messages under the selected chat only."""
+
+    def test_only_the_selected_chat_has_lines_and_they_follow_the_selection(self):
+        rows = [chat("alpha"), chat("beta", status="idle"), chat("empty")]
+        events = turn("alpha") + turn("beta", 5)
+        for pane in PANES:
+            for selected, name, expected in ((0, " alpha", ["AskALPHA", "LatestALPHA"]),
+                                             (1, " beta", ["AskBETA", "LatestBETA"]), (2, " empty", [])):
+                with self.subTest(module=pane.__name__, selected=selected):
+                    screen, hits = paint(pane, rows, feed(pane, events, "selected"), selected=selected)
+                    lines = screen.lines()
+                    self.assertEqual(words(message_lines(lines)), expected)
+                    self.assertEqual(words(block(lines, name)), expected)
+                    self.assertEqual(sorted(hits.values()), [0, 1, 2], "messages are not targets")
+                    self.assertIn("c:chat on", screen.text())
+
+    def test_a_selected_run_shows_no_lines_and_runs_keep_their_place_between_chats(self):
+        rows = [chat(f"c{n}") for n in range(4)]
+        events = [event for n in range(4) for event in turn(f"c{n}")]
+        runs = [dict(key=f"run{n}", name=f"run{n}", status="done", section="finished") for n in range(20)]
+        records = {run["key"]: dict(done=1, total=1, repo="/r", run_id=run["key"]) for run in runs}
+        pages = dict(agents=rows, runs=runs, alerts=[], failures=[])
+        for pane in PANES:
+            for height in range(18, 50):
+                with self.subTest(module=pane.__name__, height=height):
+                    places = []
+                    for selected in (0, 1, 3, 4):
+                        screen = Screen(height, 80)
+                        with patch.object(pane, "paint_window", return_value={}):
+                            hits, _, _ = pane.draw(screen, rows + runs, selected, records, "", "", {}, pages, "agents",
+                                                   {}, autometta_available=False,
+                                                   activity=feed(pane, events, "selected"))
+                        shown = len(message_lines(screen.lines()))
+                        self.assertIn(shown, (0,) if selected == 4 else (2,) if height > 20 else (0, 1, 2))
+                        self.assertEqual(sum(i < 4 for i in hits.values()), 4, "no chat gives way")
+                        places.append({y: i for y, i in hits.items() if i >= 4})
+                    self.assertEqual(places[0], places[1])
+                    self.assertEqual(places[0], places[2])
+
+    def test_tiny_and_narrow_panes_drop_the_lines_and_keep_every_row(self):
+        rows = [chat("alpha"), chat("beta")]
+        for pane in PANES:
+            for height, width in ((5, 80), (7, 80), (34, 8)):
+                with self.subTest(module=pane.__name__, height=height, width=width):
+                    screen, hits = paint(pane, rows, feed(pane, turn("alpha"), "selected"), height=height, width=width)
+                    self.assertEqual(message_lines(screen.lines()), [])
+                    self.assertEqual(sorted(hits.values()), [0, 1])
+
+
 class ChatKeyTests(unittest.TestCase):
     def run_keys(self, pane, keys, rows, reads, *, size=(34, 100), runs=(), records=None, cards=()):
         """Run the dashboard over `keys`. TICK passes the refresh interval, a (height, width) pair
@@ -605,12 +655,13 @@ class ChatKeyTests(unittest.TestCase):
                     events = turn("alpha") + turn("beta", 5)
                     frames, reader = self.run_keys(pane, keys, rows, [events, events])
                     plain, first, both, moved, hidden, again, closed, final = frames
-                    self.assertEqual(reader.call_count, 2)
+                    self.assertEqual(reader.call_count, 1)
                     self.assertTrue(all("─ Activity" not in " ".join(frame) for frame in frames))
                     self.assertEqual(len(message_lines(first)), 4 if order == "cl" else 0)
                     self.assertEqual("Live preview %0" in first, order == "lc")
-                    for frame in (plain, hidden, final):
-                        self.assertEqual(message_lines(frame), [])
+                    self.assertEqual(message_lines(hidden), [], "the preview hides the selected chat's lines")
+                    self.assertEqual(words(message_lines(plain)), ["AskALPHA", "LatestALPHA"])
+                    self.assertEqual(words(message_lines(final)), ["AskBETA", "LatestBETA"])
                     self.assertIn("Live preview %1", hidden)
                     if order == "lc":
                         self.assertEqual(first.index("Live preview %0"), hidden.index("Live preview %1"))
@@ -676,9 +727,9 @@ class ChatKeyTests(unittest.TestCase):
         events = [step("alpha", "ReplyALPHA"), step("beta", "ReplyBETA", 1)]
         for pane in PANES:
             with self.subTest(module=pane.__name__):
-                keys = [ord("V"), ord("c"), ord("V"), ord("V"), ord("V"), ord("V"), ord("q")]
+                keys = [ord("V"), ord("c"), ord("V"), ord("V"), ord("V"), ord("V"), ord("V"), ord("q")]
                 frames, _ = self.run_keys(pane, keys, rows, [events] * 4)
-                plain, feed_view, chat_view, inline, off, back, again = frames
+                plain, feed_view, chat_view, inline, off, default, back, again = frames
                 self.assertNotIn("─ Activity", " ".join(plain))
                 self.assertIn("─ Activity", " ".join(feed_view))
                 self.assertEqual(len(message_lines(chat_view)), 2)
@@ -686,6 +737,8 @@ class ChatKeyTests(unittest.TestCase):
                 self.assertEqual([line.split()[1] for line in message_lines(inline)], ["ReplyALPHA"])
                 self.assertIn("Activity: off", off[-1])
                 self.assertEqual(message_lines(off), [])
+                self.assertIn("Activity: messages under the selected chat", default[-1])
+                self.assertEqual(words(message_lines(default)), ["ReplyALPHA"])
                 self.assertIn("─ Activity", " ".join(back))
                 self.assertIn("Activity: messages under working chats", again[-1])
 

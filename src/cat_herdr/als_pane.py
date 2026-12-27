@@ -386,7 +386,8 @@ AGENTS_HELP = (
         SUBSCRIPTION_HELP,
     )),
     ("Activity", (
-        ("", "Agents starts compact. Press c for chat lines in either the flat list or the repo tree. "
+        ("", "Agents starts with chat lines under the selected chat only. Press c for every chat's, in either "
+             "the flat list or the repo tree. "
              "Look for c:chat on beside t and in the footer. The selected row shows [c]hat when space permits. "
              "While messages show, the hint reads c:chat off or c:off."),
         ("", "Working and idle chats show two lines: the latest prompt in cyan and the newest reply. "
@@ -394,8 +395,8 @@ AGENTS_HELP = (
              "give up rows first, then prompts go from the bottom of the list, then other chats' lines. "
              "Chat lines cannot be selected."),
         ("", "Right opens the selected chat's live preview below the list. Left closes just the preview. "
-             "Press c before or after Right. Chat lines start hidden each time you launch the dashboard."),
-        ("V", "cycle through the optional shared feed, working chats only, and off. From chat lines, "
+             "Press c before or after Right. Each launch starts with the selected chat's lines."),
+        ("V", "cycle through the selected chat, the shared feed, working chats only, and off. From chat lines, "
               "advance from the view c covered"),
         ("P", "pause the shared feed or resume at the newest message"),
         ("[  ]", "scroll the shared feed one message older or newer. Scrolling back pauses it"),
@@ -3766,6 +3767,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     feed_rows = [row for row in feed_rows if row.get("section") != "repo_group"]
     has_feed = activity_view == "feed" and bool(activity.listed({row["key"] for row in feed_rows}))
     chat_view = activity_view == "chat"
+    selected_view = activity_view == "selected"
     chat_hint = CHAT_HINTS[chat_view] if page == "agents" and activity is not None and failure_scroll is None else ""
     hint_view = activity_view if has_feed or activity_view in ("inline", "chat") else "off"
 
@@ -3858,7 +3860,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     layout = visible_rows(groups, selected, max(1, end - first - headed))
     inline = {}
     gapped = False
-    if details and (chat_view or (activity_view == "inline" and not previewing)):
+    if details and (chat_view or (activity_view in ("inline", "selected") and not previewing)):
         reserve = ACTIVITY_DETAIL_LINES
         # Other details keep all their lines; a chat keeps its figures and a line each of its last turn.
         row = rows[selected]
@@ -3869,7 +3871,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                                                          detail_limit, True, palette, selected_usage)))
         elif selected_page == "agents":
             reserve = chat_detail_floor(row, records.get(row["key"], {}), width, palette, selected_usage)
-        if chat_view:
+        if chat_view or selected_view:
             def is_chat(i):
                 return (row_page(pages, page, i, rows) == "agents"
                         and rows[i].get("run") is None and not rows[i].get("orch"))
@@ -3879,13 +3881,16 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 # Sized for a plain chat, not the selected row, so moving the selection never moves the list.
                 kept = 4 + PREVIEW_LINES if sized_for_preview else ACTIVITY_DETAIL_LINES
                 wanted = chat_activity(activity, rows, layout, is_chat, selected, sys.maxsize)
-                short = sum(map(len, wanted.values())) - (detail_limit - kept)
+                heights = [len(messages) for messages in wanted.values()]
+                room = max(heights, default=0) if selected_view else sum(heights)
+                short = room - (detail_limit - kept)
                 layout, given = yield_rows(groups, selected, max(1, end - first - headed), short)
                 end -= given
                 detail_limit += given
             spare = detail_limit - reserve if roomy else 0
-            inline = chat_activity(activity, rows, layout, is_chat, selected, spare)
-            gapped = gaps_fit(inline, spare)
+            takes_lines = (lambda i: i == selected and is_chat(i)) if selected_view else is_chat
+            inline = chat_activity(activity, rows, layout, takes_lines, selected, spare)
+            gapped = chat_view and gaps_fit(inline, spare)
         else:
             inline = inline_activity(activity, rows, layout, pages["agents"],
                                      lambda i: row_page(pages, page, i, rows) == "agents",
@@ -3987,7 +3992,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             listed = f"{list_name(row, numbered=False)} ({row['line']})"
             show_name = sum(map(cell_width, printable(listed))) > name_room
         seen = ()
-        if chat_view and selected in inline:
+        if (chat_view or selected_view) and selected in inline:
             seen = messages_in_full(inline[selected], branch_x, width)
         content = selection_details(row, records.get(row["key"], {}), selected_page,
                                     width, detail_limit, show_name, palette, selected_usage, seen=seen)
@@ -5001,8 +5006,9 @@ def draw_seat_activity(screen, view, live, offset, palette, message):
     return offset, offset == last
 
 
-ACTIVITY_MODES = ("feed", "inline", "off")
-ACTIVITY_MESSAGES = {"feed": "Activity: shared feed", "inline": "Activity: messages under working chats",
+ACTIVITY_MODES = ("selected", "feed", "inline", "off")
+ACTIVITY_MESSAGES = {"selected": "Activity: messages under the selected chat",
+                     "feed": "Activity: shared feed", "inline": "Activity: messages under working chats",
                      "off": "Activity: off"}
 ACTIVITY_HINT = "V:activity"
 # Like t:tree and t:flat, the hint names what the key does next.
@@ -5078,7 +5084,7 @@ class ActivityFeed:
     A pause holds the steps of that moment; chats that leave the list drop out of them at once."""
 
     def __init__(self):
-        self.mode = "off"
+        self.mode = ACTIVITY_MODES[0]
         self.chat = False
         self.events = []
         self.held = None
@@ -5995,7 +6001,9 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 if item:
                     row["preview"] = item
             chats = pages["agents"]
-            if landed is None and wants_activity():
+            # Transcripts can take a second to read. The default view leaves them to the next
+            # background read, so launching and leaving Help never wait for them.
+            if landed is None and wants_activity() and not (background and activity.view(False) == "selected"):
                 events = read_activity(agent_list(chats, show_without_tmux), records)
             activity.take(events)
             by_key = {row["key"]: row for row in chats}
