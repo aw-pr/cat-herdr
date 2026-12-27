@@ -13,7 +13,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 from . import config, native
 from .als_runs import EFFORT_TAGS
@@ -538,7 +538,7 @@ class Save(NamedTuple):
     chats: list
     not_saved: list
     windows: list
-    inventory: dict | None
+    inventory: Optional[dict]
 
 
 def save_chats(rows, records, *, automatic_plan=None):
@@ -2004,7 +2004,7 @@ def layout_geometry(layout, count):
 
 class LayoutPane(NamedTuple):
     folder: str
-    chat: dict | None
+    chat: Optional[dict]
     program: tuple = ()
 
 
@@ -2120,7 +2120,7 @@ class Placement(NamedTuple):
     name: str
     server: str
     session: str
-    launcher: tuple | None
+    launcher: Optional[tuple]
     folder: tuple
     program: tuple
 
@@ -2720,14 +2720,14 @@ def restore_all_command(data, dry_run, pane):
 
 class LayoutRequest(NamedTuple):
     dry_run: bool
-    source: str | None
+    source: Optional[str]
     name: str
     programs: bool = False
 
 
 class AllRequest(NamedTuple):
     dry_run: bool
-    source: str | None
+    source: Optional[str]
 
 
 def restore_options(args):
