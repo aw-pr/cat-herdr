@@ -4597,6 +4597,24 @@ class ListSpaceTests(unittest.TestCase):
                             if width in (58, 60, 62) or width >= 72:
                                 self.assertIn("3 of 3", line[2])
 
+    def test_a_name_that_fits_is_never_cut_for_its_row_number(self):
+        for pane in PANES:
+            for name in ("car-clf", "chat1", "quota-cl-2"):
+                full = f"{name} (12) 3"
+                row = dict(name=name, line=12, hop="3")
+                with self.subTest(module=pane.__name__, name=name):
+                    for room, expected in ((len(full), full), (len(full) - 1, f"{name} (12)"),
+                                           (len(full) - 3, name), (len(name), name),
+                                           (len(name) - 1, pane.name_layout(name, len(name) - 1))):
+                        self.assertEqual(pane.row_name_layout(row, full, room), expected)
+                    chosen = dict(row, hop=" ")
+                    self.assertEqual(pane.row_name_layout(chosen, f"{name} (12)  ", len(name) + 5), f"{name} (12)")
+            names = ("ledger-cxa", "promo-cl", "car-clf", "mcp-hub-cl", "quota-cl")
+            rows = [dict(key=n, name=n, status="idle", tmux=dict(session=n)) for n in names]
+            pages = dict(agents=rows, runs=[], alerts=[], failures=[])
+            frame = list_frame(pane, rows, 2, pages, (4, 34))
+            self.assertIn("car-clf (3)", "\n".join(frame["lines"].values()))
+
     def test_a_run_in_the_tree_sits_under_its_repo_heading(self):
         heading = dict(key="repo", name="harbour", section="repo_group", folder="/harbour", folded=False, run_count=1)
         run = dict(key="done", name="3 cards", status="run_done", section="finished")

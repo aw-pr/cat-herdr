@@ -34,7 +34,7 @@ from src.cat_herdr.als_pane import (hold_turns, attach_hint, fold_hint, chat_act
                                     seat_detail_lines, seat_view,
                                     caller_client, card_cells, card_detail_lines, card_layout, chat_detail_line,
                                     card_row_text, card_status, card_try, edge_card_columns, last_turn, numbered, paint_hop,
-                                    list_name, list_row_gutter, model_span, nested_attach, open_chat_in_tmux, pane_attach, popup_jump, run_row_models,
+                                    list_name, list_row_gutter, row_name_layout, model_span, nested_attach, open_chat_in_tmux, pane_attach, popup_jump, run_row_models,
                                     paint_card_row, fold_all, paint_orchestrator_row, paint_subscription_header, paint_header_spans,
                                     paint_session_rows, read_tmux_sessions, reopen_identity, run_model_details,
                                     seat_states, session_caption, session_chats, show_settings, show_subscription_usage)
@@ -1767,7 +1767,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 name_room -= suffix
             else:
                 run_provider = ""
-        name = name_layout(printable(shown), name_room - len(tag))
+        name = row_name_layout(row, shown, name_room - len(tag))
         run_segments = []
         if section == "runs" and label_x is not None:
             def fit_models(text, provider_cells):
@@ -1777,7 +1777,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             placed = fit_models(name, suffix if run_provider else 0)
             if run_provider:
                 # As on a chat row, the provider goes before a model does.
-                whole = name_layout(printable(shown), name_room + suffix - len(tag))
+                whole = row_name_layout(row, shown, name_room + suffix - len(tag))
                 alone = fit_models(whole, 0)
                 if model_span(alone[1]) > model_span(placed[1]):
                     placed, name, run_provider = alone, whole, ""
@@ -1813,7 +1813,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             # Use spare cells only after choosing the existing status, figures and model fields.
             last_status_x = max(label_x, fields_edge - occupied - 2)
             if runs_tree:
-                name = name_layout(printable(shown), max(name_room, last_status_x - row_name_x - 2))
+                name = row_name_layout(row, shown, max(name_room, last_status_x - row_name_x - 2))
                 label_x = max(label_x, row_name_x + sum(map(cell_width, name)) + 2)
             else:
                 run_suffix = run_name_suffix(record.get("card_ids", ()), last_status_x - suffix_x - 2 - len(tag))
@@ -1863,7 +1863,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         name_ink = row_ink(row, palette)
         if name:
             put(y, row_name_x, name.rstrip(), name_ink | (ink if chosen else 0))
-            if not tag and name.endswith(row["hop"]):
+            if not tag and name.endswith(f"({row['line']}) {row['hop']}"):
                 paint_hop(put, y, row_name_x + sum(map(cell_width, name)), row, muted)
         if run_provider:
             after_name = row_name_x + sum(map(cell_width, name)) + 1

@@ -2692,6 +2692,22 @@ def name_layout(name, room):
     return head + "…" + name[tail_start:]
 
 
+def row_name_layout(row, name, room):
+    """Fit a list row's name and number. The distance goes first, then the number if the name then fits whole.
+
+    A name too long even alone is cut with its number kept, while three cells of its end still show."""
+    name = printable(name)
+    number, distance = f" ({row.get('line')})", f" {row.get('hop')}"
+    if cells(name) <= room or not name.endswith(number + distance):
+        return name_layout(name, room)
+    near = name[:-len(distance)]
+    bare = near[:-len(number)]
+    for shorter in (near, bare):
+        if cells(shorter) <= room:
+            return shorter
+    return name_layout(name if (room - 1) // 2 >= len(number + distance) + 3 else bare, room)
+
+
 def wrap_detail(text, width, limit=None, *, words=False):
     remaining = printable(text)
     lines = []
@@ -3645,7 +3661,7 @@ def agent_row_fields(indices, rows, records, name_start, width, marks, row_end, 
 
         model = printable(session_model(records.get(row["key"], {})))
         short = compact_model(model)
-        name = name_layout(printable(list_name(row)), name_room)
+        name = row_name_layout(row, list_name(row), name_room)
         name_end = max(name_start(i) + sum(map(cell_width, name)), (tails or {}).get(i, 0))
         age_width = len(ages.get(i) or "—") if age_room else 0
         start = name_end + age_width + 1 + bool(age_width)
@@ -4138,7 +4154,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 name_room -= suffix
             else:
                 run_provider = ""
-        name = name_layout(printable(shown), name_room - len(tag))
+        name = row_name_layout(row, shown, name_room - len(tag))
         run_segments = []
         if section == "runs" and label_x is not None:
             def fit_models(text, provider_cells):
@@ -4148,7 +4164,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             placed = fit_models(name, suffix if run_provider else 0)
             if run_provider:
                 # As on a chat row, the provider goes before a model does.
-                whole = name_layout(printable(shown), name_room + suffix - len(tag))
+                whole = row_name_layout(row, shown, name_room + suffix - len(tag))
                 alone = fit_models(whole, 0)
                 if model_span(alone[1]) > model_span(placed[1]):
                     placed, name, run_provider = alone, whole, ""
@@ -4184,7 +4200,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             # Use spare cells only after choosing the existing status, figures and model fields.
             last_status_x = max(label_x, fields_edge - occupied - 2)
             if runs_tree:
-                name = name_layout(printable(shown), max(name_room, last_status_x - row_name_x - 2))
+                name = row_name_layout(row, shown, max(name_room, last_status_x - row_name_x - 2))
                 label_x = max(label_x, row_name_x + sum(map(cell_width, name)) + 2)
             else:
                 run_suffix = run_name_suffix(record.get("card_ids", ()), last_status_x - suffix_x - 2 - len(tag))
@@ -4234,7 +4250,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         name_ink = row_ink(row, palette)
         if name:
             put(y, row_name_x, name.rstrip(), name_ink | (ink if chosen else 0))
-            if not tag and name.endswith(row["hop"]):
+            if not tag and name.endswith(f"({row['line']}) {row['hop']}"):
                 paint_hop(put, y, row_name_x + sum(map(cell_width, name)), row, muted)
         if run_provider:
             after_name = row_name_x + sum(map(cell_width, name)) + 1

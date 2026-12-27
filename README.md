@@ -154,7 +154,8 @@ brackets after its name, as in `car-clf (3)`. Type the number, then `G` or
 nothing. The grey number after it counts the rows from the selected one:
 type it, then `j` or `k`. Cards, seats and failures count as rows and show no number, so the
 numbers skip over them. A run or repo heading shows its number after its
-card or chat count, as in `cat-herdr · 4 chats (1)`.
+card or chat count, as in `cat-herdr · 4 chats (1)`. In a narrow pane the
+numbers give way when that lets a name fit whole.
 Enter toggles the selected run. Use ↑ and ↓ to move between visible headings and chats.
 On a heading, Enter toggles it, ← collapses it, and → expands it or selects
 its first chat if it is already expanded. On a chat, ← closes an open preview
