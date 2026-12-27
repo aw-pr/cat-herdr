@@ -106,6 +106,16 @@ affected checks. Results for each release follow the table.
 | Public index install | On a clean machine run `uv tool install cat-herdr` against the public index. Record the uploaded file digests, the installed version and a passing `cat-herdr --version`. | Keep final release sign-off open until the public install passes. |
 | Public Homebrew install | On a clean machine run `brew install aw-pr/cat-herdr/cat-herdr` against the public tap. Record the formula revision, released archive checksum, successful install and installed version. | Keep final release sign-off open through bootstrap and public exposure until the public install passes. |
 
+Results for 0.4.0 (release commit `3941523`):
+
+| Check | Result |
+| --- | --- |
+| Apple Silicon Ghostty | Pending. |
+| Live provider hooks | Pending. |
+| Hosted CI | Passed on macOS and Linux for the release pull request, including the import check on Python 3.9. |
+| Public index install | Passed on macOS: `uv tool install cat-herdr` in a clean home installed 0.4.0 on Python 3.9 and 3.12, and `cat-herdr config --check` exited 0. The PyPI file digests equal the release's: wheel `8ab781a0ff7de9ce99be738fce3a67a0660460dbcced7560b778284742e15a60`, source archive `d1344a2cc20d470ef35ff78af7299eaa8f9449af8b86ba9bdd34605c79d5e786`. Linux not yet run. |
+| Public Homebrew install | Passed: the tap's hosted install test installed 0.4.0 from the v0.4.0 archive. |
+
 Results for 0.3.0 (release commit `281994e`):
 
 | Check | Result |
