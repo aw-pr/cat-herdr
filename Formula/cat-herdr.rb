@@ -5,8 +5,8 @@ class CatHerdr < Formula
   homepage "https://github.com/aw-pr/cat-herdr"
   # Homebrew reads the copy in the aw-pr/homebrew-cat-herdr tap, so change
   # that one first.
-  url "https://github.com/aw-pr/cat-herdr/releases/download/v0.3.0/cat_herdr-0.3.0.tar.gz"
-  sha256 "89c1c74fef7cdeac5296a584485f9329b7e57c41db9fa7ae9b561b85d48b0ec1"
+  url "https://github.com/aw-pr/cat-herdr/releases/download/v0.4.0/cat_herdr-0.4.0.tar.gz"
+  sha256 "d1344a2cc20d470ef35ff78af7299eaa8f9449af8b86ba9bdd34605c79d5e786"
   license "MIT"
 
   depends_on "python@3.12"
