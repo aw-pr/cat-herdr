@@ -12,7 +12,7 @@ LABELS = {"verifier_failed": "verifier fail", "failed": "failed", "stalled": "st
           "halted": "halted", "awaiting": "integrate", "queue-successor": "next card"}
 
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=4096)
 def load_document(path, stamp):
     if path.suffix == ".md":
         with path.open(encoding="utf-8") as stream:

@@ -15,6 +15,9 @@ MAX_WINDOWS = 6
 STALE_AFTER = 15 * 60
 WEEK = 7 * 86400
 BAR_CELLS = 12
+MAX_BAR_CELLS = 36
+BLOCKS = " ▏▎▍▌▋▊▉"
+PLATE, BLUE, ORANGE, RED, OVER, UNDER = 235, 25, 130, 160, 88, 65
 PACE_VISIBLE = 0.02
 UNPRINTABLE = re.compile(r"[^\x20-\x7e]")
 
@@ -104,43 +107,106 @@ def time_left(seconds):
     return f"{minutes // 60}h {minutes % 60}m" if minutes >= 60 else f"{minutes}m"
 
 
-def bar_spans(window, palette, now, dim=0):
-    """The cells of one bar: its label over a fill of percent used, with pace on a weekly window."""
+def quota_palette(first):
+    """White labels on dark tracks, plus two-colour cells at fractional boundaries."""
+    if curses.COLORS < 256:
+        return {}
+    fills = (BLUE, ORANGE, RED)
+    pairs = [(231, bg) for bg in (*fills, OVER, UNDER, PLATE)]
+    pairs.extend((fg, bg) for fg in fills for bg in (OVER, UNDER, PLATE))
+    pairs.extend([(OVER, PLATE), (UNDER, PLATE)])
+    if first + len(pairs) > min(256, curses.COLOR_PAIRS):
+        return {}
+    palette = {}
+    for pair, (fg, bg) in enumerate(pairs, first):
+        curses.init_pair(pair, fg, bg)
+        palette[fg, bg] = curses.color_pair(pair)
+    return palette
+
+
+def coloured_bar(text, used, elapsed, fill, palette, dim=0):
+    """A block can split a space into two colours, but cannot share a cell with a digit."""
+    gap = OVER if used > elapsed else UNDER
+
+    def boundary(fraction):
+        position = fraction * len(text)
+        if position < len(text) and text[int(position)] != " ":
+            return round(position) * 8
+        return round(position * 8)
+
+    shared, end = sorted(map(boundary, (used, elapsed)))
+    if shared == end and shared >= 8 and abs(used - elapsed) >= PACE_VISIBLE:
+        # A small pace difference under the label still needs a visible band.
+        shared -= 8
+    spans = []
+    for index, char in enumerate(text):
+        start = index * 8
+        left = min(8, max(0, shared - start))
+        right = min(8, max(0, end - start))
+        if 0 < left < right and right >= 6:
+            # Both boundaries can land in one cell early in the week. Keep both colours.
+            char, colours = BLOCKS[left], (fill, gap)
+        elif 0 < right < 8:
+            # For a short three-colour cell preserve the outer edge and the larger band.
+            char, colours = BLOCKS[right], (fill if left >= right - left else gap, PLATE)
+        else:
+            colours = (231, fill if left >= 4 else gap if right >= 4 else PLATE)
+        # Dimming a fractional block blends its foreground fill into the pace band.
+        style = palette[colours] | (dim if colours[0] == 231 else 0)
+        if spans and spans[-1][1] == style:
+            spans[-1] = (spans[-1][0] + char, style)
+        else:
+            spans.append((char, style))
+    return spans
+
+
+def bar_spans(window, palette, now, dim=0, cells=BAR_CELLS, countdown=True):
     used = min(1.0, window.percent / 100)
+    elapsed = min(1.0, max(0.0, 1 - (window.reset - now) / WEEK)) if window.weekly else used
     shown = round(window.percent)
+    label = f"{shown}%"
+    if countdown:
+        label += " " + time_left(window.reset - now)
+    text = label.center(cells)[:cells]
+    if (231, PLATE) in palette:
+        fill = RED if shown >= 90 else ORANGE if shown >= 70 else BLUE
+        body = coloured_bar(text, used, elapsed, fill, palette, dim)
+    else:
+        body = [(part, style | dim) for part, style in basic_bar(text, used, elapsed, shown, palette)]
+    return [("▕", dim), *body, ("▏", dim)]
+
+
+def basic_bar(text, used, elapsed, shown, palette):
+    """Terminals without distinct foreground/background pairs use whole reversed cells."""
     colour = curses.COLOR_RED if shown >= 90 else "orange" if shown >= 70 else curses.COLOR_BLUE
     fill = palette.get(colour, 0) | curses.A_REVERSE
-    filled = round(used * BAR_CELLS)
-    gap_end, gap = filled, 0
-    if window.weekly:
-        elapsed = min(1.0, max(0.0, (WEEK - (window.reset - now)) / WEEK))
-        paced = round(elapsed * BAR_CELLS)
-        if used > elapsed:
-            gap = palette.get(curses.COLOR_RED, 0) | curses.A_REVERSE | curses.A_BOLD
+    filled, gap_end = sorted(round(f * len(text)) for f in (used, elapsed))
+    if used > elapsed:
+        gap = palette.get(curses.COLOR_RED, 0) | curses.A_REVERSE | curses.A_BOLD
+    else:
+        gap = palette.get("pace", palette.get(curses.COLOR_GREEN, 0) | curses.A_DIM) | curses.A_REVERSE
+    if filled == gap_end and filled and abs(used - elapsed) >= PACE_VISIBLE:
+        if filled == 1 and used < elapsed:
+            gap_end += 1
         else:
-            gap = palette.get("pace", palette.get(curses.COLOR_GREEN, 0) | curses.A_DIM) | curses.A_REVERSE
-        filled, gap_end = min(filled, paced), max(filled, paced)
-        # A gap too small for a whole cell still gets one, so being slightly ahead or behind shows.
-        if filled == gap_end and filled and abs(used - elapsed) >= PACE_VISIBLE:
             filled -= 1
-    text = f"{shown}% {time_left(window.reset - now)}".center(BAR_CELLS)[:BAR_CELLS]
-    spans = [("▕", dim)]
-    for start, end, style in ((0, filled, fill), (filled, gap_end, gap), (gap_end, BAR_CELLS, 0)):
-        if end > start:
-            spans.append((text[start:end], style | dim))
-    return spans + [("▏", dim)]
+    return [(part, style) for part, style in ((text[:filled], fill), (text[filled:gap_end], gap),
+                                               (text[gap_end:], 0)) if part]
 
 
-def vendor_spans(vendor, palette, now, tags, fullest, stale_note):
+def vendor_spans(vendor, palette, now, tags, fullest, stale_note, cells=BAR_CELLS):
     stale = now - vendor.observed > STALE_AFTER
     dim = curses.A_DIM if stale else 0
     windows = vendor.windows
     if fullest:
         windows = (max(windows, key=lambda item: item.percent),)
     spans = [(vendor.name, palette.get(("provider", vendor.source), 0) | dim)]
+    weekly_resets = {w.reset for w in windows if w.weekly and w.tag == "wk"}
     for window in windows:
         spans.append((f" {window.tag}" if tags else " ", dim))
-        spans.extend(bar_spans(window, palette, now, dim))
+        duplicate = (tags and window.weekly and window.tag.lower() == "fable"
+                     and window.reset in weekly_resets)
+        spans.extend(bar_spans(window, palette, now, dim, cells, countdown=not duplicate))
     if stale and stale_note:
         spans.append((" (stale)", dim))
     return spans
@@ -155,12 +221,12 @@ def quota_header(vendors, width, palette, now=None):
     if not vendors:
         return None
 
-    def line(chosen, tags, fullest, stale_note):
+    def line(chosen, tags, fullest, stale_note, cells=BAR_CELLS):
         spans = []
         for vendor in chosen:
             if spans:
                 spans.append(("  ", 0))
-            spans.extend(vendor_spans(vendor, palette, now, tags, fullest, stale_note))
+            spans.extend(vendor_spans(vendor, palette, now, tags, fullest, stale_note, cells))
         return spans
 
     most_used = max(vendors, key=lambda vendor: max(window.percent for window in vendor.windows))
@@ -168,6 +234,9 @@ def quota_header(vendors, width, palette, now=None):
                                                (vendors, False, True, True), (vendors, False, True, False),
                                                ([most_used], False, True, False)):
         spans = line(chosen, tags, fullest, stale_note)
-        if sum(len(text) for text, _ in spans) <= width:
-            return spans
+        room = width - sum(len(text) for text, _ in spans)
+        if room >= 0:
+            count = sum(1 if fullest else len(v.windows) for v in chosen)
+            cells = min(MAX_BAR_CELLS, BAR_CELLS + room // count)
+            return spans if cells == BAR_CELLS else line(chosen, tags, fullest, stale_note, cells)
     return None

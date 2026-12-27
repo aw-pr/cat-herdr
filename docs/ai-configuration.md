@@ -28,7 +28,9 @@ jump = "switch"
 
 - `display.preview` defaults to `"hidden"`. `"open"` shows the preview as soon
   as a selected pane and enough space are available. Use Right or `l` to open
-  it and Left or `h` to hide it for the current dashboard session.
+  it and Left or `h` to hide it for the current dashboard session. The
+  `c` key independently toggles recent messages under every agent. Each launch
+  starts with them under the selected chat only, and an open preview hides those.
 - `integrations.cctop` defaults to `true`. Set it to `false` to skip cctop and
   keep live tmux discovery.
 - `integrations.autometta` defaults to `true`. Set it to `false` to hide Runs,
@@ -47,7 +49,7 @@ jump = "switch"
   for all reported windows, local reset times and observation times. Use
   the arrow keys to scroll and Esc to return.
 - `tmux.jump` defaults to `"popup"`. It applies when Cat Herdr itself runs
-  inside tmux 3.2 or later: `Enter` or a click on a chat, `Enter` on the
+  inside tmux 3.2 or later: `Enter` on a chat, `Enter` on the
   Sessions page and `y` on a reopened chat open it in a tmux popup over Cat
   Herdr. Press the tmux prefix then `d` (`Ctrl-b` `d` by default) to close the
   popup; Cat Herdr is on the page and row you left. `"switch"` moves your tmux
@@ -56,7 +58,7 @@ jump = "switch"
   itself, and so is every chat on a tmux older than 3.2, which has no popups.
   Outside tmux both of these modes attach directly to the chat.
 - Set `tmux.jump` to `"split"` to swap Enter and `n` on live agents: Enter
-  and clicks open a pane beside the dashboard, and `n` opens the popup. Cat
+  opens a pane beside the dashboard, and `n` opens the popup. Cat
   Herdr creates a dashboard session first if needed. In a shared session or window it jumps to the
   original pane to avoid nesting the session inside itself. Manage Sessions
   and reopening offline chats keep their usual behaviour.
@@ -411,7 +413,7 @@ first, then finished runs newest first. Each run shows its card name or count.
 | `+` or `=` | Unfold every repo and every live run. Finished runs stay folded. |
 | Left | Fold the selected repo or run. On a folded run, select its repo heading. |
 | Right | Open the selected repo or run. On an open repo, select its first run. |
-| `1`–`9`, `0` | Jump to a numbered repo heading. |
+| `3G`, `3gg` | Select the row numbered `(3)`. Each repo heading and run shows its row number after its name. |
 
 ## Subscription accounts
 
@@ -448,7 +450,10 @@ subscription usage line, and a missing or malformed file shows nothing.
 ```
 
 `utilization` is the percentage used. Every window that has not reset gets a
-bar about 12 cells wide holding the percentage and the time left. A label of
+bar 12 to 36 cells wide showing the percentage and time left. When the
+labelled Fable and weekly bars share a reset, only the weekly bar shows the
+countdown. On 256-colour terminals, partial blocks show fractions of a cell
+where space permits. Digits stay readable over whole cells. A label of
 `5-hour` is shown as `5h`, `Weekly` as `wk`, and `Weekly (Name)` as `Name`.
 The fill is blue, orange from 70% and red from 90%. A window whose label
 starts with `Weekly` also shows pace against a seven-day week: the stretch

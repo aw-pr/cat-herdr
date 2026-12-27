@@ -81,12 +81,13 @@ def descendants_of(pid, children, depth=4):
     return tuple(found)
 
 
-def agent_panes(records=()):
+def agent_panes(records=(), *, report_failure=False):
+    """An empty inventory is valid. A failed scan can be reported separately to the dashboard."""
     fields = ("socket_path", "pid", "pane_id", "pane_tty", "session_name", "window_index",
               "pane_index", "@agent", "pane_current_path", "pane_title", "pane_dead")
     lines = output("tmux", "list-panes", "-aF", "\t".join("#{" + f + "}" for f in fields))
-    if not lines:
-        return []
+    if not lines.strip():
+        return None if report_failure else []
     # Pi can run under Node. Use its recorded process only when the cctop
     # socket and pane agree with tmux and that PID owns the foreground tty.
     reported = {}
@@ -102,7 +103,10 @@ def agent_panes(records=()):
     foreground_pids = {}
     command_lines = {}
     children = {}
-    for pid, group, foreground, tty, exe, parent, command in process_rows(output("ps", "-axo", PS_COLUMNS)):
+    table = output("ps", "-axo", PS_COLUMNS)
+    if not table.strip():
+        return None if report_failure else []
+    for pid, group, foreground, tty, exe, parent, command in process_rows(table):
         words = (command or "").split()
         command_lines[int(pid)] = words
         if parent:

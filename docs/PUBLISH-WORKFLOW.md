@@ -96,7 +96,7 @@ conflict handling. This only ever touches the local `publish` branch; it is
 ## Publication evidence
 
 Record results against the release candidate. If it changes, repeat the
-affected checks. Results for 0.2.0 follow the table.
+affected checks. Results for each release follow the table.
 
 | Check | Evidence required to pass | Action held until it passes |
 | --- | --- | --- |
@@ -105,6 +105,16 @@ affected checks. Results for 0.2.0 follow the table.
 | Hosted CI | Record the run URL and passing macOS and Linux jobs for the audited commit on the private mirror. Inspect the build, installed smoke and inherited test steps. | Keep the mirror private until both hosted jobs pass. |
 | Public index install | On a clean machine run `uv tool install cat-herdr` against the public index. Record the uploaded file digests, the installed version and a passing `cat-herdr --version`. | Keep final release sign-off open until the public install passes. |
 | Public Homebrew install | On a clean machine run `brew install aw-pr/cat-herdr/cat-herdr` against the public tap. Record the formula revision, released archive checksum, successful install and installed version. | Keep final release sign-off open through bootstrap and public exposure until the public install passes. |
+
+Results for 0.3.0 (release commit `281994e`):
+
+| Check | Result |
+| --- | --- |
+| Apple Silicon Ghostty | Pending. |
+| Live provider hooks | Pending. |
+| Hosted CI | Passed on macOS and Linux for the release pull request. |
+| Public index install | Passed on macOS: `uv tool install cat-herdr==0.3.0` in a clean home installed 0.3.0 and `cat-herdr config --check` exited 0. The PyPI file digests equal the release's: wheel `5a7edf05d348817f0e6dc1522b6247eaea110b99dc26f3fd882af55263693a9d`, source archive `89c1c74fef7cdeac5296a584485f9329b7e57c41db9fa7ae9b561b85d48b0ec1`. Linux not yet run. |
+| Public Homebrew install | Passed: the tap's hosted install test installed 0.3.0 from the v0.3.0 archive. |
 
 Results for 0.2.0 (release commit `3e14cce`):
 

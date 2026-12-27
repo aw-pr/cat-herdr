@@ -59,8 +59,12 @@ cat-herdr
 Press `Enter` to jump into the session. From a plain terminal, tmux's prefix
 then `d` (`Ctrl-b` `d` by default) brings you back and leaves the agent
 running. When the dashboard itself runs inside tmux 3.2 or later, the session
-opens in a popup over it and the same keys close the popup. Press `?` for the
-keys and `q` to quit.
+opens in a popup over it and the same keys close the popup.
+
+The selected chat shows its latest prompt and newest reply. Press `c` to see
+them under every agent. Press `→` for the selected
+chat's live preview below the list. Use `←` to close just the preview, `?` for
+help and `q` to quit.
 
 With no agent running, the dashboard says so and waits. It refreshes every
 two seconds. If tmux is not installed, `cat-herdr` tells you.
@@ -90,31 +94,44 @@ MANPATH="$(uv tool dir)/cat-herdr/share/man:${MANPATH-}" man cat-herdr
 
 With no arguments, `cat-herdr` opens the dashboard in a terminal, or prints a
 plain table when piped. Press `?` on any page for the keys that page answers.
-The tables below list the same keys.
+The tables below list the same keys. On Agents and Runs the main keys sit right
+under the list, under the Autometta section when it shows, with the selected
+row's detail and the live preview below them. Messages show on the pane's last
+line.
 
 ### Move
 
 | Key | Action |
 | --- | --- |
-| `↑` `k`, `↓` `j` | Move the selection. On flat Agents, the first `↓` or `j` on the top row opens its preview when it fits. |
+| `↑` `k`, `↓` `j` | Move the selection without opening the preview. Press `→` or `l` to open it. |
 | `3j`, `3↓` | Type a count before a move to repeat it, as in vim. Works in every list, in Help and in a full card. |
-| `g`, `G` | First or last row. `10G` or `10gg` goes to the tenth selectable row; `10j` moves down ten rows from where you started. On Agents and Runs, `10g` selects node 10. |
+| `g`, `G` | First or last row. `10G` or `10gg` goes to the row numbered `(10)`; `10j` moves down ten rows. |
 | `H`, `M`, `L` | Top, middle or bottom row on screen. |
 | `Ctrl-u`, `Ctrl-d` | Half a screen up or down. |
 | `PgUp`, `PgDn` | A whole screen up or down. |
-| Click | Select a row and act on it as `Enter` does. On a card, a click only selects. A click on a view name in the top line opens that view. |
+| Click | Select a row. On Agents and on a card a click only selects; elsewhere it acts as `Enter` does. A click on a view name in the top line opens that view. |
+
+Working chats and chats waiting for input keep priority. Idle chats show
+the most recently active first, with child chats under their parents.
+A chat with no name of its own goes by its title, else its first prompt, else
+the start of its session id.
+For Codex in tmux, Cat Herdr matches the thread to its status feed and uses
+recent transcript activity if the feed has no time. A dash means no time
+could be established.
 
 ### Act on the selected chat
 
 | Key | Action |
 | --- | --- |
 | `Enter` | Follow the row hint. `↵ split` opens a pane beside the dashboard, `↵ jump` opens the chat, and `↵ tmux` offers to reopen it. On a repo heading, toggle the group. |
-| `→` `l`, `←` `h` | Show or hide the live tmux preview. |
+| `→` `l` | Open the selected agent’s live tmux chat below the list. |
+| `←` `h` | Close the live chat and keep the list as it was. In the repo tree, press again to select the heading. |
 | `n` | Open the chat in a new split beside the dashboard. With `jump = "split"`, `n` opens the popup instead and the row hint shows `n popup`. |
 | `Shift+N` | Open the picker for tiled agent windows. Enter opens all live sessions. |
 | `m` | Manage tmux sessions, starting on the chat's session. |
 | `u` | Show or hide chats without a tmux pane. |
 | `t` | On Agents, group chats by repo in a tree, or return to the flat list. |
+| `c` | Show or hide recent messages under all agents in either view. The live preview stays open. |
 | `-` `+` | Fold every repo heading and run, or unfold every heading and live run. Finished runs stay folded. |
 
 **Open several agents together.** On Agents, press `Shift+N` then `Enter` for all live tmux agents. To pick a few, press `a` to clear the list, move with the arrows or `j` and `k`, and press Space to mark each one. Enter opens the selection. Esc cancels.
@@ -131,15 +148,15 @@ For example, if your outer session uses `Ctrl+Alt+A` and you mapped `Hyper+A` to
 
 Each tile attaches to an existing tmux session. Agents in the same session share a tile. Deselect agents running directly in the dashboard’s own session to avoid nesting it inside itself. Chats without a live tmux pane stay out of the picker. Closing the tiled windows leaves the original sessions running. Outside tmux, Cat Herdr creates a new `ch-agents` session with a numbered suffix if needed.
 
-Shortcut labels belong to headings. On flat Agents, `[1]` on the Agents heading
-selects the first listed chat; live run headings are numbered after it. Tree
-view numbers the repo headings instead, followed by the live runs. Individual
-chats, fleet/child orchestrators and cards have no labels. Runs labels the
-runs in flat view and the repo headings in tree view. Press 1–9 to select a
-node immediately, 0 for node 10, or a count followed by lowercase g for any
-node. A run shortcut selects
-the run and opens its cards. Press it again on the selected run to fold them.
-Enter still toggles the selected run. Use ↑ and ↓ to move between visible headings and chats.
+On Agents and Runs, each chat, run and repo heading shows its row number in
+brackets after its name, as in `car-clf (3)`. Type the number, then `G` or
+`gg`, to select that row: `3G` selects `car-clf (3)`. A number alone selects
+nothing. The grey number after it counts the rows from the selected one:
+type it, then `j` or `k`. Cards, seats and failures count as rows and show no number, so the
+numbers skip over them. A run or repo heading shows its number after its
+card or chat count, as in `cat-herdr · 4 chats (1)`. In a narrow pane the
+numbers give way when that lets a name fit whole.
+Enter toggles the selected run. Use ↑ and ↓ to move between visible headings and chats.
 On a heading, Enter toggles it, ← collapses it, and → expands it or selects
 its first chat if it is already expanded. On a chat, ← closes an open preview
 or returns to the heading. Linked worktrees share a heading with their main
@@ -154,6 +171,63 @@ then `,` for Settings and change **Agents view** or **Runs view** under
 
 The selected row says, dimmed, what `Enter` does there: `↵ jump`, `↵ tmux`,
 `↵ cards`, `↵ fold` or `↵ open`.
+
+### Follow chat activity
+
+Agents starts with the latest prompt and newest reply under the selected chat
+only. They follow the selection. Press **`c`** to show recent messages
+under all working and idle agents. Press it again to return to the previous
+view. The heading and footer show `c:chat on` beside `t:tree` or `t:flat`
+when space permits. While messages show, it reads `c:chat off`. Narrow panes
+shorten these to `c:on` and `c:off`. The selected row also shows `[c]hat` where it fits.
+This shortcut affects the whole list.
+
+Press **`→`** or `l` to open the selected chat's live tmux preview below
+the list. Press **`←`** or `h` to close it. You can use `c` before or after
+opening the preview. The flat or tree view is remembered between launches.
+Each launch starts with the selected chat's lines only.
+
+A child has a `↳` before its name. Message branches line up with status dots,
+and text starts under the chat name. Each chat shows two lines: your latest
+prompt in cyan and the newest reply under it. A prompt with no reply yet sits
+under the previous reply. Without a prompt, the latest two replies appear.
+The newest line shows the local time when space permits.
+Agents with no readable messages, folded repos, hidden chats and Autometta
+rows get no message lines.
+
+On shorter screens the runs below give up some rows, keeping at least a third,
+so every chat can show its prompt. If that is not enough, every chat shows its
+newest line, and prompts are added for the selected chat and then from the
+top. With less room it shows only the selected chat's messages,
+then just the list. Message lines are never selection or click targets.
+The detail keeps the model, usage and age and omits a saved turn already
+shown in full above.
+
+#### Optional Activity views
+
+| Key | Action |
+| --- | --- |
+| `V` | Cycle through the selected chat only, the shared feed, working chats only, and off. When chat lines are on, advance from the view `c` covered. |
+| `P` | Pause the shared feed or resume at its newest message. |
+| `[` `]` | Scroll the shared feed one message older or newer. Scrolling back pauses it. |
+
+The shared feed below the detail follows listed chats in Agents order,
+including rows off screen. Its highlight follows the selection unless paused.
+A live status symbol beside the time disappears on pause or stale data.
+An empty chat gets a waiting message. A lone reply without a prompt shares
+the name row. A new prompt expands the chat to three lines below its name.
+The working-only view puts up to three replies under each working agent
+in the flat list and shows the shared feed in the repo tree.
+
+The preview temporarily hides these optional views. Closing it restores
+the view and any pause. If a background scan cannot read the pane list
+or process table, the heading says `stale` and the last good list stays visible.
+
+Cat Herdr reads existing transcripts into memory without saving a copy.
+Tool calls and automatic status markers stay out of the activity display.
+Anyone looking at the screen can read prompts and replies. To hide the
+preview and activity, close the preview with `←`, turn off chat lines with
+`c` if enabled and cycle `V` to off if needed.
 
 Chats without a tmux pane appear once a status feed reports them (see
 [Optional integrations](#optional-integrations)). Selecting one shows its
@@ -181,7 +255,7 @@ To rebuild a whole session, select its heading in a save and press **`R`**. Revi
 
 To restore a **whole save** from the page, select it, or any session, chat or shell row under it, and press **`a`**. The review lists exactly what `cat-herdr restore --all -n` prints for that save and changes nothing; Up, Down, `PgUp`, `PgDn`, `g` and `G` scroll it. Press `Esc` to cancel or `y` to restore every session of the save that is not in tmux, as `cat-herdr restore --all` does. Unlike `r` and `R`, this starts the programs listed under `[restore.programs]`. If the save has gone or changed, or the review would now read differently, nothing is built; press `a` again to review it. The page then shows the count, such as `Restored 2 sessions · 1 skipped`, with `· ? explains` when a session failed. On a day row or `Recent transcripts`, `a` asks you to select a save.
 
-`r` asks first and opens nothing until you press `y`; a session or a save reopens every chat under it that is in the `open` state. Each chat row gives a state: `open` will reopen, `running` is already open in tmux and is left alone, `no folder` means its folder is gone, and `no claude` or `no codex` means that program is not on the `PATH`. A chat saved twice is opened once: the later copy is `dropped`, its row ends `same chat as` and the name of the chat that opens, and `cat-herdr restore` and `restore -n` print the same line. When a saved chat can open, the main list's footer says `s:restore` with the number.
+`r` asks first and opens nothing until you press `y`; a session or a save reopens every chat under it that is in the `open` state. Each chat row gives a state: `open` will reopen, `running` is already open in tmux and is left alone, `no folder` means its folder is gone, and `no claude` or `no codex` means that program is not on the `PATH`. A chat saved twice is opened once: the later copy is `dropped`, its row ends `same chat as` and the name of the chat that opens, and `cat-herdr restore` and `restore -n` print the same line. When a saved chat can open, the keys under the main list say `s:restore` with the number.
 
 A restored chat reopens with the model, effort and flags it was running with. Cat Herdr adds no permission flags or other defaults of its own, so a chat never reopens with more permission than it had. If you want other flags, start your chats through your own launcher and have Cat Herdr reopen them through it: chats your launcher marked with `@cat-herdr-launcher`, whose key you list under `[restore.launchers]`, reopen through your launcher command. Setting this up is optional; see [Reopening chats through your own launcher](docs/ai-configuration.md#reopening-chats-through-your-own-launcher).
 
@@ -286,10 +360,18 @@ gives the format.
 
 ### Chat rows
 
-Agents shows the observed Claude or Codex model and effort when available. As
-the pane narrows, the Enter hint and token total give way first, then the model
-can shorten to its family and effort, and the context figure can give way.
-The selected chat's detail shows the full model and recorded usage.
+A chat's name is green when a terminal is attached to its tmux session and orange
+when none is. A child chat without its own pane takes its parent's colour.
+
+Agents shows the observed Claude or Codex model and effort when available.
+If the Claude status line supplies no model, Cat Herdr reads the model and
+effort from the latest complete assistant turn with a known model in that
+chat’s transcript. As the pane narrows, the token total gives way first, then the model can shorten
+to its family and effort, and the context figure can give way. On the selected
+chat the Enter hint takes the place of its tokens, then its status, then its
+model, so it stays in view. The selected chat’s provider, age, branch, model and token figures share
+one line. Narrow panes shorten the figures or omit fields to keep the feed
+and preview in place. “Fresh” counts uncached tokens.
 
 ### Manage sessions
 
@@ -324,6 +406,7 @@ its Help leave them out.
 | `o` | Open Notices from Autometta. Press `o` in Notices to return to Agents. |
 | `Enter` on a run | Toggle its cards beneath it. `←` or `h` folds the cards onto the run. In the tree, `→` or `l` opens the cards, and `←` on a folded run returns to its repo heading. |
 | `Enter`, `←`, `→` on a Runs repo heading | Enter toggles the repo. Left folds it. Right opens it or selects its first run if already open. |
+| `←` or `h` on a card or seat row | `← fold run` hides the run’s cards and selects its heading. The run keeps going. |
 | `Enter` on a card | Open the full card. Page with `PgUp`, `PgDn`, `Space`, `Ctrl-u`, `Ctrl-d`, `g` and `G`. |
 | `v` on a card | Open the card read-only in nvim or vim, when either is installed. |
 | `Enter`, `→` on a halt or alert | Show its detail below the list. `PgUp` and `PgDn` scroll it. `Esc` or `b` closes it and keeps the selection. Failures on Agents lists repo-wide halts from the past 72 hours. Find a card failure in its run's cards on Agents or Runs, or in Alerts. |
@@ -380,13 +463,13 @@ Stock tmux return keys apply inside the dashboard's own panes: prefix then
 session, prefix then `l` for the last window, prefix then `;` for the last
 pane. Check your own bindings with `tmux list-keys -T prefix`.
 
-By default, inside tmux 3.2 or later, `Enter` or a click on a chat, `Enter` in Manage
+By default, inside tmux 3.2 or later, `Enter` on a chat, `Enter` in Manage
 sessions (`m`) and `y` on a reopened chat open the session in a popup over
 the dashboard. Prefix then `d` closes the popup, and the dashboard is on the
 page and row you left. A chat in the dashboard's own tmux session is switched to
 instead, as is every chat on an older tmux. Set `jump = "split"` under
-`[tmux]` to open live agents in a pane beside the dashboard with Enter or
-a click; `n` then opens the popup. A chat in the same tmux session still opens in its original pane.
+`[tmux]` to open live agents in a pane beside the dashboard with Enter;
+`n` then opens the popup. A chat in the same tmux session still opens in its original pane.
 To switch every time, set `jump = "switch"`. See
 [the configuration guide](docs/ai-configuration.md).
 

@@ -13,7 +13,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 from . import config, native
 from .als_runs import EFFORT_TAGS
@@ -538,7 +538,7 @@ class Save(NamedTuple):
     chats: list
     not_saved: list
     windows: list
-    inventory: dict | None
+    inventory: Optional[dict]
 
 
 def save_chats(rows, records, *, automatic_plan=None):
@@ -1740,18 +1740,20 @@ def typed_prompt(provider, line):
     return "", False
 
 
-def lines_from_end(stream):
-    """The lines of a file open in binary, last first. Each read doubles, so one long line is not read over and over."""
-    position, block, rest = stream.seek(0, os.SEEK_END), ARCHIVE_TAIL_BLOCK, b""
-    while position:
-        size = min(block, position)
+def lines_from_end(stream, *, start=0, end=None):
+    """Read binary lines backwards, dropping a possibly cut first line in a bounded range."""
+    position = stream.seek(0, os.SEEK_END) if end is None else end
+    block, rest = ARCHIVE_TAIL_BLOCK, b""
+    while position > start:
+        size = min(block, position - start)
         position -= size
         stream.seek(position)
         lines = (stream.read(size) + rest).split(b"\n")
         rest = lines.pop(0)
         yield from reversed(lines)
         block *= 2
-    yield rest
+    if not start:
+        yield rest
 
 
 def last_message_epoch(provider, path):
@@ -1766,6 +1768,21 @@ def last_message_epoch(provider, path):
     except OSError:
         pass
     return None
+
+
+def latest_title(path):
+    """The last custom title in the end of a Claude transcript, which repeats it as it grows, or ""."""
+    try:
+        with open(path, "rb") as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 4 * ARCHIVE_TAIL_BLOCK))
+            for raw in reversed(stream.read().split(b"\n")):
+                if b"customTitle" in raw:
+                    title = transcript_line(raw).get("customTitle")
+                    if isinstance(title, str) and title:
+                        return title
+    except OSError:
+        pass
+    return ""
 
 
 def title_and_prompt(provider, path):
@@ -1987,7 +2004,7 @@ def layout_geometry(layout, count):
 
 class LayoutPane(NamedTuple):
     folder: str
-    chat: dict | None
+    chat: Optional[dict]
     program: tuple = ()
 
 
@@ -2103,7 +2120,7 @@ class Placement(NamedTuple):
     name: str
     server: str
     session: str
-    launcher: tuple | None
+    launcher: Optional[tuple]
     folder: tuple
     program: tuple
 
@@ -2703,14 +2720,14 @@ def restore_all_command(data, dry_run, pane):
 
 class LayoutRequest(NamedTuple):
     dry_run: bool
-    source: str | None
+    source: Optional[str]
     name: str
     programs: bool = False
 
 
 class AllRequest(NamedTuple):
     dry_run: bool
-    source: str | None
+    source: Optional[str]
 
 
 def restore_options(args):

@@ -58,6 +58,13 @@ OPTIONS
   --version     print the installed version
   -h, --help    show this help
 
+AGENTS KEYS
+  t             switch between the flat list and the repo tree
+  c             toggle recent messages under each agent in either view
+  Right / l     open the selected chat's live tmux preview below the list
+  Left / h      close the preview without changing the message lines
+  ?             show help for the current page
+
 To show Claude's remaining context, use the shipped claude-statusline.sh
 (requires jq and git). In a custom script with the input JSON in $input, add:
   printf '%s\\n' "$input" | cat-herdr statusline claude >/dev/null 2>&1 || true

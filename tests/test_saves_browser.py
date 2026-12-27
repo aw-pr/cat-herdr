@@ -15,11 +15,11 @@ from unittest.mock import Mock, patch
 
 if __package__:
     from . import _isolated_environment
-    from .test_als_dashboard import chosen, painted
+    from .test_als_dashboard import chosen, footer_of, painted
     from .test_saved import Tmux
 else:
     import _isolated_environment
-    from test_als_dashboard import chosen, painted
+    from test_als_dashboard import chosen, footer_of, painted
     from test_saved import Tmux
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -327,8 +327,9 @@ class SavedChatsPageTests(SavesCase):
             with self.subTest(pane=pane.__name__):
                 before = self.files()
                 first, after_s, after_r = self.play(pane, [ord("S"), ord("R")], rows, records)
-                self.assertIn("s:restore 2", first[SIZE[0] - 1])
-                self.assertLess(first[SIZE[0] - 1].index("s:restore 2"), first[SIZE[0] - 1].index("? Help"))
+                keys = footer_of(first)
+                self.assertIn("s:restore 2", keys)
+                self.assertLess(keys.index("s:restore 2"), keys.index("? Help"))
                 self.assertEqual((after_s, after_r), (first, first))
                 self.assertEqual(self.files(), before)
                 self.assertEqual(self.tmux.changes(), [])

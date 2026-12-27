@@ -219,10 +219,14 @@ restore uses save N from this list.
 .BR \-h ", " \-\-help
 Print the built-in help, which carries the same common commands as this page.
 .SH DASHBOARD KEYS
+On Agents and Runs the main keys sit right under the list, under the
+Autometta section when it shows, with the selected row's detail and the
+live preview below them. Messages show on the pane's last line.
+A chat's name is green when a terminal is attached to its tmux session
+and orange when none is.
 .TP
 .BR "Up, Down, k, j"
-Move the selection. On flat Agents, the first Down or j on the top row
-opens the live preview when it fits.
+Move the selection without opening the live preview. Right or l opens it.
 .TP
 .B u
 On Agents, show or hide chats without a tmux pane.
@@ -248,6 +252,10 @@ or
 .I ~/.local/state/cat-herdr/
 when that variable is unset.
 .TP
+.B c
+On Agents, show or hide recent messages under each working or idle agent.
+This works in the flat list and repo tree, with or without a live preview.
+.TP
 .B r
 Open Runs for live and finished runs. In Runs, return to Agents.
 .TP
@@ -264,7 +272,7 @@ the dashboard's own tmux session is switched to instead, as is every chat on
 an older tmux. To switch every time, set jump = "switch" under [tmux] in the
 settings file.
 Set jump = "split" under [tmux] to open live agents in a new pane beside
-the dashboard with Enter or a click. Within the same session, Enter jumps
+the dashboard with Enter. Within the same session, Enter jumps
 to the original pane. In that mode n opens the popup instead.
 Toggle a repo heading or a run's cards, open the selected card, or show
 the detail for a selected halt or alert.
@@ -277,8 +285,11 @@ previous page.
 Quit the dashboard.
 .TP
 .BR "Right, l, Left, h"
-On a chat, show or hide the preview. On Runs, Left or h folds cards onto
-their run. In the Runs tree, Left on a folded run selects its repo.
+On a chat, Right or l opens the live tmux preview below the list.
+Left or h closes just the preview. Neither changes the chat lines.
+In the tree, Left again selects the repo heading.
+On Agents and Runs, Left or h on a card or seat row hides the run's cards
+and selects its heading. In the Runs tree, Left on a folded run selects its repo.
 Right opens a run's cards. On a repo heading, Left folds it and Right
 opens it or selects its first run if already open.
 .TP
@@ -315,17 +326,63 @@ The header shortens as the pane narrows.
 .BR "?, s, ,"
 Press ? for the current page's Help. In Help, s opens Hook Setup and
 a comma opens Settings.
+.SS Chat activity
+Agents starts with a compact list. Press c to show recent messages under
+all agents and c again to return to the previous view. Use c before or after
+opening the live preview. Chat lines start hidden on every launch.
+.PP
+The heading and footer show c:chat beside t:tree or t:flat when space permits.
+The active hint reads c:chat on or c:on. The selected row shows [c]hat where
+it fits. The shortcut affects the whole list.
+.PP
+A return arrow marks child chats. Message branches line up with the status
+dots and text with the provider names. The cyan prompt moves up as replies
+arrive, then stays above the latest two replies. Without a prompt, up to three
+replies appear. The newest line shows local time when space permits.
+Folded repos, hidden chats, agents without messages and Autometta rows
+get no chat lines.
+.PP
+Short panes show one update per agent and expand the selected chat.
+With less room, only the selected chat gets messages, then the list
+alone remains. Message lines cannot be selected or clicked.
+The detail keeps model, usage and age and omits a saved turn already
+shown in full above.
+.TP
+.B V
+Cycle through the optional shared feed, working chats only, and off.
+When chat lines are on, advance from the view c covered.
+.TP
+.B P
+Pause the shared feed or resume at the newest message.
+.TP
+.BR "[, ]"
+Scroll the shared feed one message older or newer. Scrolling back pauses it.
+.PP
+The shared feed below the detail follows listed chats in Agents order,
+including those off screen. Its highlight follows the selection unless paused.
+A live status symbol beside the time disappears on pause or stale data.
+A new chat shows a waiting message. A lone reply without a prompt shares
+the name row. A new prompt expands the chat to three lines below its name.
+The working-only view shows up to three replies under each working chat in
+the flat list and the shared feed in the repo tree.
+The preview temporarily hides these optional views. Closing it restores
+the view and any pause.
+.PP
+Cat Herdr reads transcripts into memory without saving a copy. Tool calls
+and automatic status markers stay out of the activity display.
+Anyone watching the screen can read prompts and replies. To hide preview
+and activity, close the preview with Left, turn off chat lines with c if
+enabled and cycle V to off if needed.
 .SS List navigation
 Type a count before a move to repeat it. For example, 3j or 3 then Down
-moves three rows. On Agents and Runs, 1 through 9 jump to a labelled
-heading, 0 selects node ten, and 10g selects node ten. A run shortcut
-selects and expands the run. Repeat it to fold the cards. Flat Agents
-numbers its first chat via the Agents heading, then live runs. Tree view
-numbers repo headings, then live runs. Runs numbers runs in flat view
-and repo headings in tree view.
+moves three rows. On Agents and Runs, each chat, run and repo heading
+shows its row number in brackets after its name, as in car-clf (3).
+A number alone selects nothing. Cards, seats and failures count as rows
+and show no number, so the numbers skip over them. The grey number
+after it counts the rows from the selected one: type it, then j or k.
 .TP
 .BR "g, G"
-Go to the first or last row. Use 10G or 10gg for row ten.
+Go to the first or last row. Use 10G or 10gg for the row numbered (10).
 .TP
 .BR "H, M, L"
 Go to the top, middle or bottom row on screen.
@@ -337,9 +394,12 @@ Move half a screen up or down.
 Move a whole screen up or down.
 .SS Pane width and models
 The Agents list shows the observed model and effort where available.
-As the pane narrows, the Enter hint and token total give way first.
+As the pane narrows, the token total gives way first.
+On the selected chat the Enter hint takes the place of its tokens,
+then its status, then its model.
 The model can then shorten to its family and effort, and the context
-figure can give way. The selected chat's detail shows full values.
+figure can give way. The selected chat's metadata occupies one line.
+Narrow panes shorten or omit fields. Fresh means uncached tokens.
 Run and card rows can shorten model labels too. Card accounting columns
 give way before model columns. If only one seat fits, the active one
 takes priority. Card detail shows the full models and accounting.
