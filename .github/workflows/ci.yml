@@ -40,16 +40,14 @@ jobs:
       - name: Rehearse the release (clean build, then installed-package smoke)
         run: bash scripts/rehearse-release.sh "${{ runner.temp }}/dist"
       # The tests above need Python 3.11, so check the oldest supported version by itself.
-      - uses: actions/setup-python@v5
-        if: runner.os == 'Linux'
-        with:
-          python-version: "3.9"
+      # setup-python has no 3.9 for current runners, so uv supplies it.
       - name: Import every module on the oldest supported Python
-        if: runner.os == 'Linux'
         run: |
-          python -m pip install "${{ runner.temp }}"/dist/*.whl
-          cd "${{ runner.temp }}"
-          python - <<'PY'
+          python -m pip install uv
+          uv venv --python 3.9 "$RUNNER_TEMP/oldest"
+          uv pip install --python "$RUNNER_TEMP/oldest" "$RUNNER_TEMP"/dist/*.whl
+          cd "$RUNNER_TEMP"
+          oldest/bin/python - <<'PY'
           import importlib, pkgutil, sys
           import cat_herdr
           assert sys.version_info[:2] == (3, 9), sys.version
@@ -57,5 +55,5 @@ jobs:
               if module.name != "__main__":
                   importlib.import_module("cat_herdr." + module.name)
           PY
-          cat-herdr --version
-          cat-herdr config --check
+          oldest/bin/cat-herdr --version
+          oldest/bin/cat-herdr config --check
