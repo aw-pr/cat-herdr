@@ -4575,6 +4575,41 @@ class ListSpaceTests(unittest.TestCase):
                 self.assertTrue(frame["lines"][y].endswith("│ ↑ 2 ↓ 2 more"), frame["lines"][y])
                 self.assertEqual(styles(frame, y, 4), (curses.A_BOLD, 0))
 
+    def test_run_rows_keep_their_status_and_count_beside_the_number_at_every_width(self):
+        models = (("worker", "Fable 5.2", 12.0, True), ("verifier", "GPT-6.1 Sol", None, False))
+        live = [dict(key=f"live{i}", name=f"live{i}", status="worker", section="runs") for i in range(2)]
+        done = [dict(key="done", name="done", status="run_done", section="finished")]
+        rows = live + done
+        records = {"live0": dict(repo="/harbour", run_id="live0", source="codex", models=models, card_ids=("55-name-runs",)),
+                   "live1": dict(repo="/orchard", run_id="live1", source="cc", models=models, card_ids=("1-a", "2-b")),
+                   "done": dict(repo="/quarry", run_id="done", source="cc", done=3, total=3, card_ids=("1-a", "2-b", "3-c"))}
+        for pane in PANES:
+            for page in ("agents", "runs"):
+                pages = dict(agents=[], runs=live, finished=done, alerts=[], failures=[])
+                for width in range(30, 131):
+                    for selected in range(3):
+                        with self.subTest(module=pane.__name__, page=page, width=width, selected=selected):
+                            frame = list_frame(pane, rows, selected, pages, (30, width), page, records)
+                            line = {i: frame["lines"][y] for y, i in frame["hits"].items()}
+                            for i, word in enumerate(("worker", "worker", "done")):
+                                self.assertRegex(line[i], rf"\({i + 1}\)(?: \d)?\s+{word}(?:\s|$)")
+                            # From 64 cells the run's figures come first, and the count returns once both fit.
+                            if width in (58, 60, 62) or width >= 72:
+                                self.assertIn("3 of 3", line[2])
+
+    def test_a_run_in_the_tree_sits_under_its_repo_heading(self):
+        heading = dict(key="repo", name="harbour", section="repo_group", folder="/harbour", folded=False, run_count=1)
+        run = dict(key="done", name="3 cards", status="run_done", section="finished")
+        records = dict(done=dict(repo="/harbour", run_id="done", done=3, total=3))
+        pages = dict(agents=[], runs=[], finished=[run], alerts=[], failures=[], runs_tree=True)
+        for pane in PANES:
+            for width in (40, 80, 140):
+                with self.subTest(module=pane.__name__, width=width):
+                    lines = list_frame(pane, [heading, run], 0, pages, (30, width), "runs", records)["lines"]
+                    top = next(line for line in lines.values() if "harbour" in line)
+                    child = next(line for line in lines.values() if "3 cards" in line)
+                    self.assertEqual(child.index("✓"), top.index("▾") + 2)
+
     def test_finished_edge_reserves_a_marker_field_and_omits_a_whole_figure_when_needed(self):
         rows = [dict(key=f"done{i}", name=f"done{i}", status="run_done", section="finished")
                 for i in range(14)]
@@ -4582,7 +4617,7 @@ class ListSpaceTests(unittest.TestCase):
                                     done=1, total=1, figures=(42000, 50)) for row in rows}
         pages = dict(agents=[], runs=[], finished=rows, alerts=[], failures=[])
         for pane in PANES:
-            for width, figures in ((100, r"50%\s+42k"), (72, r"42k")):
+            for width, figures in ((100, r"50%\s+42k"), (63, r"42k")):
                 with self.subTest(module=pane.__name__, width=width):
                     frame = list_frame(pane, rows, 0, pages, (16, width), "runs", records)
                     edge = max(frame["hits"])

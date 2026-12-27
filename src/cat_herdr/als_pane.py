@@ -427,7 +427,7 @@ AGENTS_HELP = (
              "child moves to the top level with its own children."),
         ("", "Live runs open with their cards showing. A finished run stays here, folded, for 6 hours; "
              "Runs lists every run."),
-        ("", "Flat view numbers the Agents heading, tree view the repo headings; runs follow."),
+        ("", "Every chat, run and repo heading shows its row number after its name."),
         ("", "Failures lists repo-wide halts from the past 3 days. A failed card is in its run's cards, on Runs or Alerts."),
         ("", "A run row ends with its worker and verifier models. The one at work is blue, with the share of "
              "its token estimate spent so far."),
@@ -488,7 +488,7 @@ RUNS_HELP = (
         ("", "A finished run gives its outcome, cards done, finish time, duration, percentage of "
              "estimate and tokens. A narrow row drops duration, then finish time, then cards done."),
         ("", "The detail below shows the selected run's full figures. — means no spend receipt yet."),
-        ("", "Flat view numbers runs. Tree view numbers repo headings."),
+        ("", "Every run and repo heading shows its row number after its name."),
     )),
 )
 HELP_TITLES = {"sessions": "Manage Sessions", "saves": "Saved chats", "seat": "Seat activity"}
@@ -2669,7 +2669,8 @@ def paint_subscription_header(put, usage, width, palette):
 def status_column(rows, name_x, width, age_room=0, *, name_field="name"):
     if width < 17:
         return None
-    anchor = min(name_x + 36, width - 8)
+    # Wide panes leave room for the selected row's hints; narrow ones keep it for a run's figures.
+    anchor = min(name_x + max(28, min(36, width - 44)), width - 8)
     longest_name = longest_label = 0
     for row in rows:
         label = STATES.get(row["status"], UNKNOWN)[0]
@@ -3942,7 +3943,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         indent = chat_name_x - name_x if section == "agents" else run_indent
         source = records.get(rows[i]["key"], {}).get("source") or ""
         if section in ("runs", "finished"):
-            return 2, 0, "", 4
+            return 2 + indent, 0, "", 4 + indent
         if section == "agents":
             return 2 + indent, 0, "", 4 + indent
         return list_row_gutter(indent, name_x, width, source)
@@ -4140,9 +4141,18 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         name = name_layout(printable(shown), name_room - len(tag))
         run_segments = []
         if section == "runs" and label_x is not None:
-            name_end = row_name_x + sum(map(cell_width, name))
-            label_x, run_segments = run_row_models(record.get("models") or (), palette, muted,
-                                                   name_end, label_x, len(label), right_edge)
+            def fit_models(text, provider_cells):
+                end = row_name_x + sum(map(cell_width, text)) + provider_cells + len(tag)
+                return run_row_models(record.get("models") or (), palette, muted, end, label_x, len(label), right_edge)
+
+            placed = fit_models(name, suffix if run_provider else 0)
+            if run_provider:
+                # As on a chat row, the provider goes before a model does.
+                whole = name_layout(printable(shown), name_room + suffix - len(tag))
+                alone = fit_models(whole, 0)
+                if model_span(alone[1]) > model_span(placed[1]):
+                    placed, name, run_provider = alone, whole, ""
+            label_x, run_segments = placed
         note = run_suffix = ""
         note_offset = len("halted") + 2
         suffix_x = row_name_x + sum(map(cell_width, name))
