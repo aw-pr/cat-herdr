@@ -4201,6 +4201,85 @@ class PopupJumpTests(unittest.TestCase):
                 self.assertIs(manage.call_args.kwargs["settings"], settings)
                 reopen.assert_called_once_with(("codex", "chat"), records["loose"], settings)
 
+    def zoom(self, tmux, flags, settings=packaged_pane.Settings()):
+        """Run a zoom where tmux reports each of `flags` in turn as the window's zoom state."""
+        answers = iter(flags)
+
+        def run(argv, **options):
+            if argv[-1] == "#{window_zoomed_flag}":
+                return subprocess.CompletedProcess(argv, 0, next(answers) + "\n", "")
+            return tmux(argv, **options)
+
+        with patch.object(subprocess, "run", run):
+            message = packaged_pane.zoom_session(self.ROW, settings)
+        self.assertEqual(list(answers), [], "zoom state read fewer times than expected")
+        return message
+
+    SELECT = [[*AGENTS, "select-window", "-t", "%7"], [*AGENTS, "select-pane", "-Z", "-t", "%7"]]
+    TOGGLE = [*AGENTS, "resize-pane", "-Z", "-t", "%7"]
+
+    def full_popup(self):
+        return popup_argv(self.AGENTS, f"env -u TMUX -u TMUX_PANE {' '.join(self.AGENTS)} attach-session -t %7",
+                          ["-w", "100%", "-h", "100%", "-x", "0", "-y", "0"],
+                          ["-B", "-s", "fg=terminal,bg=terminal"])
+
+    def test_zoom_covers_the_client_and_undoes_only_its_own_zoom(self):
+        cases = {"was not zoomed": (("0", "1"), [self.TOGGLE], [self.TOGGLE]),
+                 "unzoomed by hand": (("0", "0"), [self.TOGGLE], []),
+                 "already zoomed": (("1",), [], [])}
+        for name, (flags, before, after) in cases.items():
+            tmux = RecordingTmux()
+            with self.subTest(case=name):
+                self.assertEqual(self.zoom(tmux, flags), "")
+                self.assertEqual(tmux.changes(), [*self.SELECT, *before, self.full_popup(), *after])
+
+    def test_zoom_is_undone_when_the_popup_fails(self):
+        tmux = RecordingTmux(failing=("display-popup",))
+        self.assertEqual(self.zoom(tmux, ("0", "1")), "Could not open tmux popup")
+        self.assertEqual(tmux.changes()[-1], self.TOGGLE)
+
+    def test_zoom_switches_and_stays_zoomed_where_a_popup_cannot_open(self):
+        cases = {"own session": (RecordingTmux(sessions={"%9": "$1", "%7": "$1"}), packaged_pane.Settings()),
+                 "by setting": (RecordingTmux(), packaged_pane.Settings(tmux_jump="switch")),
+                 "old tmux": (RecordingTmux(version="tmux 3.1"), packaged_pane.Settings())}
+        for name, (tmux, settings) in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual(self.zoom(tmux, ("0",), settings), "")
+                self.assertEqual(tmux.changes(), [*self.SELECT, self.TOGGLE, self.SWITCH])
+
+    def test_zoom_outside_tmux_attaches_then_undoes_the_zoom(self):
+        tmux = RecordingTmux()
+        with patch.dict(os.environ, TMUX_PANE="", TMUX=""), patch.object(curses, "def_prog_mode"), \
+             patch.object(curses, "endwin"), patch.object(curses, "reset_prog_mode"), patch.object(curses, "doupdate"):
+            self.assertEqual(self.zoom(tmux, ("0", "1")), "")
+        self.assertEqual(tmux.changes(), [*self.SELECT, self.TOGGLE, [*self.AGENTS, "attach-session", "-t", "%7"],
+                                          self.TOGGLE])
+
+    def test_zoom_without_a_live_pane_or_client_changes_nothing(self):
+        self.assertEqual(packaged_pane.zoom_session({"key": "loose"}), "No live tmux pane for this session")
+        tmux = RecordingTmux(clients="")
+        self.assertEqual(self.zoom(tmux, ()), "Attach to this pane to zoom")
+        self.assertEqual(tmux.changes(), [])
+
+    def test_z_zooms_the_selected_agent_in_every_jump_mode(self):
+        pages = dict(agents=[dict(self.ROW, status="working")], runs=[], alerts=[], failures=[])
+        for pane, jump in itertools.product(PANES, ("popup", "switch", "split")):
+            screen = Mock()
+            screen.getmaxyx.return_value = (24, 100)
+            screen.getch.side_effect = [ord("z"), ord("q")]
+            settings = pane.Settings(autometta=False, tmux_jump=jump)
+            with self.subTest(module=pane.__name__, jump=jump), patch.object(pane.curses, "curs_set"), \
+                 patch.object(pane.curses, "mousemask"), patch.object(pane.curses, "has_colors", return_value=False), \
+                 patch.object(pane, "dashboard_snapshot", return_value=(pages, {"alpha": dict(source="codex")}, "")), \
+                 patch.object(pane, "tmux_sessions", return_value=({}, set())), \
+                 patch.object(pane, "paint_window", return_value={}), \
+                 patch.object(pane, "split_session") as split, patch.object(pane, "focus_session") as focus, \
+                 patch.object(pane, "zoom_session", return_value="") as zoom:
+                pane.run(screen, settings)
+                zoom.assert_called_once_with(pages["agents"][0], settings)
+                split.assert_not_called()
+                focus.assert_not_called()
+
     def test_help_says_how_a_jump_opens_and_how_to_switch_instead(self):
         for pane in PANES:
             for page in ("agents", "sessions"):
@@ -4387,7 +4466,7 @@ class FooterHintTests(unittest.TestCase):
                 self.assertIn(short["footer_y"] - 1, short["hits"])
                 tall = list_frame(pane, rows, 0, pages, (30, 78), no_tmux_hint="u:no tmux 15")
                 self.assertEqual(tall["footer"], short["footer"])
-                self.assertEqual(footer_rows(tall), ["↑↓ move  Shift+N:attach all  s:saved chats  3G row 3", short["footer"]])
+                self.assertEqual(footer_rows(tall), ["↑↓ move  z:zoom  Shift+N:attach all  s:saved chats  3G row 3", short["footer"]])
 
     def test_restore_leads_the_footer_at_every_width(self):
         rows = chat_rows(1, ())

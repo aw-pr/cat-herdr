@@ -297,6 +297,13 @@ opens it or selects its first run if already open.
 Open a chat in a new split beside the dashboard. With jump = "split"
 under [tmux], n opens the popup instead, the way Enter does by default.
 .TP
+.B z
+Zoom a chat to fill the whole terminal, hiding the other panes in its window.
+Press the tmux prefix then d to return to the dashboard, which undoes the zoom.
+Other clients on that window see the zoom too. A chat in the dashboard's own
+tmux session, or any chat with jump = "switch", is switched to and stays zoomed;
+press the prefix then z to undo it.
+.TP
 .B N
 Press Shift+N to open the picker with every live tmux agent selected.
 The heading shows tile and window counts and the destination session.

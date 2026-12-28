@@ -378,6 +378,7 @@ AGENTS_HELP = (
         ("→ l", "show chat detail in the live tmux preview"),
         ("← h", "close the live preview without changing the chat lines. In the tree, press again for the repo heading"),
         ("n", "open the chat in a new split beside the dashboard, or in a popup when jump is split"),
+        ("z", "zoom the chat to fill the terminal. Prefix then d returns here and undoes the zoom"),
         ("Shift+N", "attach all live agents in tiles with Enter. To pick a few, clear with a, mark with Space, then Enter"),
         ("", "Up to six sessions per window. Agents in the same session share a tile. Esc cancels."),
         ("", "Use the outer tmux prefix then n or p for the next or previous window, or w to choose."),
@@ -746,6 +747,14 @@ def tmux_has_popups(version=None):
 POPUP_INSET = (2, 1)
 
 
+def full_popup_shape(version):
+    """display-popup flags that cover the whole client; tmux 3.3 added borderless and styled popups."""
+    shape = ["-w", "100%", "-h", "100%", "-x", "0", "-y", "0"]
+    if version >= (3, 3):
+        shape += ["-B", "-s", "fg=terminal,bg=terminal"]
+    return shape
+
+
 def popup_shape(tmux, caller, version):
     """display-popup flags that lay the popup over the caller's pane, inset a little from its top left.
 
@@ -784,7 +793,7 @@ def own_tmux():
     return ["tmux", "-S", socket] if socket else None
 
 
-def popup_jump(settings, target, *, tmux=None, tty=None, select=False, fresh=False):
+def popup_jump(settings, target, *, tmux=None, tty=None, select=False, fresh=False, full=False):
     """Show target in a tmux popup over the caller's own client and wait until it closes.
 
     Returns the status-line message, "" after a clean close or detach. Returns None when
@@ -793,7 +802,7 @@ def popup_jump(settings, target, *, tmux=None, tty=None, select=False, fresh=Fal
     target in the caller's own session, where a popup would mirror the dashboard or move
     its window. Without `tmux` the target is on the dashboard's own server. `select` shows
     a target pane in its own session first; `fresh` marks a session just created, which
-    cannot be the caller's.
+    cannot be the caller's. `full` covers the whole client instead of the caller's pane.
     """
     caller = os.environ.get("TMUX_PANE")
     if not caller or settings.tmux_jump == "switch":
@@ -815,7 +824,8 @@ def popup_jump(settings, target, *, tmux=None, tty=None, select=False, fresh=Fal
             if subprocess.run([*tmux, step, "-t", target], capture_output=True).returncode:
                 return None
     # Not run_in_terminal: tmux draws the popup over the dashboard, whose screen stays as it is.
-    popup = subprocess.run([*tmux, "display-popup", "-c", tty, "-E", *popup_shape(tmux, caller, version),
+    shape = full_popup_shape(version) if full else popup_shape(tmux, caller, version)
+    popup = subprocess.run([*tmux, "display-popup", "-c", tty, "-E", *shape,
                             shlex.join(nested_attach(tmux, target))], capture_output=True)
     return "" if popup.returncode == 0 else "Could not open tmux popup"
 
@@ -836,6 +846,47 @@ def focus_session(row, settings=Settings()):
             message = "" if result.returncode == 0 else "Could not switch tmux panes"
         return message
     return attach_here(["tmux", "-S", pane["socket"]], pane["pane"])
+
+
+def zoom_session(row, settings=Settings()):
+    """Show a chat's pane alone over the whole terminal, as tmux's own zoom does.
+
+    Zoom belongs to the window, so every client on it sees it. It is undone when the popup
+    or attached client closes, unless the window was zoomed already or was unzoomed meanwhile.
+    A switched client leaves the dashboard behind, so there the zoom stays.
+    """
+    pane = row.get("tmux")
+    if not pane:
+        return "No live tmux pane for this session"
+    tmux, target = ["tmux", "-S", pane["socket"]], pane["pane"]
+    caller = os.environ.get("TMUX_PANE")
+    tty = caller_client(tmux, caller) if caller else None
+    if caller and not tty:
+        return "Attach to this pane to zoom"
+
+    def zoomed():
+        return output(*tmux, "display-message", "-p", "-t", target, "#{window_zoomed_flag}").strip() == "1"
+
+    # -Z carries an existing zoom over to the chat's pane instead of dropping it.
+    for step in (["select-window"], ["select-pane", "-Z"]):
+        if subprocess.run([*tmux, *step, "-t", target], capture_output=True).returncode:
+            return "Tmux pane is no longer available"
+    toggle = [*tmux, "resize-pane", "-Z", "-t", target]
+    undo = not zoomed()
+    if undo:
+        subprocess.run(toggle, capture_output=True)
+    try:
+        if not caller:
+            return attach_here(tmux, target)
+        message = popup_jump(settings, target, tmux=tmux, tty=tty, full=True)
+        if message is None:
+            switched = subprocess.run([*tmux, "switch-client", "-c", tty, "-t", target], capture_output=True)
+            undo = undo and switched.returncode != 0
+            message = "Could not switch tmux panes" if switched.returncode else ""
+        return message
+    finally:
+        if undo and zoomed():
+            subprocess.run(toggle, capture_output=True)
 
 
 def run_in_terminal(argv, **options):
@@ -4812,6 +4863,7 @@ def footer_hints(page, section, row, record, pages, *, can_open, viewer, can_pre
             pane_rank = 1 if chat_hint else 0
             row_keys.append(("n:popup", pane_rank, "") if pages.get("split_agents")
                             else ("n:new pane", pane_rank, "n:pane", 4))
+            row_keys.append(("z:zoom", 5, ""))
     else:
         row_keys = []
     agents = page == "agents"
@@ -6419,7 +6471,10 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 identity = reopen_identity(records.get(keys[selected], {}))
                 if identity:
                     pending_chat = keys[selected], identity
-        elif section not in (None, "notices", "repo_group") and key in (curses.KEY_ENTER, 10, 13, ord("n")):
+        elif section not in (None, "notices", "repo_group") and key in (curses.KEY_ENTER, 10, 13, ord("n"), ord("z")):
+            if key == ord("z") and section != "agents":
+                message = "Select an agent to zoom"
+                continue
             if key == ord("n") and section != "agents":
                 message = "Select an agent to " + ("open" if settings.tmux_jump == "split" else "split")
                 continue
@@ -6428,6 +6483,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
             target = next((row for row in current[section] if row["key"] == chosen_key), None)
             if not target:
                 message = "Selection is no longer active"
+            elif key == ord("z"):
+                message = zoom_session(target, settings)
             elif section == "agents":
                 # In split mode Enter and n swap: Enter splits, n opens the usual popup.
                 if (key == ord("n")) != (settings.tmux_jump == "split"):

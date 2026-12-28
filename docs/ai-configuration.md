@@ -62,6 +62,9 @@ jump = "switch"
   Herdr creates a dashboard session first if needed. In a shared session or window it jumps to the
   original pane to avoid nesting the session inside itself. Manage Sessions
   and reopening offline chats keep their usual behaviour.
+- `z` on a live agent zooms its pane over the whole terminal in both
+  `"popup"` and `"split"`. With `"switch"` it moves your tmux client to the
+  chat and leaves it zoomed.
 
 ## Tiled agent windows
 

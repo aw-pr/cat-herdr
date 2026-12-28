@@ -127,6 +127,7 @@ could be established.
 | `→` `l` | Open the selected agent’s live tmux chat below the list. |
 | `←` `h` | Close the live chat and keep the list as it was. In the repo tree, press again to select the heading. |
 | `n` | Open the chat in a new split beside the dashboard. With `jump = "split"`, `n` opens the popup instead and the row hint shows `n popup`. |
+| `z` | Zoom the chat to fill the whole terminal, hiding the other panes in its window. Prefix then `d` returns to the dashboard and undoes the zoom. Other clients on that window see the zoom too. A chat in the dashboard's own tmux session, or any chat with `jump = "switch"`, is switched to and stays zoomed until you press prefix then `z`. |
 | `Shift+N` | Open the picker for tiled agent windows. Enter opens all live sessions. |
 | `m` | Manage tmux sessions, starting on the chat's session. |
 | `u` | Show or hide chats without a tmux pane. |

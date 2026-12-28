@@ -37,7 +37,7 @@ from src.cat_herdr.als_pane import (hold_turns, attach_hint, fold_hint, chat_act
                                     list_name, list_row_gutter, row_name_layout, model_span, nested_attach, open_chat_in_tmux, pane_attach, popup_jump, run_row_models,
                                     paint_card_row, fold_all, paint_orchestrator_row, paint_subscription_header, paint_header_spans,
                                     paint_session_rows, read_tmux_sessions, reopen_identity, run_model_details,
-                                    seat_states, session_caption, session_chats, show_settings, show_subscription_usage)
+                                    seat_states, session_caption, session_chats, show_settings, show_subscription_usage, zoom_session)
 from src.cat_herdr.native import link_parents, merge_rows, pane_hints, published_identity, snapshots
 from src.cat_herdr.usage import Usage, held, session_usage
 from src.cat_herdr.config import Settings, dashboard_settings
@@ -2788,7 +2788,10 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 identity = reopen_identity(records.get(keys[selected], {}))
                 if identity:
                     pending_chat = keys[selected], identity
-        elif section not in (None, "notices", "repo_group") and key in (curses.KEY_ENTER, 10, 13, ord("n")):
+        elif section not in (None, "notices", "repo_group") and key in (curses.KEY_ENTER, 10, 13, ord("n"), ord("z")):
+            if key == ord("z") and section != "agents":
+                message = "Select an agent to zoom"
+                continue
             if key == ord("n") and section != "agents":
                 message = "Select an agent to " + ("open" if settings.tmux_jump == "split" else "split")
                 continue
@@ -2797,6 +2800,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
             target = next((row for row in current[section] if row["key"] == chosen_key), None)
             if not target:
                 message = "Selection is no longer active"
+            elif key == ord("z"):
+                message = zoom_session(target, settings)
             elif section == "agents":
                 # In split mode Enter and n swap: Enter splits, n opens the usual popup.
                 if (key == ord("n")) != (settings.tmux_jump == "split"):
