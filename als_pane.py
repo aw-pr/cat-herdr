@@ -1490,7 +1490,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     layout = visible_rows(groups, selected, max(1, end - first - headed))
     inline = {}
     gapped = False
-    if details and (chat_view or (activity_view in ("inline", "selected") and not previewing)):
+    if details and (chat_view or selected_view or (activity_view == "inline" and not previewing)):
         reserve = ACTIVITY_DETAIL_LINES
         # Other details keep all their lines; a chat keeps its figures and a line each of its last turn.
         row = rows[selected]
@@ -1526,6 +1526,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                                      lambda i: row_page(pages, page, i, rows) == "agents",
                                      detail_limit - reserve)
         extra = sum(map(len, inline.values())) + (len(inline) if gapped else 0)
+        if previewing and selected_view and roomy:
+            # Room for the longest turn in view, so moving the selection never moves the preview.
+            extra = max(extra, min(room, spare))
         end += extra
         detail_limit -= extra
     if previewing:

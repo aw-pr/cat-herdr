@@ -219,8 +219,8 @@ the name row. A new prompt expands the chat to three lines below its name.
 The working-only view puts up to three replies under each working agent
 in the flat list and shows the shared feed in the repo tree.
 
-The preview temporarily hides these optional views. Closing it restores
-the view and any pause. If a background scan cannot read the pane list
+The preview temporarily hides these optional views, except the selected
+chat's own lines. Closing it restores the view and any pause. If a background scan cannot read the pane list
 or process table, the heading says `stale` and the last good list stays visible.
 
 Cat Herdr reads existing transcripts into memory without saving a copy.

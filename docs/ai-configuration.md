@@ -30,7 +30,7 @@ jump = "switch"
   as a selected pane and enough space are available. Use Right or `l` to open
   it and Left or `h` to hide it for the current dashboard session. The
   `c` key independently toggles recent messages under every agent. Each launch
-  starts with them under the selected chat only, and an open preview hides those.
+  starts with them under the selected chat only, with or without an open preview.
 - `integrations.cctop` defaults to `true`. Set it to `false` to skip cctop and
   keep live tmux discovery.
 - `integrations.autometta` defaults to `true`. Set it to `false` to hide Runs,

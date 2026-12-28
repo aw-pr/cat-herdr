@@ -657,9 +657,9 @@ class ChatKeyTests(unittest.TestCase):
                     plain, first, both, moved, hidden, again, closed, final = frames
                     self.assertEqual(reader.call_count, 1)
                     self.assertTrue(all("─ Activity" not in " ".join(frame) for frame in frames))
-                    self.assertEqual(len(message_lines(first)), 4 if order == "cl" else 0)
+                    self.assertEqual(len(message_lines(first)), 4 if order == "cl" else 2)
                     self.assertEqual("Live preview %0" in first, order == "lc")
-                    self.assertEqual(message_lines(hidden), [], "the preview hides the selected chat's lines")
+                    self.assertEqual(words(message_lines(hidden)), ["AskBETA", "LatestBETA"])
                     self.assertEqual(words(message_lines(plain)), ["AskALPHA", "LatestALPHA"])
                     self.assertEqual(words(message_lines(final)), ["AskBETA", "LatestBETA"])
                     self.assertIn("Live preview %1", hidden)
@@ -676,6 +676,23 @@ class ChatKeyTests(unittest.TestCase):
                     self.assertNotIn("Live preview", " ".join(closed))
                     self.assertEqual(len(message_lines(closed)), 4)
                     self.assertIn("beta", chosen(final))
+
+    def test_moving_in_preview_shows_the_selected_turn_without_moving_the_preview(self):
+        rows = [chat("alpha"), chat("beta"), chat("gamma")]
+        for i, row in enumerate(rows):
+            row["preview"] = dict(attached="1", windows={str(i): (f"%{i}", 0, 0, 80, 24)})
+        events = turn("alpha") + [step("beta", "OnlyBETA", 5)]
+        for pane in PANES:
+            for size in ((20, 80), (34, 100), (60, 160)):
+                with self.subTest(module=pane.__name__, size=size):
+                    frames, _ = self.run_keys(pane, list(map(ord, "ljjq")), rows, [events], size=size)
+                    tops = [next(y for y, line in enumerate(frame) if "Live preview" in line) for frame in frames[1:]]
+                    self.assertEqual(len(set(tops)), 1)
+                    for frame in frames[1:]:
+                        self.assertGreaterEqual(frame.index("Preview bottom") - tops[0] + 1, 6)
+                    if size[0] > 20:
+                        self.assertEqual([words(message_lines(frame)) for frame in frames[1:]],
+                                         [["AskALPHA", "LatestALPHA"], ["OnlyBETA"], []])
 
     def test_preview_survives_when_chat_lines_shrink_and_return(self):
         rows = [chat("alpha"), chat("beta")]

@@ -402,7 +402,7 @@ AGENTS_HELP = (
         ("[  ]", "scroll the shared feed one message older or newer. Scrolling back pauses it"),
         ("", "The shared feed follows all listed chats, even those off screen. Its highlight follows the "
              "selection unless paused. The working-only view shows replies in the flat list and the shared "
-             "feed in the tree. The live preview temporarily hides these V views."),
+             "feed in the tree. The live preview hides all but the selected chat's lines."),
         ("", "Anyone watching your screen can read prompts and replies. Close the preview with Left, "
              "turn off chat lines with c if enabled, and cycle V to off if needed."),
     )),
@@ -3877,7 +3877,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     layout = visible_rows(groups, selected, max(1, end - first - headed))
     inline = {}
     gapped = False
-    if details and (chat_view or (activity_view in ("inline", "selected") and not previewing)):
+    if details and (chat_view or selected_view or (activity_view == "inline" and not previewing)):
         reserve = ACTIVITY_DETAIL_LINES
         # Other details keep all their lines; a chat keeps its figures and a line each of its last turn.
         row = rows[selected]
@@ -3913,6 +3913,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                                      lambda i: row_page(pages, page, i, rows) == "agents",
                                      detail_limit - reserve)
         extra = sum(map(len, inline.values())) + (len(inline) if gapped else 0)
+        if previewing and selected_view and roomy:
+            # Room for the longest turn in view, so moving the selection never moves the preview.
+            extra = max(extra, min(room, spare))
         end += extra
         detail_limit -= extra
     if previewing:
