@@ -234,10 +234,10 @@ def reap(process):
 
 
 def claude_reset(text, now):
-    match = re.fullmatch(r"([A-Z][a-z]{2}) (\d{1,2}) at (\d{1,2})(?::(\d{2}))?(am|pm) \(([^()\s]+)\)", text)
+    match = re.fullmatch(r"([A-Z][a-z]{2}) (\d{1,2})(?:, (\d{4}))? at (\d{1,2})(?::(\d{2}))?(am|pm) \(([^()\s]+)\)", text)
     if not match:
         return None
-    month, day, hour, minute, period, zone = match.groups()
+    month, day, stated_year, hour, minute, period, zone = match.groups()
     try:
         tz = ZoneInfo(zone)
         number = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split().index(month) + 1
@@ -245,7 +245,7 @@ def claude_reset(text, now):
             return None
         hour = int(hour) % 12 + (12 if period == "pm" else 0)
         year = datetime.fromtimestamp(now, tz).year
-        for y in (year, year + 1):
+        for y in (int(stated_year),) if stated_year else (year, year + 1):
             reset = datetime(y, number, int(day), hour, int(minute or 0), tzinfo=tz).timestamp()
             if now < reset <= now + 8 * 86400:
                 return reset
