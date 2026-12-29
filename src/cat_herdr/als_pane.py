@@ -6564,4 +6564,6 @@ def run_dashboard(screen, settings, autosave, usage=None):
 def show_pane():
     # Esc means back here, so answer it without curses' default one-second wait.
     os.environ.setdefault("ESCDELAY", "25")
-    curses.wrapper(run, dashboard_settings())
+    settings = dashboard_settings()
+    with saved.dashboard_mark():
+        curses.wrapper(run, settings)

@@ -534,7 +534,10 @@ lists them, newest first.
 A save also records the windows of the tmux server, with or without a chat in
 them: each window's session, name and layout, and each pane's folder and the
 name of the program in its foreground. A pane that holds a saved chat is linked
-to it. No scrollback, command line or environment is kept.
+to it. For any other pane, a save also keeps the name of the session that a tmux
+client nested in the pane shows, and which pane ran the Cat Herdr dashboard.
+Restoring does not use these two yet. No scrollback, command line or
+environment is kept.
 .B cat-herdr save
 and
 .B S

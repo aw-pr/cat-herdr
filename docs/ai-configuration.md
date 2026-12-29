@@ -95,17 +95,23 @@ window:
   "layout": "<the window layout exactly as tmux gives it>",
   "panes": [
     {"folder": "/work/project", "command": "zsh"},
-    {"folder": "/work/project", "command": "codex", "chat": "codex:<session id>"}
+    {"folder": "/work/project", "command": "codex", "chat": "codex:<session id>"},
+    {"folder": "/work/project", "command": "tmux", "shows": "notes"},
+    {"folder": "/work/project", "command": "Python", "dashboard": true}
   ]
 }
 ```
 
 `command` is only the name of the program in the pane's foreground, and `chat` appears on a pane that holds a saved
-chat. No scrollback, command line or environment is saved. A manual save writes the windows even when no chat is
-running; the automatic save never writes a save without a chat. A window is left out when a folder or program name
-in it holds a tab or a line break. `windows` is absent when tmux cannot list its windows or when one of them lacks a
-layout, a folder or a program name, and the chats are then saved as before. Plain restore and the
-Saved chats keys `r` and `Enter` on a chat reopen chats only.
+chat. A pane without a chat may have one of two other fields. `"dashboard": true` marks the pane that ran the Cat
+Herdr dashboard. `shows` is the name of the session that a tmux client nested in the pane shows, whatever program is
+in the foreground. It is left out when the client shows the pane's own session or belongs to another tmux server,
+when two clients claim the pane's terminal, and when tmux cannot list its clients. Restoring does not use
+`dashboard` or `shows` yet. No scrollback, command line or environment is saved. A manual save writes the windows
+even when no chat is running; the automatic save never writes a save without a chat. A window is left out when a
+folder or program name in it holds a tab or a line break. `windows` is absent when tmux cannot list its windows or
+when one of them lacks a layout, a folder or a program name, and the chats are then saved as before. Plain restore
+and the Saved chats keys `r` and `Enter` on a chat reopen chats only.
 
 When a save holds one chat twice, with the same provider and session id, only the first opens. The later
 one has the state `dropped`, beside `open`, `running`, `no folder`, `no claude` and `no codex`, and

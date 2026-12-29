@@ -24,6 +24,7 @@ from .als_tmux import output
 
 MARK = "@cat-herdr-chat"
 LAUNCHER_MARK = "@cat-herdr-launcher"
+DASHBOARD_MARK = "@cat-herdr-dashboard"
 LAUNCHER_MARK_VALUE = re.compile(r"[A-Za-z0-9_]{1,16}")
 PROGRAMS = {"claude": "claude", "codex": "codex"}
 THREAD_ID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
@@ -337,7 +338,8 @@ def windows_shape(data):
         return None
     try:
         return [(window["session"], window["window"], layout_shape(window["layout"]),
-                 [(pane["folder"], pane["command"], pane.get("chat")) for pane in window["panes"]])
+                 [(pane["folder"], pane["command"], pane.get("chat"), pane.get("dashboard"), pane.get("shows"))
+                  for pane in window["panes"]])
                 for window in windows]
     except (KeyError, TypeError):
         return json.dumps(windows, sort_keys=True, default=str)
@@ -608,6 +610,47 @@ def launcher_marks():
     return marks
 
 
+@contextmanager
+def dashboard_mark():
+    """Keep this process id in a tmux option of the pane the dashboard runs in, so that a save can tell the pane.
+
+    The mark goes at the end only while it is still this one: another dashboard may have marked the pane since.
+    A mark that tmux refuses or does not answer for never stops the dashboard.
+    """
+    pane = os.environ.get("TMUX_PANE") if os.environ.get("TMUX") else ""
+    if not pane:
+        yield
+        return
+    own = str(os.getpid())
+
+    def ask(*words):
+        try:
+            done = run_tmux(*words, timeout=INVENTORY_TIMEOUT)
+        except (ValueError, subprocess.SubprocessError):
+            return ""
+        return done.stdout.strip() if done is not None and done.returncode == 0 else ""
+
+    try:
+        ask("set-option", "-p", "-t", pane, DASHBOARD_MARK, own)
+        yield
+    finally:
+        if ask("display-message", "-p", "-t", pane, "#{" + DASHBOARD_MARK + "}") == own:
+            ask("set-option", "-p", "-u", "-t", pane, DASHBOARD_MARK)
+
+
+def live_dashboard(mark):
+    """True for a dashboard mark that names a process that exists; a killed dashboard leaves its mark behind."""
+    if not re.fullmatch(r"[0-9]{1,19}", mark) or not int(mark):
+        return False
+    try:
+        os.kill(int(mark), 0)
+    except PermissionError:
+        return True
+    except (OSError, OverflowError):
+        return False
+    return True
+
+
 def row_chat(row, record, marks=None):
     """(provider, session id, Claude registry entry) for a chat in tmux; the id is "" when none is known."""
     pane = row["tmux"]
@@ -679,7 +722,7 @@ def open_file_chats(wanted):
 INVENTORY_IDS = (("session_id", r"\$\d+"), ("window_index", r"\d+"), ("window_id", r"@\d+"), ("pane_id", r"%\d+"),
                  ("pane_index", r"\d+"), ("window_panes", r"\d+"), ("pid", r"\d+"))
 INVENTORY_TEXT = ("session_name", "window_name", "window_layout", "pane_current_command", "pane_current_path",
-                  "socket_path")
+                  "socket_path", "pane_tty")
 INVENTORY_TIMEOUT = 5
 
 
@@ -696,22 +739,57 @@ def utf8_client_environment():
     return environment
 
 
+def tmux_listing(*words):
+    """What a tmux list command prints, or None when it fails or does not answer in time."""
+    try:
+        done = subprocess.run(["tmux", *words], capture_output=True, encoding="utf-8", errors="surrogateescape",
+                              timeout=INVENTORY_TIMEOUT, env=utf8_client_environment())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 and isinstance(done.stdout, str) else None
+
+
 def read_inventory():
     """Every window of the tmux server from one list-panes -a: dict(server, windows), or None when it fails.
 
     Each line is fenced by a word made for this call, so text a pane supplies cannot pass for a line of its own.
+    The dashboard mark comes after the closing fence: whatever it holds, the rest of the line can be read.
+    A valid inventory is followed by one list-clients, which gives a pane the session a nested client shows in it.
     """
     fence = secrets.token_hex(8)
     fields = [name for name, _ in INVENTORY_IDS] + list(INVENTORY_TEXT)
-    template = "\t".join([fence, *("#{" + name + "}" for name in fields), fence])
-    try:
-        done = subprocess.run(["tmux", "list-panes", "-a", "-F", template], capture_output=True, encoding="utf-8",
-                              errors="surrogateescape", timeout=INVENTORY_TIMEOUT, env=utf8_client_environment())
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-    if done.returncode != 0 or not isinstance(done.stdout, str):
-        return None
-    return parse_inventory(done.stdout, fence)
+    template = "\t".join([fence, *("#{" + name + "}" for name in fields), fence, "#{" + DASHBOARD_MARK + "}"])
+    inventory = parse_inventory(tmux_listing("list-panes", "-a", "-F", template) or "", fence)
+    if inventory:
+        shown = shown_sessions()
+        for window in inventory["windows"]:
+            for pane in window["panes"]:
+                session = shown.get(pane["tty"])
+                if session and session != window["session"]:
+                    pane["shows"] = session
+    return inventory
+
+
+def shown_sessions():
+    """{terminal: session name} for the clients of the tmux server; empty when they cannot be read."""
+    fence = secrets.token_hex(8)
+    template = "\t".join([fence, "#{client_tty}", "#{client_session}", fence])
+    return parse_clients(tmux_listing("list-clients", "-F", template) or "", fence)
+
+
+def parse_clients(text, fence):
+    """{terminal: session name} from fenced list-clients lines.
+
+    A terminal that two lines name is left out, and so is one whose line cannot be read for certain.
+    """
+    found = {}
+    for line in text.split("\n"):
+        parts = line.split("\t")
+        if parts[0] != fence or len(parts) < 2:
+            continue
+        whole = len(parts) == 4 and parts[-1] == fence and encodable(line)
+        found.setdefault(parts[1], []).append(parts[2] if whole else "")
+    return {tty: sessions[0] for tty, sessions in found.items() if tty and len(sessions) == 1 and sessions[0]}
 
 
 def encodable(text):
@@ -724,6 +802,8 @@ def encodable(text):
 
 def parse_inventory(text, fence):
     """dict(server, windows) from fenced list-panes lines, or None for an inventory that cannot be saved.
+
+    A pane whose dashboard mark, the text after the closing fence, names a live process has dashboard=True.
 
     A window with a line that cannot be read for certain, or whose lines disagree or are not all there, is
     left out whole. The inventory fails when its lines name more than one server, when no window is left, or
@@ -738,18 +818,20 @@ def parse_inventory(text, fence):
     found, doubtful, servers = {}, set(), set()
     for line in text.split("\n"):
         parts = line.split("\t")
+        parts, mark = parts[:width], "\t".join(parts[width:])
         if parts[0] != fence or not shaped(parts[1:3], INVENTORY_IDS[:2]):
             continue
         key = (parts[1], int(parts[2]))
-        if len(parts) != width or parts[-1] != fence or not shaped(parts[1:1 + ids], INVENTORY_IDS) or not encodable(line):
+        if len(parts) != width or parts[-1] != fence or not shaped(parts[1:1 + ids], INVENTORY_IDS) \
+                or not encodable("".join(parts)):
             doubtful.add(key)
             continue
         window_id, pane_id, pane_index, window_panes, pid = parts[3:1 + ids]
-        session, window, layout, command, folder, socket = parts[1 + ids:-1]
+        session, window, layout, command, folder, socket, tty = parts[1 + ids:-1]
         servers.add((socket, pid))
         found.setdefault(key, []).append(dict(
             shared=(window_id, int(window_panes), session, window, layout), id=pane_id, index=int(pane_index),
-            folder=folder, command=command.rsplit("/", 1)[-1]))
+            folder=folder, command=command.rsplit("/", 1)[-1], tty=tty, mark=mark))
     if len(servers) != 1:
         return None
     socket, pid = servers.pop()
@@ -764,7 +846,8 @@ def parse_inventory(text, fence):
             continue
         panes.sort(key=lambda pane: pane["index"])
         windows.append((session, key[1], dict(session=session, window=window, layout=layout, panes=[
-            dict(id=pane["id"], folder=pane["folder"], command=pane["command"]) for pane in panes])))
+            dict(id=pane["id"], folder=pane["folder"], command=pane["command"], tty=pane["tty"],
+                 **(dict(dashboard=True) if live_dashboard(pane["mark"]) else {})) for pane in panes])))
     windows = [window for _, _, window in sorted(windows, key=lambda item: item[:2])]
     return dict(server=f"{socket}:{pid}", windows=windows) if complete_windows(windows) else None
 
@@ -781,6 +864,7 @@ def saved_windows(inventory, rows, pane_chats):
     """The windows of a save, each chat joined to its pane by pane id; None when the inventory is not this snapshot's.
 
     Pane ids are local to a server, so an inventory of another server than a row's is left out whole.
+    A pane without a chat keeps the dashboard mark, or else the session a nested tmux client shows in it.
     pane_chats is {(server, pane id): "provider:session id"}, with "" where two chats claim one pane.
     """
     if not inventory:
@@ -795,6 +879,10 @@ def saved_windows(inventory, rows, pane_chats):
             entry = dict(folder=pane["folder"], command=pane["command"])
             if pane_chats.get((server, pane["id"])):
                 entry["chat"] = pane_chats[(server, pane["id"])]
+            elif pane.get("dashboard"):
+                entry["dashboard"] = True
+            elif pane.get("shows"):
+                entry["shows"] = pane["shows"]
             panes.append(entry)
         windows.append(dict(session=window["session"], window=window["window"], layout=window["layout"], panes=panes))
     return windows
