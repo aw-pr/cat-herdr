@@ -694,6 +694,16 @@ class ChatKeyTests(unittest.TestCase):
                         self.assertEqual([words(message_lines(frame)) for frame in frames[1:]],
                                          [["AskALPHA", "LatestALPHA"], ["OnlyBETA"], []])
 
+    def test_selected_turn_has_a_blank_line_under_it_when_there_is_room(self):
+        rows = [chat("alpha"), chat("beta")]
+        for pane in PANES:
+            with self.subTest(module=pane.__name__):
+                frames, _ = self.run_keys(pane, [ord("q")], rows, [turn("alpha") + turn("beta", 5)])
+                frame = frames[0]
+                reply = next(y for y, line in enumerate(frame) if "LatestALPHA" in line)
+                self.assertEqual(frame[reply + 1].strip(), "")
+                self.assertIn("beta", frame[reply + 2])
+
     def test_preview_survives_when_chat_lines_shrink_and_return(self):
         rows = [chat("alpha"), chat("beta")]
         rows[0]["preview"] = dict(attached="1", windows={"0": ("%0", 0, 0, 80, 24)})

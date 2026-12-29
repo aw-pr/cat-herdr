@@ -3950,7 +3950,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 kept = 4 + PREVIEW_LINES if sized_for_preview else ACTIVITY_DETAIL_LINES
                 wanted = chat_activity(activity, rows, layout, is_chat, selected, sys.maxsize)
                 heights = [len(messages) for messages in wanted.values()]
-                room = max(heights, default=0) if selected_view else sum(heights)
+                # The selected view keeps a line for the blank under its one turn.
+                room = max(heights, default=0) + bool(heights) if selected_view else sum(heights)
                 short = room - (detail_limit - kept)
                 layout, given = yield_rows(groups, selected, max(1, end - first - headed), short)
                 end -= given
@@ -3958,7 +3959,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             spare = detail_limit - reserve if roomy else 0
             takes_lines = (lambda i: i == selected and is_chat(i)) if selected_view else is_chat
             inline = chat_activity(activity, rows, layout, takes_lines, selected, spare)
-            gapped = chat_view and gaps_fit(inline, spare)
+            gapped = gaps_fit(inline, spare)
         else:
             inline = inline_activity(activity, rows, layout, pages["agents"],
                                      lambda i: row_page(pages, page, i, rows) == "agents",
