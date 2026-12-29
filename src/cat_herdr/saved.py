@@ -178,6 +178,42 @@ def save_lock():
         os.close(directory)
 
 
+class LayoutError(Exception):
+    pass
+
+
+RESTORE_BUSY = "Another Cat Herdr is restoring"
+
+
+@contextmanager
+def restore_lock():
+    """Hold restore.lock, which lets one Cat Herdr restore at a time; LayoutError at once when another holds it.
+
+    Python opens the file so that no started program inherits it. The file is never deleted: two restores could
+    otherwise each lock a file of their own. save_lock may be taken under this lock, never the other way round.
+    """
+    path = save_path().with_name("restore.lock")
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        handle = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as error:
+        raise LayoutError(f"could not open {path.name}: {error.strerror or error}") from error
+    try:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise LayoutError(RESTORE_BUSY) from None
+        except OSError as error:
+            raise LayoutError(f"could not lock {path.name}: {error.strerror or error}") from error
+        try:
+            yield
+        finally:
+            # Closing is not enough: a program another thread is just starting shares the lock until it runs.
+            fcntl.flock(handle, fcntl.LOCK_UN)
+    finally:
+        os.close(handle)
+
+
 def without_server(data):
     """What a save holds apart from its tmux server, as text that is equal for equal contents."""
     return json.dumps({key: value for key, value in data.items() if key != "tmux_server"}, sort_keys=True)
@@ -1325,21 +1361,41 @@ def new_session_names(plan, clashes, sessions):
     return names
 
 
-def restore_chats(plan, renames=None):
+def running_now(chat, snapshot=None):
+    """Whether a chat is running at this moment, as restore_plan judges it; by the chat marks alone without a snapshot."""
+    rows, records = snapshot() if snapshot else ((), {})
+    selected = dict(chats=[chat])
+    return restore_plan(rows, records, selected, dict(current=selected))["entries"][0][1] == "running"
+
+
+def restore_chats(plan, renames=None, snapshot=None):
     """Open the chats in the open state, in file order; [(chat, state, opened)] for every saved chat.
+
+    It holds the restore lock throughout: LayoutError, and nothing opened, when another Cat Herdr holds it.
+    `snapshot` takes a fresh (rows, records) just before each chat opens. A chat that is running by then is
+    not opened, and counts in every way as one that was running when the plan was made.
 
     A chat that choose dropped is never opened and is listed with the state dropped.
 
     A chat whose tmux session exists opens as a new window in it, and is listed in plan["clashed"],
     unless renames maps that session to another name, which the chat then opens under.
     """
+    with restore_lock():
+        return open_chats(plan, renames, snapshot)
+
+
+def open_chats(plan, renames, snapshot):
+    """restore_chats, for a caller that holds the restore lock."""
     chats = openable(plan)
     sessions = session_names() if chats else set()
-    panes = {}
+    panes, running = {}, set()
     launchers = configured_launchers() if chats else ()
     plan["reasons"] = {}
     plan["clashed"] = [chat for chat in chats if chat["tmux_session"] in sessions]
     for chat in chats:
+        if running_now(chat, snapshot):
+            running.add(id(chat))
+            continue
         renamed = chat if not renames or chat["tmux_session"] not in renames else dict(chat, tmux_session=renames[chat["tmux_session"]])
         reasons = {}
         panes[id(chat)] = open_chat(renamed, sessions, launchers, reasons)
@@ -1349,9 +1405,12 @@ def restore_chats(plan, renames=None):
         time.sleep(1)
         existing = set(tmux_lines("list-panes", "-a", "-F", "#{pane_id}"))
         panes = {key: pane_id if pane_id in existing else "" for key, pane_id in panes.items()}
+    plan["clashed"] = [chat for chat in plan["clashed"] if id(chat) not in running]
+    plan["live"] = {*plan.get("live", ()), *(chat_identity(chat) for chat in chats if id(chat) in running)}
     if chats:
         release_restore_guard(plan)
-    return [(chat, state, bool(panes.get(id(chat)))) for chat, state in listed_entries(plan)]
+    return [(chat, "running" if id(chat) in running else state, bool(panes.get(id(chat))))
+            for chat, state in listed_entries(plan)]
 
 
 def live_server():
@@ -1966,7 +2025,7 @@ def parse_pick(text):
     return [int(word) for word in words] if all(word.isascii() and word.isdigit() for word in words) else None
 
 
-def from_disk_command(plan, pick, dry_run):
+def from_disk_command(plan, pick, dry_run, pane):
     entries = plan["entries"]
     if not entries:
         print("No recent chats found", file=sys.stderr)
@@ -1981,11 +2040,7 @@ def from_disk_command(plan, pick, dry_run):
     if missing is not None:
         print(f"No candidate {missing}", file=sys.stderr)
         return 1
-    return print_restore(choose(plan, [entries[number - 1][0] for number in pick]))
-
-
-class LayoutError(Exception):
-    pass
+    return print_restore(choose(plan, [entries[number - 1][0] for number in pick]), pane)
 
 
 def legacy_layout(layout):
@@ -2273,14 +2328,15 @@ def placement_plan(chat, history_path, name, rows, records):
 
 
 def place_chat(chat, history_path, preview, rows, records):
-    if placement_plan(chat, history_path, preview.name, rows, records) != preview:
-        raise ValueError("Destination, launcher, folder or program changed · preview again")
-    selected = dict(chat, tmux_session=preview.name)
-    reasons = {}
-    pane = open_chat(selected, set(), reasons=reasons, placement=preview)
-    if not pane:
-        raise ValueError(reasons.get(id(selected), "Could not open chat in tmux"))
-    check_started_pane(pane, "Chat", chat_mark(selected))
+    with restore_lock():
+        if placement_plan(chat, history_path, preview.name, rows, records) != preview:
+            raise ValueError("Destination, launcher, folder or program changed · preview again")
+        selected = dict(chat, tmux_session=preview.name)
+        reasons = {}
+        pane = open_chat(selected, set(), reasons=reasons, placement=preview)
+        if not pane:
+            raise ValueError(reasons.get(id(selected), "Could not open chat in tmux"))
+        check_started_pane(pane, "Chat", chat_mark(selected))
 
 
 def layout_settings(programs, sessions=False):
@@ -2446,7 +2502,18 @@ def check_selected_save(history_path, data):
 
 
 def run_layout(name, data, dry_run, pane, programs=False, *, history_path=None):
-    """Validate and optionally build the selected layout. A browser selection pins one dated copy."""
+    """Validate and optionally build the selected layout. A browser selection pins one dated copy.
+
+    Building holds the restore lock from before the first check to the last window.
+    """
+    if dry_run:
+        return checked_layout(name, data, True, pane, programs, history_path)
+    with restore_lock():
+        return checked_layout(name, data, False, pane, programs, history_path)
+
+
+def checked_layout(name, data, dry_run, pane, programs, history_path):
+    """run_layout, for a caller that holds the restore lock unless it is a dry run."""
     def check_source():
         if history_path is not None:
             check_selected_save(history_path, data)
@@ -2767,7 +2834,14 @@ def restore_all(data, pane, report=None):
     The settings are checked before anything is built (LayoutError). Each session is planned again from
     live tmux just before its turn, so one that has appeared since a review is left alone. `report` is
     called with each result as soon as it is known. The save is let go when nothing failed and nothing waits.
+    The restore lock is held throughout: LayoutError, and nothing built, when another Cat Herdr holds it.
     """
+    with restore_lock():
+        return restore_sessions(data, pane, report)
+
+
+def restore_sessions(data, pane, report):
+    """restore_all, for a caller that holds the restore lock."""
     settings = layout_settings(True, sessions=True)
     results = []
     for name, action in session_actions(data, settings).items():
@@ -2914,7 +2988,7 @@ def restore_command(args, pane):
     names, from_disk, pick = options[2:]
     rows, records, _ = pane.session_snapshot(pane.dashboard_settings().cctop)
     if from_disk:
-        return from_disk_command(transcript_plan(rows, records), pick, dry_run)
+        return from_disk_command(transcript_plan(rows, records), pick, dry_run, pane)
     plan = restore_plan(rows, records, entry)
     chats, unknown = named_chats(plan, names) if names else (None, [])
     for name in unknown:
@@ -2934,7 +3008,7 @@ def restore_command(args, pane):
                 via += " exists"
             print(preview_line(chat, state + via, dropped_reason(kept_by[id(chat)]) if id(chat) in kept_by else ""))
         return 0
-    return print_restore(plan)
+    return print_restore(plan, pane)
 
 
 def preview_line(chat, state, ending=""):
@@ -2948,8 +3022,12 @@ def result_line(chat, word, ending=""):
     return f"{word:<10} {chat['provider']} {chat['name']} {chat['folder']}{ending}"
 
 
-def print_restore(plan):
-    results = restore_chats(plan)
+def print_restore(plan, pane):
+    try:
+        results = restore_chats(plan, snapshot=lambda: pane.session_snapshot(pane.dashboard_settings().cctop)[:2])
+    except LayoutError as error:
+        print(error, file=sys.stderr)
+        return 1
     opened_chats = {id(chat) for chat, _, opened in results if opened}
     for chat in plan["clashed"]:
         if id(chat) in opened_chats:

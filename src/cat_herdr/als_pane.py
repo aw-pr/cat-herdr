@@ -1876,6 +1876,20 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
             load(False)
         return result, opened
 
+    def look_again():
+        nonlocal chats
+        chats = snapshot()
+        return chats
+
+    def restore(plan, renames=None):
+        try:
+            results = saved.restore_chats(plan, renames, look_again)
+        except saved.LayoutError as failure:
+            return str(failure)
+        sessions.update(chat["tmux_session"] for chat, _, opened in results if opened)
+        load(False)
+        return saved.restore_message(results)
+
     refresh()
     load(True)
     screen.clearok(True)
@@ -1959,8 +1973,10 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
                 review, everything = everything, None
                 data = review["plan"]["data"]
                 try:
-                    saved.check_selected_save(review["plan"]["history_path"], data)
-                    current = saved.review_lines(saved.review_all(data, pane))
+                    # Another restore changes the review as it runs, so it is named before the review is compared.
+                    with saved.restore_lock():
+                        saved.check_selected_save(review["plan"]["history_path"], data)
+                        current = saved.review_lines(saved.review_all(data, pane))
                     if current == review["lines"]:
                         if width > 1 and height > 1:
                             screen.addstr(height - 1, 0, fit("Restoring…", room).ljust(room), curses.A_BOLD)
@@ -2009,10 +2025,8 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
                 choosing["renames"][name] = choosing["names"][name] if key == ord("n") else name
                 if len(choosing["renames"]) == len(choosing["clashes"]):
                     renames = {old: new for old, new in choosing["renames"].items() if new != old}
-                    results = saved.restore_chats(choosing["plan"], renames)
-                    choosing, message = None, saved.restore_message(results)
-                    sessions.update(chat["tmux_session"] for chat, _, opened in results if opened)
-                    load(False)
+                    plan, choosing = choosing["plan"], None
+                    message = restore(plan, renames)
             continue
         if asking:
             row, asking = asking, None
@@ -2024,10 +2038,7 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
                     choosing = dict(plan=plan, clashes=clashes, sessions=taken, renames={},
                                     names=saved.new_session_names(plan, clashes, taken))
                 else:
-                    results = saved.restore_chats(plan)
-                    message = saved.restore_message(results)
-                    sessions.update(chat["tmux_session"] for chat, _, opened in results if opened)
-                    load(False)
+                    message = restore(plan)
             continue
         row, _, parent = shown[index] if shown else (None, 0, None)
         if key in (*BACK_KEYS, ord("q")):

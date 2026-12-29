@@ -325,6 +325,10 @@ or until you dismiss it. There is no time limit.
 With two dashboards open, a dashboard skips an automatic save when the save file has changed since
 it last read its chats and windows. `S` and `cat-herdr save` always write.
 
+Only one Cat Herdr restores at a time: while one does, a second opens nothing and says
+`Another Cat Herdr is restoring`, with exit status 1 on the command line. A chat found running just
+before it would open is left alone.
+
 An automatic save never replaces a save file of another version, such as one left by a newer Cat
 Herdr. The dashboard then says
 `Unknown save file version · automatic saves off · S on Saved chats replaces it`, and `S` or

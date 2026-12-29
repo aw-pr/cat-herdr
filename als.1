@@ -630,6 +630,10 @@ and its line or row ends with
 .B same chat as
 and the name of the chat that opens.
 .PP
+Only one Cat Herdr restores at a time: while one does, a second opens nothing
+and says "Another Cat Herdr is restoring", with exit status 1 on the command
+line. A chat found running just before it would open is left alone.
+.PP
 .B cat-herdr restore
 reopens the saved chats;
 .B \-n
