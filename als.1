@@ -447,6 +447,14 @@ and
 .B cat-herdr save
 always write.
 .PP
+An automatic save never replaces a save file of another version, such as one
+left by a newer Cat Herdr. The dashboard then says "Unknown save file version \(pc
+automatic saves off \(pc S on Saved chats replaces it", and
+.B S
+or
+.B cat-herdr save
+replaces the file.
+.PP
 Every save is also kept in a
 .I saves
 directory beside

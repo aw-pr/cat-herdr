@@ -1851,7 +1851,10 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
         nonlocal chats, refresh_at, error, waiting
         if time.monotonic() >= refresh_at:
             chats = snapshot()
-            error = autosave.refresh_when_due() or error
+            failed = autosave.refresh_when_due()
+            # The status line below says this for as long as it is true, and after the page's own message.
+            if failed != saved.UNKNOWN_VERSION:
+                error = failed or error
             # Drawing runs no program: the line is judged again only when the save itself has changed.
             if waiting and saved.load_save(saved.save_path()) != waiting.data:
                 waiting = saved.waiting_restore(*chats)
@@ -1882,7 +1885,11 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
         index = tree.index(shown)
         height, width = screen.getmaxyx()
         room = max(1, width - 1)
-        status_text = error or message or (saved.waiting_line(waiting) if waiting else "")
+        status_text = error or message
+        if not status_text and saved.unknown_version(saved.save_path()):
+            status_text = saved.UNKNOWN_VERSION
+        elif not status_text and waiting:
+            status_text = saved.waiting_line(waiting)
         status_lines = wrap_detail(status_text, room, min(3, max(1, height - 4)), words=True)
         capacity = max(1, height - 4 - max(0, len(status_lines) - 1))
         offset = tree.scroll(index, capacity, len(shown))

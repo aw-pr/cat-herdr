@@ -325,6 +325,11 @@ or until you dismiss it. There is no time limit.
 With two dashboards open, a dashboard skips an automatic save when the save file has changed since
 it last read its chats and windows. `S` and `cat-herdr save` always write.
 
+An automatic save never replaces a save file of another version, such as one left by a newer Cat
+Herdr. The dashboard then says
+`Unknown save file version · automatic saves off · S on Saved chats replaces it`, and `S` or
+`cat-herdr save` replaces the file.
+
 ## Reopening chats through your own launcher
 
 This is optional. Without a table, `cat-herdr restore` and the Saved chats page reopen a chat with the command it was running with: the same provider, session id, model, effort and flags. Cat Herdr adds no permission flags or other defaults of its own, so nothing here is needed unless you want to start chats another way.

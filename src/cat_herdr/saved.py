@@ -42,6 +42,8 @@ CODEX_EFFORT_KEY = "model_reasoning_effort="
 LAUNCHER_FIELDS = ("base", "name", "session_id", "folder", "provider", "effort")
 LAUNCHER_PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 LAUNCHER_TIMEOUT = 20
+SAVE_VERSION = 1
+UNKNOWN_VERSION = "Unknown save file version · automatic saves off · S on Saved chats replaces it"
 
 
 def launch_flags(provider, args):
@@ -609,7 +611,8 @@ def save_tmux(rows, records, *, automatic_plan=None, found_ids=None, dashboard=N
     reads them once it has a chat on a known server to write.
 
     An automatic save also writes nothing while the save of another tmux server waits: while one of its
-    chats is not running, or one of the sessions that hold the guard is not among the windows read.
+    chats is not running, or one of the sessions that hold the guard is not among the windows read. Nor does it
+    replace a save file of an unknown version; a manual save does.
 
     found_ids is {pane key: (provider, session id, folder)}, kept by the caller between saves: a save writes
     there each id it finds from a chat mark or an open session file, under the key that names the pane's
@@ -722,6 +725,8 @@ def save_tmux(rows, records, *, automatic_plan=None, found_ids=None, dashboard=N
     with save_lock():
         before = save_contents()
         if automatic_plan is not None:
+            if unknown_version(path):
+                return kept
             if dashboard is not None and not dashboard.has_read(before):
                 return kept
             if save_must_wait(path, server, automatic_plan, live, marks, inventory):
@@ -730,7 +735,7 @@ def save_tmux(rows, records, *, automatic_plan=None, found_ids=None, dashboard=N
                 return kept
         # The time is taken under the lock, so a save that waited for it still sorts as the newest.
         saved_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-        data = dict(version=1, saved_at=saved_at, tmux_server=server if chats else inventory["server"],
+        data = dict(version=SAVE_VERSION, saved_at=saved_at, tmux_server=server if chats else inventory["server"],
                     chats=chats, not_saved=not_saved)
         if windows:
             data["windows"] = windows
@@ -787,6 +792,8 @@ class DashboardAutosave:
         if not self.due():
             return len(openable(self.plan)), ""
         written, error = self.save(read_windows=True)
+        if not written and not error and unknown_version(save_path()):
+            error = UNKNOWN_VERSION
         return (0 if written else len(openable(self.plan))), error
 
     def refresh_when_due(self):
@@ -868,9 +875,18 @@ def load_save(path):
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("chats"), list):
+    if not isinstance(data, dict) or data.get("version") != SAVE_VERSION or not isinstance(data.get("chats"), list):
         return {}
     return data
+
+
+def unknown_version(path):
+    """True for a save file of a version load_save does not know; a damaged file has no version to go by."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(data, dict) and data.get("version") != SAVE_VERSION
 
 
 def valid_saved_chat(chat):
