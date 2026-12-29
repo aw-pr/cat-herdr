@@ -440,6 +440,13 @@ and
 replace the earlier save at once. The earlier save stays among the saves however
 old it is, until a later restart of tmux leaves a newer one in its place.
 .PP
+With two dashboards open, a dashboard skips an automatic save when the save file
+has changed since it last read its chats and windows.
+.B S
+and
+.B cat-herdr save
+always write.
+.PP
 Every save is also kept in a
 .I saves
 directory beside

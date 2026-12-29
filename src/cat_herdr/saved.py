@@ -1,6 +1,7 @@
 """Save tmux chats with a known provider session ID and working directory."""
 
 import calendar
+import fcntl
 import json
 import os
 import re
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple, Optional
@@ -158,7 +160,45 @@ def tmux_server(pane):
     return f"{socket}:{server}" if prefix == "tmux" and all((socket, server, pane_id, pid)) else ""
 
 
+@contextmanager
+def save_lock():
+    """Hold the state directory lock, which decides who writes the save and its history.
+
+    list_view.py takes the same lock. Run no program under it: another dashboard waits for it without a limit.
+    """
+    path = save_path().parent
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(directory)
+
+
+def without_server(data):
+    """What a save holds apart from its tmux server, as text that is equal for equal contents."""
+    return json.dumps({key: value for key, value in data.items() if key != "tmux_server"}, sort_keys=True)
+
+
+def save_contents():
+    """What the save file holds now, to be compared with what it holds later; "" when it cannot be read.
+
+    The tmux server is left out: a dismissal or a guard release changes no chat and no window.
+    """
+    try:
+        raw = save_path().read_bytes()
+    except OSError:
+        return ""
+    try:
+        data = json.loads(raw)
+        return without_server(data) if isinstance(data, dict) else raw
+    except (ValueError, RecursionError):
+        return raw
+
+
 def write_save(path, data):
+    """Write one file of the state directory. The caller holds save_lock, or the same lock in list_view.py."""
     write_private_json(path, data)
 
 
@@ -277,6 +317,7 @@ def history_path(saved_at):
 
 
 def write_history(data, kind):
+    """Add a save to the history and prune it. The caller holds save_lock."""
     entries = history_entries()
     if kind == "automatic" and entries and same_save(entries[0][1], data):
         return
@@ -551,7 +592,16 @@ def unknown_chat_is_saved(path, unknown, live):
                for chat in saved_entries(load_save(path)))
 
 
-def save_tmux(rows, records, *, automatic_plan=None, found_ids=None):
+def save_must_wait(path, server, plan, live, marks, inventory):
+    """True while the save of another tmux server waits for a chat or for a session that holds the guard."""
+    earlier = foreign_save(path, server)
+    if waiting_chats(earlier, plan, live, marks):
+        return True
+    held = guard_sessions(earlier)
+    return bool(held and missing_sessions(held, inventory_sessions(inventory, server)))
+
+
+def save_tmux(rows, records, *, automatic_plan=None, found_ids=None, dashboard=None):
     """Save the chats in tmux and, when they can be read, the windows of their server.
 
     A manual save reads the windows itself and may hold windows without a chat. An automatic save writes
@@ -565,13 +615,25 @@ def save_tmux(rows, records, *, automatic_plan=None, found_ids=None):
     there each id it finds from a chat mark or an open session file, under the key that names the pane's
     server, id and process, so a pane id used again is another pane. A plan that says cached_only runs no
     program: it takes those ids, and keeps the earlier save when a chat it cannot name may be one saved there.
+
+    dashboard is the DashboardAutosave that saves. Its automatic save writes nothing when the save file has
+    changed since it began to read its chats or its windows. tmux is read before the lock is taken, and what
+    decides the write is judged under it.
     """
     path = save_path()
+
+    def windows_now():
+        began = save_contents()
+        found = read_inventory()
+        if found and dashboard is not None:
+            dashboard.inventory, dashboard.windows_read_at = found, began
+        return found
+
     chats, not_saved = [], []
     server = ""
     cached_only = automatic_plan is not None and bool(automatic_plan.get("cached_only"))
     reads_late = automatic_plan is not None and automatic_plan.get("read_windows") and not cached_only
-    inventory = None if reads_late else automatic_plan.get("inventory") if automatic_plan is not None else read_inventory()
+    inventory = None if reads_late else automatic_plan.get("inventory") if automatic_plan is not None else windows_now()
     pane_chats = {}
     marks = automatic_plan.get("marks") if automatic_plan is not None else None
     live = set()
@@ -647,33 +709,35 @@ def save_tmux(rows, records, *, automatic_plan=None, found_ids=None):
         if where[0]:
             pane_chats[where] = "" if where in pane_chats else chat_mark(entry)
 
-    if chats and automatic_plan is not None:
-        earlier = foreign_save(path, server)
-        if waiting_chats(earlier, automatic_plan, live, marks):
-            return Save(path, [], not_saved, [], inventory)
-        held = guard_sessions(earlier)
-        if held:
-            # The save would read the windows next anyway, so the guard costs no program of its own.
-            if reads_late and pane_chats:
-                inventory = read_inventory()
-            reads_late = False
-            if missing_sessions(held, inventory_sessions(inventory, server)):
-                return Save(path, [], not_saved, [], inventory)
-    if cached_only and unknown and unknown_chat_is_saved(path, unknown, live):
-        return Save(path, [], not_saved, [], inventory)
+    kept = Save(path, [], not_saved, [], inventory)
     if reads_late and pane_chats:
-        inventory = read_inventory()
+        # A waiting chat settles it, so tmux is not asked for windows that would not be saved.
+        if waiting_chats(foreign_save(path, server), automatic_plan, live, marks):
+            return kept
+        inventory = windows_now()
+        kept = kept._replace(inventory=inventory)
     windows = saved_windows(inventory, rows, pane_chats) or []
-    if chats or (windows and automatic_plan is None):
+    if not chats and not (windows and automatic_plan is None):
+        return kept
+    with save_lock():
+        before = save_contents()
+        if automatic_plan is not None:
+            if dashboard is not None and not dashboard.has_read(before):
+                return kept
+            if save_must_wait(path, server, automatic_plan, live, marks, inventory):
+                return kept
+            if cached_only and unknown and unknown_chat_is_saved(path, unknown, live):
+                return kept
+        # The time is taken under the lock, so a save that waited for it still sorts as the newest.
         saved_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
         data = dict(version=1, saved_at=saved_at, tmux_server=server if chats else inventory["server"],
                     chats=chats, not_saved=not_saved)
         if windows:
             data["windows"] = windows
         write_save(path, data)
+        if dashboard is not None:
+            dashboard.wrote(before, without_server(data))
         write_history(data, "manual" if automatic_plan is None else "automatic")
-    else:
-        windows = []
     return Save(path, chats, not_saved, windows, inventory)
 
 
@@ -686,6 +750,19 @@ class DashboardAutosave:
         self.launchers, self.panes_read = {}, set()
         self.inventory = None
         self.found_ids = {}
+        # What the save file held when the read of the chats and of the windows began.
+        self.chats_read_at = self.windows_read_at = save_contents()
+
+    def has_read(self, contents):
+        """True when the save file has not changed since either read began."""
+        return self.chats_read_at == contents == self.windows_read_at
+
+    def wrote(self, before, after):
+        """Its own save makes nothing it had read old, and nothing that was old fresh."""
+        if self.chats_read_at == before:
+            self.chats_read_at = after
+        if self.windows_read_at == before:
+            self.windows_read_at = after
 
     def read_launcher_marks(self):
         """Read the launcher marks when a save is due or a pane appeared since the last read, so a save at exit needs no tmux."""
@@ -695,8 +772,10 @@ class DashboardAutosave:
         if panes and (self.due() or not panes <= self.panes_read):
             self.launchers, self.panes_read = launcher_marks(), panes
 
-    def remember(self, rows, records):
+    def remember(self, rows, records, read_at=None):
+        """Keep a snapshot of the chats. read_at is the save_contents() from before its read began; without it, now."""
         self.snapshot = rows, records
+        self.chats_read_at = save_contents() if read_at is None else read_at
         self.plan = {}
 
     def due(self):
@@ -720,9 +799,10 @@ class DashboardAutosave:
         if self.snapshot is None:
             return False, ""
         try:
-            _, chats, _, _, self.inventory = save_tmux(*self.snapshot, found_ids=self.found_ids, automatic_plan=dict(
-                self.plan, launcher_marks=self.launchers, inventory=self.inventory, read_windows=read_windows,
-                cached_only=not read_windows))
+            plan = dict(self.plan, launcher_marks=self.launchers, inventory=self.inventory, read_windows=read_windows,
+                        cached_only=not read_windows)
+            _, chats, _, _, self.inventory = save_tmux(*self.snapshot, automatic_plan=plan, found_ids=self.found_ids,
+                                                       dashboard=self)
             return bool(chats), ""
         except Exception as error:
             if not self.error_shown:
@@ -734,7 +814,8 @@ class DashboardAutosave:
 
     def manual_save(self, rows, records):
         try:
-            _, chats, not_saved, windows, self.inventory = save_tmux(rows, records, found_ids=self.found_ids)
+            _, chats, not_saved, windows, self.inventory = save_tmux(rows, records, found_ids=self.found_ids,
+                                                                     dashboard=self)
         except OSError as error:
             return f"Could not save chats: {error}"
         if chats or windows:
@@ -918,8 +999,9 @@ def waiting_line(waiting):
 def set_save_server(data, server):
     """Rewrite the tmux server of the save, and nothing else, while the file still holds this save."""
     path = save_path()
-    if load_save(path) == data:
-        write_save(path, dict(data, tmux_server=server))
+    with save_lock():
+        if load_save(path) == data:
+            write_save(path, dict(data, tmux_server=server))
 
 
 def dismiss_restore(rows, records):

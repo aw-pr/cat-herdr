@@ -2328,24 +2328,26 @@ def run_dashboard(screen, settings, autosave, usage=None):
     timed = None
     activity = ActivityFeed()
 
-    def remember(snapshot):
+    def remember(snapshot, read_at):
         pages, records, _ = snapshot
-        autosave.remember(pages.get("all_agents", pages["agents"]), records)
+        autosave.remember(pages.get("all_agents", pages["agents"]), records, read_at)
         return snapshot
 
     def take_snapshot():
         if timed is not None:
             timed.discard()
         held.refresh()
-        return remember(dashboard_snapshot(known_managed, settings))
+        read_at = saved.save_contents()
+        return remember(dashboard_snapshot(known_managed, settings), read_at)
 
     def timed_read(managed, shown, wanted):
+        read_at = saved.save_contents()
         snapshot = dashboard_snapshot(managed, settings)
         listed = agent_list(snapshot[0]["agents"], shown)
         held.refresh()
         hold_turns(listed, snapshot[1])
         events = read_activity(listed, snapshot[1]) if wanted else None
-        return snapshot, managed, tmux_sessions(), events, wanted
+        return snapshot, managed, tmux_sessions(), events, wanted, read_at
 
     def wants_activity():
         return page == "agents" and activity.wanted
@@ -2383,10 +2385,10 @@ def run_dashboard(screen, settings, autosave, usage=None):
             if landed is None:
                 pages, records, empty = take_snapshot()
             else:
-                snapshot, managed, (sessions, _), events, asked = landed
+                snapshot, managed, (sessions, _), events, asked, read_at = landed
                 known_managed.clear()
                 known_managed.update(managed)
-                pages, records, empty = remember(snapshot)
+                pages, records, empty = remember(snapshot, read_at)
             quota = read_quota()
             restorable, error = autosave.refresh()
             autosave_error = error or autosave_error

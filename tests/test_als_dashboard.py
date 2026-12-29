@@ -323,7 +323,7 @@ class SaveChatsTests(unittest.TestCase):
     def dashboard(self, pane, rows, records, keys, *, autometta=False, clock=None):
         screen = Mock()
         screen.getmaxyx.return_value = (24, 100)
-        frames, pending = [], iter(keys)
+        frames, pending, manual_saves = [], iter(keys), []
 
         def read_key():
             frames.append(painted(screen, 100))
@@ -334,6 +334,8 @@ class SaveChatsTests(unittest.TestCase):
             if isinstance(key, signal.Signals):
                 signal.getsignal(key)(key, None)
                 return -1
+            if key == ord("S") and frames[-1].get(0, "").startswith("Saved chats"):
+                manual_saves.append(key)
             return key
 
         screen.getch.side_effect = read_key
@@ -349,7 +351,7 @@ class SaveChatsTests(unittest.TestCase):
              patch.object(pane.time, "monotonic", side_effect=clock, return_value=0):
             pane.run(screen, pane.Settings(autometta=autometta))
         if clock is None:
-            snapshot.assert_called_once()
+            self.assertEqual(snapshot.call_count, 1 + len(manual_saves))
         return ["\n".join(frame.values()) for frame in frames]
 
     def test_dashboard_save_messages(self):

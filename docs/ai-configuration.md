@@ -322,6 +322,9 @@ or until you dismiss it. There is no time limit.
 - `S` and `cat-herdr save` replace the earlier save at once. The earlier save stays among the
   saves however old it is, until a later restart of tmux leaves a newer one in its place.
 
+With two dashboards open, a dashboard skips an automatic save when the save file has changed since
+it last read its chats and windows. `S` and `cat-herdr save` always write.
+
 ## Reopening chats through your own launcher
 
 This is optional. Without a table, `cat-herdr restore` and the Saved chats page reopen a chat with the command it was running with: the same provider, session id, model, effort and flags. Cat Herdr adds no permission flags or other defaults of its own, so nothing here is needed unless you want to start chats another way.
