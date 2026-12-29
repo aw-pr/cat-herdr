@@ -22,6 +22,7 @@ from als_runs import (active_runs, card_progress, failure_card, finished_runs, o
                       run_figures, stage_models)
 from src.cat_herdr import saved
 from src.cat_herdr.activity import bind_codex_panes
+from src.cat_herdr.build import build_label
 from src.cat_herdr.quota import quota_header, quota_palette, read_quota
 from src.cat_herdr.als_pane import SAVED_CHATS_HELP, TMUX_HELP, saved_chats_page, open_agent_group
 from src.cat_herdr.als_pane import TimedRead, background_refresh, next_key, PANE_SCAN_FAILED
@@ -541,7 +542,7 @@ def show_help(screen, page, settings=Settings(), *, autometta_available=False, l
     heading = HELP_TITLES.get(page, page.title())
     sections = (*PAGE_HELP[page],
                 ("See also", (("s", "Hook setup for agent status feeds"), (",", "Settings"),
-                              ("", "Guide: " + HOOK_GUIDE))))
+                              ("", "Guide: " + HOOK_GUIDE), ("", "Cat Herdr " + build_label()))))
     offset = help_offset = count = 0
     setup = None
     screen.clearok(True)
@@ -1360,7 +1361,7 @@ def paint_detail(put, divider, width, content):
 
 def draw(screen, rows, selected, records, message, empty, palette, pages, page, preview=None, *,
          preview_open=False, autometta_available=True, failure_scroll=None, no_tmux_hint="", restore_hint="",
-         subscription_usage=None, row_prompt="", quota=(), activity=None):
+         subscription_usage=None, row_prompt="", quota=(), activity=None, build=""):
     rows = numbered(rows, selected)
     height, width = screen.getmaxyx()
     quota_line = quota_header(quota, width, palette) if quota else None
@@ -1676,6 +1677,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 put(heading_y, x, label, ink if target == "alerts" and alerts else muted)
                 tabs.update(((heading_y, col), target) for col in range(x, min(width, x + len(label))))
                 x += len(label) + 2
+        # x is two past whatever was drawn last; the last column stays blank.
+        build_x = width - 1 - len(build)
+        if build and build_x >= x:
+            put(heading_y, build_x, build, muted)
     if not rows:
         put(first, 0, empty, muted)
     y = first
@@ -2327,6 +2332,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
         held.start()
     timed = None
     activity = ActivityFeed()
+    build = build_label()
 
     def remember(snapshot, read_at):
         pages, records, _ = snapshot
@@ -2525,7 +2531,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
                                            restore_hint=f"s:restore {restorable}" if restorable else "",
                                            subscription_usage=usage, quota=quota,
                                            row_prompt=OPEN_PROMPT if pending_chat and not autosave_error else "",
-                                           activity=activity if page == "agents" else None)
+                                           activity=activity if page == "agents" else None,
+                                           build=build)
         timeout = 2000 if timed is not None else max(1, int((refresh_at - time.monotonic()) * 1000))
         if page == "agents" and repo_tree.active and repo_tree.pending:
             timeout = min(timeout, 125)

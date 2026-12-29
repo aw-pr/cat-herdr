@@ -56,6 +56,7 @@ OPTIONS
                 validate dashboard settings and the programs restore may start
                 (see config --help)
   --version     print the installed version
+  --version     print the version and commit
   -h, --help    show this help
 
 AGENTS KEYS
@@ -252,11 +253,8 @@ def run_install_shortcut(rest):
 
 
 def print_version():
-    from importlib.metadata import PackageNotFoundError, version
-    try:
-        print(f"cat-herdr {version('cat-herdr')}")
-    except PackageNotFoundError:
-        print("cat-herdr (unknown version)")
+    from .build import build_label
+    print(f"cat-herdr {build_label()}")
 
 
 def main():

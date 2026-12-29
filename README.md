@@ -66,6 +66,12 @@ them under every agent. Press `→` for the selected
 chat's live preview below the list. Use `←` to close just the preview, `?` for
 help and `q` to quit.
 
+`cat-herdr --version`, the right-hand end of the heading on Agents and Runs, and
+the last line of Help show which build is running: the version and the commit,
+such as `0.4.0 (8caecf7)`. A narrow pane leaves it out of the heading, so look in
+Help. An install from a package index shows the version alone, as does any copy
+whose commit cannot be read. A dashboard keeps the label it started with.
+
 With no agent running, the dashboard says so and waits. It refreshes every
 two seconds. If tmux is not installed, `cat-herdr` tells you.
 

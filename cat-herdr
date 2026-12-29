@@ -16,6 +16,7 @@ USAGE
   cat-herdr hook-adapter PROVIDER
   cat-herdr statusline claude
   cat-herdr config --check
+  cat-herdr --version
 
 With no options, open the dashboard in a terminal or print a table when piped.
 The als command accepts the same options.
@@ -53,6 +54,7 @@ OPTIONS
   config --check
                 validate dashboard settings and the programs restore may start
                 (see config --help)
+  --version     print the version and commit
   -h, --help    show this help
 
 AGENTS KEYS
@@ -227,6 +229,10 @@ def main():
         args = ["--dash"]
     if any(a in ("-h", "--help") for a in args):
         print(__doc__.strip())
+        return
+    if "--version" in args:
+        from src.cat_herdr.build import build_label
+        print(f"cat-herdr {build_label()}")
         return
     if any(arg in ("-d", "--dash", "--pane") for arg in args):
         if len(args) != 1:
