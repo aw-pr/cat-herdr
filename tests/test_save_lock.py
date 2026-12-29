@@ -171,27 +171,45 @@ class ProgramsRunWithTheLockFreeTests(SaveLockCase):
         self.assertEqual([opened for _, _, opened in results], [True])
         self.assertEqual(free["example-launcher"], [True])
         self.assertEqual(set(free["tmux"]), {True})
-        self.assertEqual(saved.load_save(self.path), dict(data, tmux_server=LIVE))
+        self.assertEqual(saved.load_save(self.path), data)
+        self.assertEqual(list(saved.restored_times()), ["elsewhere:9"])
 
-    def test_the_release_after_a_whole_restore_leaves_a_save_that_landed_meanwhile(self):
+    def test_a_restore_is_recorded_under_the_lock_and_asks_tmux_before_it(self):
         data = dict(version=1, saved_at="2026-12-29T08:00:00Z", tmux_server="elsewhere:9", chats=[], not_saved=[])
-        newer = dict(data, saved_at="2026-12-29T08:00:01Z")
-        pane = Mock()
-        pane.session_snapshot.return_value = (*live(("one", "%1", A)), "")
-        for landing, after in ((None, dict(data, tmux_server=LIVE)), (newer, newer)):
-            with self.subTest(landed=bool(landing)):
-                with saved.save_lock():
-                    saved.write_save(self.path, data)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        free = []
 
-                def server():
-                    self.assertTrue(self.lock_is_free())
-                    if landing:
-                        saved.write_save(self.path, landing)
-                    return LIVE
+        def server():
+            free.append(self.lock_is_free())
+            return LIVE
 
-                with patch.object(saved, "live_server", side_effect=server):
-                    saved.release_when_restored(pane)
-                self.assertEqual(saved.load_save(self.path), after)
+        write = saved.write_save
+
+        def held(path, record):
+            free.append(self.lock_is_free())
+            write(path, record)
+
+        with patch.object(saved, "live_server", side_effect=server), patch.object(saved, "write_save", side_effect=held):
+            saved.record_restore(data)
+        self.assertEqual(free, [True, False])
+        self.assertEqual(list(saved.restored_times()), ["elsewhere:9"])
+
+    def test_the_replaced_save_enters_the_history_first_and_under_the_same_lock(self):
+        data = dict(version=1, saved_at="2026-12-29T08:00:00Z", tmux_server="elsewhere:9", not_saved=[],
+                    chats=[dict(provider="codex", session_id=B, tmux_session="old", folder="/tmp", name="old")])
+        with saved.save_lock():
+            saved.write_save(self.path, data)
+        auto = saved.DashboardAutosave()
+        auto.remember(*live(("one", "%1", A)))
+        steps, write = [], saved.write_private_json
+
+        def held(path, contents):
+            steps.append((path.parent == saved.history_dir(), contents["chats"][0]["session_id"], self.lock_is_free()))
+            write(path, contents)
+
+        with patch.object(saved, "write_private_json", side_effect=held):
+            self.assertEqual(auto.save(), (True, ""))
+        self.assertEqual(steps, [(True, B, False), (False, A, False), (True, A, False)])
 
 
 class TwoProcessesTests(SaveLockCase):

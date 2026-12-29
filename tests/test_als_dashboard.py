@@ -460,14 +460,15 @@ class SaveChatsTests(unittest.TestCase):
                     self.assertEqual(write.call_count, 2)
                     self.assertEqual(write.call_args.args[1]["chats"][0]["session_id"], "feed-id")
 
-    def test_automatic_save_guards_and_manual_overwrite(self):
+    def test_automatic_save_replaces_any_save_and_needs_a_chat(self):
         row = self.row("dev", source="codex", cwd="/project", key="tmux:sock:1:%1:4000")
         records = {"dev": dict(harness_session_id="feed-id")}
         for pane in (als_pane, packaged_pane):
             for rows, server, session_id, manual, allowed in (
                 ([], "sock:1", "old-id", False, False),
-                ([row], "elsewhere:2", "old-id", False, False),
-                ([row], "elsewhere:2", "old-id", True, False),
+                ([], "elsewhere:2", "old-id", False, False),
+                ([row], "elsewhere:2", "old-id", False, True),
+                ([row], "elsewhere:2", "old-id", True, True),
                 ([row], "elsewhere:2", "feed-id", False, True),
                 ([row], "sock:1", "old-id", False, True),
             ):
@@ -490,7 +491,7 @@ class SaveChatsTests(unittest.TestCase):
                         if manual:
                             yield ord("s")
                             yield ord("S")
-                            write.assert_called_once()
+                            self.assertEqual(write.call_count, 3)
                         yield ord("q")
 
                     self.dashboard(pane, rows, records, keys(), clock=clock)

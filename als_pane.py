@@ -12,7 +12,7 @@ import time
 import textwrap
 import unicodedata
 from datetime import datetime, timedelta, timezone
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from collections import Counter
 
@@ -1361,7 +1361,7 @@ def paint_detail(put, divider, width, content):
 
 def draw(screen, rows, selected, records, message, empty, palette, pages, page, preview=None, *,
          preview_open=False, autometta_available=True, failure_scroll=None, no_tmux_hint="", restore_hint="",
-         subscription_usage=None, row_prompt="", quota=(), activity=None, build=""):
+         subscription_usage=None, row_prompt="", quota=(), activity=None, build="", notice=None):
     rows = numbered(rows, selected)
     height, width = screen.getmaxyx()
     quota_line = quota_header(quota, width, palette) if quota else None
@@ -1487,6 +1487,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         end = height - reserved - preview_height
         # Without a detail the preview comes and goes with the selection, so it does not count here.
         plain = end + preview_height - first - furniture < needed
+    if message or row_prompt or not footer or not (details or preview_height):
+        # A message comes first, and without a detail or preview the hints are on the last line.
+        notice = None
+    notice = notice(width - 1) if notice else ""
     headed = 0 if plain else furniture
     layout = visible_rows(groups, selected, max(1, end - first - headed))
     inline = {}
@@ -1496,7 +1500,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         # Other details keep all their lines; a chat keeps its figures and a line each of its last turn.
         row = rows[selected]
         if previewing:
-            reserve = 3 + PREVIEW_LINES + int(bool(footer and message))
+            reserve = 3 + PREVIEW_LINES + int(bool(footer and (message or notice)))
         elif selected_page in ("cards", "finished", "runs", "failures") or (chat_view and selected_page == "seats"):
             reserve = max(reserve, len(selection_details(row, records.get(row["key"], {}), selected_page, width,
                                                          detail_limit, True, palette, selected_usage)))
@@ -1611,6 +1615,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         row_hint("agents", rows[selected], records.get(rows[selected]["key"], {}), pages)
         if rows and selected_page == "agents" else "")
 
+    if notice:
+        detail_limit = min(detail_limit, height - 2 - end - reserved)
     content = []
     if details and failure_scroll is not None and selected_page == "failures":
         content = failure_content(rows[selected], width, height, detail_limit + 1, failure_scroll)
@@ -1951,12 +1957,12 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             put(y, 0, line, muted)
     if feeding and content:
         focus = rows[selected] if selected_page == "agents" else None
-        activity.shown = paint_feed(put, end + reserved + 1 + (feed_detail or len(content)), height - int(bool(footer and message)),
+        activity.shown = paint_feed(put, end + reserved + 1 + (feed_detail or len(content)), height - int(bool(footer and (message or notice))),
                                     width, activity, feed_rows, palette, focus=focus,
                                     records=records, pages=pages, can_preview=can_preview)
-    if footer and message:
+    if footer and (message or notice):
         # A message keeps the pane's last line, under the detail or preview.
-        put(height - 1, 0, message, ink)
+        put(height - 1, 0, message or notice, ink)
     if preview is not None:
         top = height - preview_height
         geometry = (top, height, width) if preview_height else None
@@ -1967,7 +1973,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     screen.refresh()
     if preview is not None and preview_height:
         # Leave the last line to a message.
-        rows_shown = preview_height - bool(footer and message)
+        rows_shown = preview_height - bool(footer and (message or notice))
         preview["rows"] = paint_window(window["windows"].values(), os.environ.get("TMUX_PANE"),
                                        top, rows_shown, width, preview.get("rows", {}))
     return hits, tabs, can_preview
@@ -2333,6 +2339,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
     timed = None
     activity = ActivityFeed()
     build = build_label()
+    earlier = saved.EarlierSaves()
 
     def remember(snapshot, read_at):
         pages, records, _ = snapshot
@@ -2398,6 +2405,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             quota = read_quota()
             restorable, error = autosave.refresh()
             autosave_error = error or autosave_error
+            earlier.refresh(pages.get("all_agents", pages["agents"]))
             pages = pages.copy()
             autometta_available = settings.autometta and autometta_live(pages)
             if landed is None:
@@ -2532,7 +2540,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
                                            subscription_usage=usage, quota=quota,
                                            row_prompt=OPEN_PROMPT if pending_chat and not autosave_error else "",
                                            activity=activity if page == "agents" else None,
-                                           build=build)
+                                           build=build,
+                                           notice=partial(earlier.notice, "s then B opens it") if page == "agents" else None)
         timeout = 2000 if timed is not None else max(1, int((refresh_at - time.monotonic()) * 1000))
         if page == "agents" and repo_tree.active and repo_tree.pending:
             timeout = min(timeout, 125)

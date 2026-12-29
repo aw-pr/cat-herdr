@@ -184,8 +184,6 @@ Both settings default to empty. The labels show what your rules select. They do 
 or change `r`, `R`, `cat-herdr restore` or `cat-herdr restore --layout NAME`. Only
 `cat-herdr restore --all` and the `a` key on Saved chats follow them; see
 [Restoring a whole save](#restoring-a-whole-save).
-A skipped session
-is also left out of what a waiting save waits for after a reboot; see the section on that below.
 
 For example, to mark temporary previews for skipping and keep a rebuild command for one editor,
 add these entries to your settings. Use the absolute path of your own editor.
@@ -226,8 +224,9 @@ cat-herdr restore --all -n
 cat-herdr restore --all
 ```
 
-`-n` or `--dry-run` prints the review and changes nothing. Without it the command acts at once. Add
-`--from N` for save N of `cat-herdr saves`. It takes no names, `--layout`, `--programs`, `--from-disk`
+`-n` or `--dry-run` prints the review and changes nothing. Without it the command acts at once. It
+uses the current save, which soon after a restart is a new one. Add `--from N` for save N of
+`cat-herdr saves`; see [the save from before a restart](#the-save-from-before-a-restart). It takes no names, `--layout`, `--programs`, `--from-disk`
 or `--pick`.
 
 On Saved chats, beside `r` and `R`, the `a` key does the same for the save that holds the selected
@@ -254,8 +253,8 @@ fits it:
 | has chats but no saved windows, or a chat that reopens through a launcher | `Session NAME` and one line per chat | Its chats reopen as `cat-herdr restore` reopens them. |
 
 - **Sessions that exist.** A session that exists is left alone even when chats saved in it are not
-  running. Its line then ends `· 1 chat not running`. That is not a failure, and the save keeps
-  waiting until those chats run or you dismiss it. Reopen them with `cat-herdr restore NAME`.
+  running. Its line then ends `· 1 chat not running`. That is not a failure. Reopen them with
+  `cat-herdr restore NAME`, adding `--from N` when the review used it.
 - **Rebuild commands.** The command runs word for word, with no shell, in the session's first saved
   pane folder, or in your home folder when that folder is no longer a directory. It should keep
   running or leave the session with a window: a session that is gone a second after it started is
@@ -285,8 +284,7 @@ was running and without a chat of this run in it, is left alone too: its line en
 
 The last line is `Restored N sessions`, followed by `· M skipped` and `· K failed` when those are
 not zero. Sessions that already exist are in none of the counts. The exit status is 0 when nothing
-failed, including when there was nothing left to do, and 1 otherwise. When nothing of the save is
-waiting afterwards, automatic saves resume; a failed session keeps the save waiting.
+failed, including when there was nothing left to do, and 1 otherwise.
 
 To have an editor come back with its files, keep a session file in the pane's folder and list the
 editor. In nvim, `:mksession` writes `Session.vim` to the current folder, and `nvim -S` reloads the
@@ -303,24 +301,43 @@ nvim = ["/usr/bin/nvim", "-S"]
 With these settings, `cat-herdr restore --all` rebuilds a saved session `work`, starts nvim in each
 pane saved as `nvim`, resumes the chats of `work` in their panes and leaves `preview-site` out.
 
-## The save that waits after a reboot
+## The save from before a restart
 
-After a reboot the earlier save is waiting. No automatic save replaces it until its chats are back
-and every saved session that holds a pane without a chat exists in tmux again under its saved name,
-or until you dismiss it. There is no time limit.
+A restart here is a change of tmux server: a reboot, or tmux ending and starting again. Automatic saves
+carry on at once after it, so the current save soon holds what runs now. The save from before the
+restart stays in the history. If it is not there yet, an automatic save puts it there before it
+replaces the file, and replaces nothing when that fails. There is nothing to set here.
 
-- A session your rules mark `skipped by settings` is not waited for. A session with a rebuild
-  command is waited for, like any other. If the settings file cannot be read, every session is
-  waited for.
-- A session whose saved panes are all chats is covered by its chats alone, so a chat reopened under
-  another session name still counts.
-- While a save waits, Saved chats shows one line, for example
-  `Restore waiting · 2 chats not running · sessions not restored: work · X dismisses`.
-- Press `X` on Saved chats, or run `cat-herdr restore --dismiss`, to stop waiting and restore
-  nothing. Automatic saves then resume. The command prints `Dismissed` and what it gave up, or
-  `No restore is waiting` with exit status 1. It takes no other argument.
-- `S` and `cat-herdr save` replace the earlier save at once. The earlier save stays among the
-  saves however old it is, until a later restart of tmux leaves a newer one in its place.
+The history keeps a save for 7 days, and some for longer:
+
+| Save | Kept |
+| --- | --- |
+| The newest save | always |
+| The newest save of another tmux server than the one just saved | however old it is |
+| The last save from before any earlier restart | until the save that came next in the history is over 7 days old |
+| Any other save | 7 days |
+
+While the history holds a save from before a restart that nothing was restored from, one line says so.
+On Agents it is the last line of the pane, for example
+`Save from before the restart · 2026-12-28 19:02 · 13 chats · 22 windows · s then B opens it`, and
+Saved chats shows the same line ending `B opens it`. It names the newest such save and counts the
+others, as in `1 older`. A narrow pane leaves out the windows, the chats, that count and the time, in
+that order. Messages and questions come before the line, and it returns after them.
+
+- `B` on Saved chats selects that save and opens it. Pressed again it goes on to the next older one,
+  then round. Without one it says `No save from before a restart`.
+- A restore from any save of the same tmux server ends the line when it opened or rebuilt something and
+  nothing it tried failed, or when all it was asked for was already running or in tmux. That holds for
+  `r`, `Enter`, `a`, `R` and `D` on Saved chats and for `cat-herdr restore` with or without names,
+  `--from N`, `--layout` and `--all`. `r` on a save whose chats all run is enough.
+- The line stays when a chat or session failed, when every chat found was one that cannot open, when
+  every session was skipped, and after a preview, a review or a cancelled restore. Restores from
+  transcripts and the archive do not count.
+- The save stays in the history after the restore. Restores are remembered in `restored-saves.json`
+  beside `saved-chats.json`. Without that file the line shows again; nothing else depends on it.
+- `cat-herdr restore`, `cat-herdr restore --layout NAME` and `cat-herdr restore --all` use the current
+  save. Soon after a restart that is a new one, so find the earlier save with `cat-herdr saves` and add
+  `--from N`.
 
 With two dashboards open, a dashboard skips an automatic save when the save file has changed since
 it last read its chats and windows. `S` and `cat-herdr save` always write.

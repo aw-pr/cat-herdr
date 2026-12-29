@@ -45,7 +45,7 @@ class OneRestoreCase(unittest.TestCase):
         self.lock = self.path.with_name("restore.lock")
 
     def save(self, *chats, server="elsewhere:9"):
-        """A save of another tmux server, in the history too, so that it waits to be restored."""
+        """A save of another tmux server, in the history too."""
         data = dict(version=1, saved_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), tmux_server=server,
                     chats=list(chats), not_saved=[])
         with saved.save_lock():
@@ -213,11 +213,11 @@ class SecondLookTests(OneRestoreCase):
     def server(self):
         return json.loads(self.path.read_text())["tmux_server"]
 
-    def test_the_guard_goes_when_nothing_else_waits(self):
+    def test_only_a_restore_that_found_every_chat_running_is_recorded(self):
         window = dict(session="desk", window="main", layout="", panes=[
             dict(folder=str(self.home), command="codex", chat=f"codex:{A}"),
             dict(folder=str(self.home), command="codex", chat=f"codex:{B}")])
-        for running, server in (([("one", A), ("two", B)], "sock:1"), ([("one", A)], "elsewhere:9")):
+        for running, recorded in (([("one", A)], []), ([("one", A), ("two", B)], ["elsewhere:9"])):
             with self.subTest(running=len(running)):
                 data = self.save(self.chat("codex", A, "desk", "a", "one"), self.chat("codex", B, "desk", "b", "two"))
                 saved.write_save(self.path, dict(data, windows=[window]))
@@ -225,7 +225,8 @@ class SecondLookTests(OneRestoreCase):
                 with patch.object(saved, "open_chat", return_value=""):
                     _, results = self.restore(*running)
                 self.assertEqual([opened for _, _, opened in results], [False, False])
-                self.assertEqual(self.server(), server)
+                self.assertEqual(self.server(), "elsewhere:9")
+                self.assertEqual(list(saved.restored_times()), recorded)
                 self.assertEqual(tmux.changes(), [])
 
     def test_a_chat_found_running_is_not_called_clashing(self):

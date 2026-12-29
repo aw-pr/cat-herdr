@@ -25,8 +25,6 @@ als \- list running agent sessions and what each one is doing
 .RB [ \-n | \-\-dry\-run ]
 .RB [ \-\-programs ]
 .br
-.B cat-herdr restore \-\-dismiss
-.br
 .B cat-herdr restore \-\-all
 .RB [ \-\-from\ N ]
 .RB [ \-n | \-\-dry\-run ]
@@ -195,7 +193,9 @@ starts them without it.
 .TP
 .BR "cat-herdr restore" " \-\-all [\-\-from N] [\-n|\-\-dry\-run]"
 Restore a whole save: every saved tmux session that is not in tmux, from the
-current save or save N. A session that exists is left alone. A session that
+current save or save N. Soon after a restart the current save is a new one,
+so the earlier save needs its number. A session that exists is left alone. A
+session that
 [restore.sessions] or restore.skip_folders skips is left out, and one with a
 rebuild command gets a detached session whose pane runs that command. Any
 other session with saved windows is rebuilt with its chats, and with the
@@ -212,7 +212,7 @@ when not zero. Exits 1 when a session failed, or when the settings are
 invalid or name a missing executable, in which case nothing is built.
 .TP
 .B cat-herdr saves
-List the saves kept for 7 days, newest first. With
+List the saves in the history, newest first. With
 .B \-\-from N
 restore uses save N from this list.
 .TP
@@ -429,24 +429,22 @@ A status feed is the surest. OpenCode and Pi chats are skipped. The file is
 in Cat Herdr's state directory.
 .PP
 The dashboard saves by itself when it starts, when it quits or is shut down, and
-every 15 minutes. After a reboot the earlier save is waiting: no automatic save
-replaces it until its chats are back and every saved tmux session that holds a
-pane without a chat exists in tmux again under its saved name, or until you
-dismiss it. A session that [restore.sessions] or restore.skip_folders marks for
-skipping is not waited for; when the settings cannot be read, every session is
-waited for. While a save waits, Saved chats
+every 15 minutes. Automatic saves carry on at once after a restart of tmux, such
+as a reboot. The save from before the restart stays among the saves.
+.PP
+Until something is restored from that save, the last line of Agents and a line
+on Saved chats
 .RB ( s
-on Agents) shows a line that starts with Restore waiting and gives the number of
-chats not running and the sessions not restored. Press
-.B X
-there, or run
-.BR "cat-herdr restore \-\-dismiss" ,
-to stop waiting and restore nothing; automatic saves then resume.
-.B S
-and
-.B cat-herdr save
-replace the earlier save at once. The earlier save stays among the saves however
-old it is, until a later restart of tmux leaves a newer one in its place.
+on Agents) name it: "Save from before the restart", its time, chats and windows,
+the number of older ones, and the key that opens it. A narrow pane leaves out
+the figures and then the time.
+.B B
+on Saved chats selects the save and opens it, and again goes on to the next
+older one. The line ends when a restore from any save of the same tmux server,
+by any key or command, opened something and nothing it tried failed, or found
+all it was asked for running or in tmux already. It stays after a preview, a
+cancelled restore, a chat or session that failed, and a restore that could open
+nothing or skipped every session. The save stays among the saves.
 .PP
 With two dashboards open, a dashboard skips an automatic save when the save file
 has changed since it last read its chats and windows.
@@ -467,8 +465,10 @@ Every save is also kept in a
 .I saves
 directory beside
 .I saved-chats.json
-for 7 days. An automatic save is kept only when the chats or the tmux windows
-changed.
+for 7 days, the history. An automatic save is kept only when the chats or the
+tmux windows changed. The newest save is always kept. The last save from before
+the latest restart has no age limit, and the last save from before any earlier
+restart is kept until the save that came next is over 7 days old.
 .B cat-herdr saves
 lists them, newest first.
 .PP
@@ -661,7 +661,15 @@ Before a reboot run
 and after it
 .BR "cat-herdr restore" ;
 if the dashboard was running, it saved on shutdown and there is nothing to do
-beforehand.
+beforehand. This, like
+.B \-\-layout
+and
+.BR \-\-all ,
+uses the current save, which soon after a restart is a new one. For the save
+from before the restart, find its number with
+.B cat-herdr saves
+and add
+.BR "\-\-from N" .
 .PP
 .B cat-herdr restore \-\-layout NAME
 recreates the windows in order with their saved names, sizes and splits.
@@ -726,8 +734,8 @@ starts the programs under [restore.programs] for every session; the
 key on Saved chats does the same after its review. Each saved
 session is handled in save order. One that is already in tmux is left alone;
 its line says "exists", and adds "1 chat not running" when a chat saved
-in it has stopped, which keeps the save waiting. A skipped session is left
-out. A rebuild command runs word for word, with no shell, as the one pane of
+in it has stopped. A skipped session is left out. A rebuild command runs
+word for word, with no shell, as the one pane of
 a new detached session, in the session's first saved pane folder or in the
 home folder when that is not a directory; a session that is gone a second
 later counts as failed. Any other session with saved windows is rebuilt as
@@ -745,8 +753,7 @@ rebuilt is reported with its reason and the others go ahead; a session whose
 build fails after it was created, or one of whose chats does not open, is
 removed again so that a later run can retry it, and a session that existed
 before is never changed. Sessions that already exist are in none of the
-counts of the last line. When nothing of the save is waiting afterwards,
-automatic saves resume.
+counts of the last line.
 .PP
 For example, to bring an editor back with its files, keep a Session.vim in
 the pane's folder and list the editor:
@@ -852,6 +859,10 @@ when that variable is set.
 .I saves/
 Dated copies of each save, kept for 7 days, beside
 .IR saved-chats.json .
+The last saves from before a restart are kept for longer.
+.TP
+.I restored-saves.json
+When something was last restored from the saves of each earlier tmux server.
 .TP
 .I ~/.local/state/ai-quota/claude.json, codex.json
 Optional quota readings written by another tool, shown as bars on the top

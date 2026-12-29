@@ -138,10 +138,10 @@ class MessageTests(UnknownVersionCase):
         def make_due():
             auto.last_attempt = None
 
-        first, told, back = self.page(100, [(ord("X"), make_due), (ord("j"), None), (3, None)], auto)
+        first, told, back = self.page(100, [(ord("B"), make_due), (ord("j"), None), (3, None)], auto)
         self.assertIn(NOTICE, first)
         self.assertIsNotNone(auto.last_attempt)
-        self.assertIn("No restore is waiting", told)
+        self.assertIn("No save from before a restart", told)
         self.assertNotIn(NOTICE, told)
         self.assertIn(NOTICE, back)
         self.assertEqual(self.path.read_bytes(), before)

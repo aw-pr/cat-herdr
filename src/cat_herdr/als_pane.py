@@ -17,7 +17,7 @@ import unicodedata
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from collections import Counter, defaultdict
 from queue import Empty, SimpleQueue
@@ -242,7 +242,10 @@ REPO_TREE_HELP = ("Repository tree", (
 SAVE_HELP = ("Save and restore", (
     ("", "Claude Code and Codex chats with a tmux pane are saved when the dashboard starts and quits and "
          "every 15 minutes, so you can reopen them after a reboot. Saves are kept for 7 days in Cat Herdr's "
-         "state directory. OpenCode and Pi chats are skipped."),
+         "state directory, and the last one from before the restart for longer. OpenCode and Pi chats are "
+         "skipped."),
+    ("", "After a restart of tmux the last line names the save from before the restart until you restore "
+         "from it: s then B opens it."),
     ("", "A Codex chat's id comes from its status feed, its command line or the session file it has open. "
          "A status feed is the surest: press s in Help to set one up."),
     ("", "On Saved chats, r restores, S saves now and ? explains the rest."),
@@ -252,12 +255,15 @@ SAVE_DETAIL_HELP = ("What a save holds", (
     ("", "Each tmux window's session, name and layout, and each pane's folder and program name. S saves these "
          "even with no chat running; the automatic save needs a chat. No scrollback, command line or "
          "environment is kept."),
-    ("", "After a reboot the earlier save is kept until its chats are back and every saved tmux session "
-         "that holds a pane without a chat exists in tmux again, or until you dismiss it. Sessions your "
-         "settings skip are not waited for. Saved chats says what is still waiting. X there, or "
-         "cat-herdr restore --dismiss, lets automatic saves resume and restores nothing; S and "
-         "cat-herdr save replace the earlier save at once. It stays among the saves however old it is, "
-         "until a later restart of tmux leaves a newer one."),
+    ("", "Automatic saves carry on at once after a restart of tmux. The save from before the restart stays "
+         "among the saves however old it is. After another restart it stays until the save that followed "
+         "it is over 7 days old."),
+    ("", "Until something is restored from it, Agents and Saved chats name it on one line, and count the "
+         "older ones. A restore from any save of the same tmux ends the line, and so does r on one whose "
+         "chats are all running. It stays when a chat or session failed or nothing could be opened, and "
+         "after a preview."),
+    ("", "cat-herdr restore uses the current save, which soon after a restart is a new one. For the earlier "
+         "save, find its number with cat-herdr saves and add --from with it."),
     ("", "cat-herdr saves lists every save; the file is in Cat Herdr's state directory."),
     ("", "A restored chat reopens with the model, effort and flags it was running with. Cat Herdr adds no "
          "permission flags or other defaults of its own. To use other flags, start chats through your own "
@@ -275,12 +281,13 @@ SAVED_CHATS_HELP = (
         ("R", "preview the selected session's layout. Press y to rebuild it or Esc to cancel"),
         ("a", "review a restore of the whole save, programs included; see Restore a whole save"),
         ("S", "save the chats in tmux now, along with all windows"),
-        ("X", "dismiss a waiting restore, so automatic saves resume"),
+        ("B", "select the save from before the restart; again for the next older one"),
         ("A", "open the archive of every chat kept in transcripts, however old"),
         ("Esc  b  q", "go back to Agents"),
     )),
     ("The tree", (
-        ("", "Saves cover 7 days, newest first. Each shows time, kind, count and changes."),
+        ("", "Saves cover 7 days, newest first, and the last from before a restart for longer. Each shows "
+             "time, kind, count and changes."),
         ("", "Chat rows show state, provider, model and effort when known, name and folder. "
              "A via label names the launcher that would reopen the chat."),
         ("", "r on a session or a save restores every chat under it that is in the open state."),
@@ -329,8 +336,7 @@ SAVED_CHATS_HELP = (
         ("", "The line after it counts the sessions restored, skipped and failed. A session fails when its "
              "folder is gone, a chat in it cannot resume, a program or rebuild command will not start, or "
              "tmux refuses it. A session made for it is removed again. Press a again to review what is left; "
-             "a session that cannot be rebuilt says why. The save waits until every session is back or "
-             "X dismisses it."),
+             "a session that cannot be rebuilt says why."),
     )),
     ("The archive", (
         ("", "A lists every interactive Claude Code and Codex chat kept in transcripts, of any age and "
@@ -1501,6 +1507,14 @@ class SavedChatsTree:
                 self.folds[row["key"]] = True
             self.selected = new[1]["key"]
 
+    def reveal(self, path):
+        """Open and select the save of this history file with its day; False when the tree does not hold it."""
+        found = holding_save(self.days, dict(kind="save", key=("save", path.name)))
+        if found:
+            self.folds.update({row["key"]: True for row in found})
+            self.selected = found[1]["key"]
+        return bool(found)
+
     def is_open(self, row):
         if row.get("lazy"):
             return bool(self.folds.get(row["key"]))
@@ -1843,34 +1857,40 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
     tree = SavedChatsTree()
     sessions = set(sessions)
     message = error = ""
-    asking = choosing = layout = waiting = everything = None
+    asking = choosing = layout = everything = None
+    earlier = saved.EarlierSaves()
     layout_offset = everything_offset = 0
     if pane is None:
         pane = sys.modules[__name__]
 
     def refresh():
-        nonlocal chats, refresh_at, error, waiting
+        nonlocal chats, refresh_at, error
         if time.monotonic() >= refresh_at:
             chats = snapshot()
             failed = autosave.refresh_when_due()
             # The status line below says this for as long as it is true, and after the page's own message.
             if failed != saved.UNKNOWN_VERSION:
                 error = failed or error
-            # Drawing runs no program: the line is judged again only when the save itself has changed.
-            if waiting and saved.load_save(saved.save_path()) != waiting.data:
-                waiting = saved.waiting_restore(*chats)
+            earlier.refresh(chats[0])
             refresh_at = time.monotonic() + 2
 
     def load(reveal):
-        nonlocal waiting
-        shared = {}
-        tree.load(saved.saves_tree(*chats, sessions, tree.folds.get(("transcripts",), False), shared=shared), reveal)
-        waiting = saved.waiting_restore(*chats, shared)
+        tree.load(saved.saves_tree(*chats, sessions, tree.folds.get(("transcripts",), False)), reveal)
+        earlier.refresh(chats[0])
+        earlier.ask_server()
+
+    def already_there(row):
+        """D or R found all it was asked for, as r does on a row whose chats all run. The archive has no save."""
+        if row.get("plan"):
+            saved.record_restore(row["plan"]["data"])
+            earlier.read()
 
     def place(row):
         try:
             result, opened = destination_dialog(screen, row, snapshot)
         except (saved.LayoutError, OSError, ValueError, subprocess.SubprocessError, RecursionError) as failure:
+            if isinstance(failure, saved.AlreadyThere):
+                already_there(row)
             return f"Cannot place chat · {failure}", ""
         if opened:
             sessions.add(opened)
@@ -1903,8 +1923,8 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
         status_text = error or message
         if not status_text and saved.unknown_version(saved.save_path()):
             status_text = saved.UNKNOWN_VERSION
-        elif not status_text and waiting:
-            status_text = saved.waiting_line(waiting)
+        elif not status_text:
+            status_text = earlier.notice("B opens it")
         status_lines = wrap_detail(status_text, room, min(3, max(1, height - 4)), words=True)
         capacity = max(1, height - 4 - max(0, len(status_lines) - 1))
         offset = tree.scroll(index, capacity, len(shown))
@@ -2007,6 +2027,7 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
                     windows = saved.session_layout(row, pane, dry_run=False)
                 except saved.LayoutError as failure:
                     message = str(failure)
+                    earlier.read()
                 else:
                     sessions.add(row["name"])
                     message = f"Restored {saved.window_count(len(windows))} in detached session {row['name']}"
@@ -2051,14 +2072,15 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
             chats = snapshot()
             message = autosave.manual_save(*chats)
             load(True)
-        elif key == ord("X"):
-            try:
-                dismissed = saved.dismiss_restore(*chats)
-            except OSError as failure:
-                message = f"Could not dismiss the waiting restore: {failure}"
-            else:
-                message = "Dismissed · automatic saves resume" if dismissed else "No restore is waiting"
-            waiting = saved.waiting_restore(*chats)
+        elif key == ord("B"):
+            earlier.read()
+            path = earlier.next_path(row["plan"]["history_path"] if row and row["kind"] == "save" else None)
+            if path and not tree.reveal(path):
+                # The save entered the history after the tree was built.
+                load(False)
+                tree.reveal(path)
+            if not path:
+                message = "No save from before a restart"
         elif key == ord("A"):
             if archive_page(screen, chats, refresh, help_page, place):
                 return True
@@ -2092,6 +2114,8 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
                     windows = saved.session_layout(row, pane, dry_run=True)
                 except saved.LayoutError as failure:
                     message = str(failure)
+                    if isinstance(failure, saved.AlreadyThere):
+                        already_there(row)
                 else:
                     layout = row, list(saved.layout_preview(windows))
                     layout_offset = 0
@@ -2100,6 +2124,9 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
                 asking = row
             else:
                 message = saved.nothing_to_open_message(row) if row else "Nothing to restore here"
+                if row:
+                    saved.found_running(row)
+                    earlier.read()
         elif not row:
             continue
         elif key in (curses.KEY_UP, ord("k"), curses.KEY_DOWN, ord("j")):
@@ -3818,7 +3845,7 @@ def agent_row_fields(indices, rows, records, name_start, width, marks, row_end, 
 
 def draw(screen, rows, selected, records, message, empty, palette, pages, page, preview=None, *,
          preview_open=False, autometta_available=True, failure_scroll=None, no_tmux_hint="", restore_hint="",
-         subscription_usage=None, row_prompt="", quota=(), activity=None, build=""):
+         subscription_usage=None, row_prompt="", quota=(), activity=None, build="", notice=None):
     rows = numbered(rows, selected)
     height, width = screen.getmaxyx()
     quota_line = quota_header(quota, width, palette) if quota else None
@@ -3944,6 +3971,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         end = height - reserved - preview_height
         # Without a detail the preview comes and goes with the selection, so it does not count here.
         plain = end + preview_height - first - furniture < needed
+    if message or row_prompt or not footer or not (details or preview_height):
+        # A message comes first, and without a detail or preview the hints are on the last line.
+        notice = None
+    notice = notice(width - 1) if notice else ""
     headed = 0 if plain else furniture
     layout = visible_rows(groups, selected, max(1, end - first - headed))
     inline = {}
@@ -3953,7 +3984,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         # Other details keep all their lines; a chat keeps its figures and a line each of its last turn.
         row = rows[selected]
         if previewing:
-            reserve = 3 + PREVIEW_LINES + int(bool(footer and message))
+            reserve = 3 + PREVIEW_LINES + int(bool(footer and (message or notice)))
         elif selected_page in ("cards", "finished", "runs", "failures") or (chat_view and selected_page == "seats"):
             reserve = max(reserve, len(selection_details(row, records.get(row["key"], {}), selected_page, width,
                                                          detail_limit, True, palette, selected_usage)))
@@ -4068,6 +4099,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         row_hint("agents", rows[selected], records.get(rows[selected]["key"], {}), pages)
         if rows and selected_page == "agents" else "")
 
+    if notice:
+        detail_limit = min(detail_limit, height - 2 - end - reserved)
     content = []
     if details and failure_scroll is not None and selected_page == "failures":
         content = failure_content(rows[selected], width, height, detail_limit + 1, failure_scroll)
@@ -4408,12 +4441,12 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             put(y, 0, line, muted)
     if feeding and content:
         focus = rows[selected] if selected_page == "agents" else None
-        activity.shown = paint_feed(put, end + reserved + 1 + (feed_detail or len(content)), height - int(bool(footer and message)),
+        activity.shown = paint_feed(put, end + reserved + 1 + (feed_detail or len(content)), height - int(bool(footer and (message or notice))),
                                     width, activity, feed_rows, palette, focus=focus,
                                     records=records, pages=pages, can_preview=can_preview)
-    if footer and message:
+    if footer and (message or notice):
         # A message keeps the pane's last line, under the detail or preview.
-        put(height - 1, 0, message, ink)
+        put(height - 1, 0, message or notice, ink)
     if preview is not None:
         top = height - preview_height
         geometry = (top, height, width) if preview_height else None
@@ -4424,7 +4457,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     screen.refresh()
     if preview is not None and preview_height:
         # Leave the last line to a message.
-        rows_shown = preview_height - bool(footer and message)
+        rows_shown = preview_height - bool(footer and (message or notice))
         preview["rows"] = paint_window(window["windows"].values(), os.environ.get("TMUX_PANE"),
                                        top, rows_shown, width, preview.get("rows", {}))
     return hits, tabs, can_preview
@@ -6034,6 +6067,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
     timed = None
     activity = ActivityFeed()
     build = build_label()
+    earlier = saved.EarlierSaves()
 
     def remember(snapshot, read_at):
         pages, records, _ = snapshot
@@ -6100,6 +6134,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
             quota = read_quota()
             restorable, error = autosave.refresh()
             autosave_error = error or autosave_error
+            earlier.refresh(pages.get("all_agents", pages["agents"]))
             pages = pages.copy()
             autometta_available = settings.autometta and autometta_live(pages)
             if landed is None:
@@ -6234,7 +6269,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
                                            subscription_usage=usage, quota=quota,
                                            row_prompt=OPEN_PROMPT if pending_chat and not autosave_error else "",
                                            activity=activity if page == "agents" else None,
-                                           build=build)
+                                           build=build,
+                                           notice=partial(earlier.notice, "s then B opens it") if page == "agents" else None)
         timeout = 2000 if timed is not None else max(1, int((refresh_at - time.monotonic()) * 1000))
         if page == "agents" and repo_tree.active and repo_tree.pending:
             timeout = min(timeout, 125)

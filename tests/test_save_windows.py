@@ -308,12 +308,7 @@ class SaveWindowsTests(unittest.TestCase):
         # The server was replaced and its pane ids start again: %2 is now another chat's pane.
         moved, recycled = self.row("worker", A, pane="%9", server="78"), self.row("other", B, pane="%2", server="78")
         autosave.remember([moved[0], recycled[0]], {**moved[1], **recycled[1]})
-        # The earlier save holds sessions with shells, and the windows of the new server were never read.
-        earlier = self.file()
-        self.assertEqual(autosave.save(), (False, ""))
-        self.assertEqual(self.file(), earlier)
-        self.assertEqual(saved.dismiss_restore([moved[0], recycled[0]], {**moved[1], **recycled[1]}).sessions,
-                         ["notes", "work"])
+        # The windows of the new server were never read, so the save at exit holds chats only.
         self.assertEqual(autosave.save(), (True, ""))
         self.assertEqual(sorted(chat["session_id"] for chat in self.file()["chats"]), [A, B])
         self.assertNotIn("windows", self.file())
@@ -454,13 +449,14 @@ class SaveWindowsTests(unittest.TestCase):
         self.assertEqual(saved.save_chats([], {}, automatic_plan=dict(inventory=inventory))[1], [])
         self.assertTrue(self.unchanged(before))
 
-    def test_an_automatic_save_still_waits_for_chats_saved_on_another_server(self):
+    def test_an_automatic_save_replaces_the_save_of_another_server_and_keeps_it_in_the_history(self):
         before = self.seed([dict(provider="claude", session_id=B, tmux_session="old", folder=str(self.home), name="old")])
         self.tmux([*split_window(), notes_window()])
         autosave = saved.DashboardAutosave()
         autosave.remember(*self.snapshot("worker", A))
         self.assertEqual(autosave.refresh()[1], "")
-        self.assertTrue(self.unchanged(before))
+        self.assertEqual([chat["session_id"] for chat in self.file()["chats"]], [A])
+        self.assertEqual([entry for _, entry in saved.history_entries()][1], dict(json.loads(before), kind="automatic"))
 
     def test_automatic_history_keeps_one_entry_until_what_lasts_changes(self):
         tmux = self.tmux([*split_window(), notes_window()])

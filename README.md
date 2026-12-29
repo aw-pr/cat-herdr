@@ -246,9 +246,13 @@ an exited chat.
 
 Cat Herdr saves your Claude Code and Codex chats so you can reopen them after a reboot. Chats are found in tmux: every pane with a Claude Code or Codex chat in the foreground is saved with its provider, session id, tmux session name, folder and name. A Codex chat's id comes from its status feed, its command line or the session file it has open. A status feed is the surest; press `s` in Help to set one up. OpenCode and Pi chats are skipped. The save is `saved-chats.json` in Cat Herdr's state directory.
 
-The dashboard saves by itself when it starts, when it quits or is shut down, and every 15 minutes. After a reboot the earlier save is waiting, and no automatic save replaces it until its chats are back and every saved tmux session that holds a pane without a chat exists in tmux again under its saved name, or until you dismiss it. A session that `[restore.sessions]` or `skip_folders` marks for skipping is not waited for. While a save waits, Saved chats (`s` on Agents) shows a line such as `Restore waiting · 2 chats not running · sessions not restored: work · X dismisses`. Press `X` there, or run `cat-herdr restore --dismiss`, to stop waiting and restore nothing; automatic saves then resume. `--dismiss` prints `Dismissed` and what it gave up, or `No restore is waiting` with exit status 1. `S` and `cat-herdr save` replace the earlier save at once. With two dashboards open, a dashboard skips an automatic save when the save file has changed since it last read its chats and windows. `S` and `cat-herdr save` always write. The earlier save stays among the saves however old it is, until a later restart of tmux leaves a newer one in its place. An automatic save never replaces a save file of another version, such as one left by a newer Cat Herdr: the dashboard says `Unknown save file version · automatic saves off · S on Saved chats replaces it`, and `S` or `cat-herdr save` replaces the file.
+The dashboard saves by itself when it starts, when it quits or is shut down, and every 15 minutes. Automatic saves carry on at once after a restart of tmux, such as a reboot, so `saved-chats.json` soon holds what runs now. The save from before the restart stays in the history, and Saved chats (`s` on Agents) opens it with `B`. With two dashboards open, a dashboard skips an automatic save when the save file has changed since it last read its chats and windows. `S` and `cat-herdr save` always write. An automatic save never replaces a save file of another version, such as one left by a newer Cat Herdr: the dashboard says `Unknown save file version · automatic saves off · S on Saved chats replaces it`, and `S` or `cat-herdr save` replaces the file.
 
-Every save is also kept in a `saves` folder beside `saved-chats.json` for 7 days. An automatic save is kept only when the chats or the tmux windows changed. `cat-herdr saves` lists them, newest first, with the chats added and removed since the one before, and `cat-herdr restore --from N` restores from one.
+Every save is also kept in a `saves` folder beside `saved-chats.json`, the history, for 7 days. An automatic save is kept only when the chats or the tmux windows changed. Some saves are kept for longer: the newest one always, the last one from before the latest restart however old it is, and the last one from before any earlier restart until the save that came after it is over 7 days old. `cat-herdr saves` lists them, newest first, with the chats added and removed since the one before, and `cat-herdr restore --from N` restores from one.
+
+Until you restore something from the save from before the restart, the last line of Agents and a line on Saved chats name it, for example `Save from before the restart · 2026-12-28 19:02 · 13 chats · 22 windows · s then B opens it`. In a narrow pane the line on Agents leaves out the figures and then the time. When older ones are waiting for a restore too, the line counts them, as in `1 older`. Press `s` and then `B` to select that save and open it; `B` again goes on to the next older one. `r`, `a`, `R` and `D` then work on it as on any save. The line goes once a restore from any save of the same tmux server opened something and nothing it tried failed, or found all it was asked for already running or in tmux; pressing `r` on a save whose chats all run is enough. It stays after a preview, a cancelled restore, a chat or session that failed, and a restore that could open nothing or skipped every session. The save itself stays in the history either way.
+
+`cat-herdr restore`, `restore --layout` and `restore --all` use the current save, which soon after a restart is a new one. To restore the earlier save from the command line, find its number with `cat-herdr saves` and add `--from N`.
 
 A save also records the windows of the tmux server, with or without a chat in them: each window's session, name and layout, and each pane's folder and the name of the program in its foreground. A pane that holds a saved chat is linked to it. Nothing else is kept from a pane: no scrollback, command line or environment. `cat-herdr save` and `S` save the windows even when no chat is running and say how many, as in `Saved 0 chats and 2 windows`. The automatic save never writes a save without a chat. A window is left out when a folder or program name in it holds a tab or a line break. When tmux cannot list its windows, or one of them lacks a layout, a folder or a program name, the save holds chats only.
 
@@ -286,6 +290,7 @@ For a new session, `via KEY` identifies the configured launcher marked on that s
 | `a` | On Saved chats, review restoring the whole save that holds the selection. `y` restores it and starts the programs under `[restore.programs]`, `Esc` cancels. |
 | `S` | On Saved chats, save the chats and windows in tmux. |
 | `A` | On Saved chats, open the archive of every chat kept in transcripts. `/` filters it, `Esc` goes back. |
+| `B` | On Saved chats, select and open the save from before the restart. Again for the next older one. |
 | `D` | Choose a destination for one chat. `Enter` previews, `y` opens, `Esc` cancels. |
 | `?` | On Saved chats, open Help. |
 | `Esc` | On Saved chats, go back to Agents. |
@@ -293,19 +298,21 @@ For a new session, `via KEY` identifies the configured launcher marked on that s
 | Command | Result |
 | --- | --- |
 | `cat-herdr save` | Save chats from tmux and print what was saved or skipped. |
-| `cat-herdr saves` | List the saves kept for 7 days, newest first. |
+| `cat-herdr saves` | List the saves in the history, newest first. |
 | `cat-herdr restore [-n] [--from N] [name...]` | Reopen the saved chats. `-n` lists what would open and opens nothing; names reopen only the chats with that name or tmux session. |
 | `cat-herdr restore --from-disk [--pick N,...]` | List recent transcripts, or open the numbered ones. |
 | `cat-herdr restore --layout NAME [--from N] [-n\|--dry-run]` | Rebuild one saved tmux session, or preview it with `-n`. |
 | `cat-herdr restore --layout NAME --programs` | Rebuild it and start the programs you allow in your settings. |
 | `cat-herdr restore --all [--from N] [-n\|--dry-run]` | Restore a whole save: every session and chat that is not back yet. `-n` reviews it and changes nothing. |
 
-Before a reboot, then after it (or nothing at all, if the dashboard was running and saved when the machine shut down):
+Save before a reboot (not needed if the dashboard was running, as it saved when the machine shut down) and restore after it:
 
 ```sh
 cat-herdr save
 cat-herdr restore
 ```
+
+This restores the earlier save only while it is still the current one, so before a dashboard has saved again. After that, use `cat-herdr saves` and `cat-herdr restore --from N`, or `s` then `B` in the dashboard.
 
 To rebuild one whole session, preview it with `cat-herdr restore --layout work -n`. Use the exact saved session name in place of `work`. Add `--from 2` to use the second save listed by `cat-herdr saves`. Remove `-n` to create a detached session with the saved window names, order, sizes and splits. Each chat resumes in its chat folder. Every other pane opens a shell in its saved folder, even if it was running an editor or a server.
 
@@ -313,14 +320,14 @@ To start such a program again, list it under `[restore.programs]` in your settin
 
 The session name must be free. Cat Herdr checks the whole layout, folders and chats before opening anything. If a chat uses a configured launcher, reopen it individually with `cat-herdr restore NAME`. If tmux fails partway through, inspect the new session before trying again. Cat Herdr leaves the windows it created in place.
 
-To bring back a whole save in one go, run `cat-herdr restore --all`. Review it first with `cat-herdr restore --all -n`, which changes nothing. Add `--from 2` to use the second save listed by `cat-herdr saves`. It takes no names and no other option. Each saved session is handled in turn:
+To bring back a whole save in one go, run `cat-herdr restore --all`. Review it first with `cat-herdr restore --all -n`, which changes nothing. It uses the current save, which soon after a restart is a new one; add `--from 2` to use the second save listed by `cat-herdr saves`. It takes no names and no other option. Each saved session is handled in turn:
 
 - A session that is already in tmux is left alone, and nothing is typed into it. The review says `exists`, or `exists · 1 chat not running` when a chat saved in it has stopped. Reopen such a chat with `cat-herdr restore NAME`.
 - A session your settings skip is left out and marked `skipped by settings`. A session with a rebuild command under `[restore.sessions]` gets a new detached session whose one pane runs that command, in the session's first saved folder or in your home folder when that folder is gone.
 - Any other session with saved windows is rebuilt as `--layout NAME --programs` rebuilds it. Chats resume once in their saved panes, a pane whose saved program name is a key under `[restore.programs]` starts that command, and every other pane opens a shell.
 - A session saved without windows has its chats reopened as `cat-herdr restore` reopens them. So has a session with a chat that reopens through your launcher: its windows are not rebuilt, and the review says `layout not rebuilt (launcher)`.
 
-A chat saved twice is opened once and its later copy is listed as `dropped`. A pane that pointed at the dropped copy, or at a chat that is already running, opens a shell in its saved folder. The settings are checked before anything is built, so an invalid file or a missing executable stops the whole restore with exit status 1. After that, a session that cannot be rebuilt, for example because a folder is gone, is reported with its reason and the others still go ahead. A session that fails part-way, whether while its windows are built, its command starts or its chats open, is removed again, so the next run can retry it. The last line counts the result, such as `Restored 4 sessions · 1 skipped · 1 failed`, and the exit status is 1 when a session failed. Sessions that were already there are not counted. Once nothing of the save is waiting, automatic saves resume.
+A chat saved twice is opened once and its later copy is listed as `dropped`. A pane that pointed at the dropped copy, or at a chat that is already running, opens a shell in its saved folder. The settings are checked before anything is built, so an invalid file or a missing executable stops the whole restore with exit status 1. After that, a session that cannot be rebuilt, for example because a folder is gone, is reported with its reason and the others still go ahead. A session that fails part-way, whether while its windows are built, its command starts or its chats open, is removed again, so the next run can retry it. The last line counts the result, such as `Restored 4 sessions · 1 skipped · 1 failed`, and the exit status is 1 when a session failed. Sessions that were already there are not counted.
 
 For example, to have an editor come back with its files, keep a `Session.vim` in the pane's folder (`:mksession` writes one) and list the editor in your settings:
 
@@ -457,7 +464,7 @@ its Help leave them out.
 | `cat-herdr -b` | A one-line `working/total` count for a status bar. Prints nothing when no agent is running. |
 | `cat-herdr save` | Save chats from tmux and print what was saved or skipped. |
 | `cat-herdr restore [-n] [--from N] [name...]` | Reopen the saved chats in tmux. `-n` lists what would open and opens nothing; `--from N` uses save N from `cat-herdr saves`; names reopen only the chats with that name or tmux session. Exits 1 when a chat that could open did not, or when a name matches no saved chat. |
-| `cat-herdr saves` | List the saves kept for 7 days, newest first, with the chats added and removed since the one before. |
+| `cat-herdr saves` | List the saves in the history, newest first, with the chats added and removed since the one before. |
 | `cat-herdr restore --from-disk [--pick N,...]` | List recent interactive chats found in Claude Code and Codex transcripts and open nothing; `--pick N,...` opens the numbered ones. |
 | `cat-herdr restore --layout NAME [--from N] [-n\|--dry-run]` | Rebuild one detached session from the current or numbered save. Preview with `-n` or `--dry-run`. Use separately from chat names and disk picks. |
 | `cat-herdr restore --layout NAME --programs` | The same, and start the programs listed under `[restore.programs]` in your settings in the panes saved with exactly that program name. Takes `--from N`, `-n` and `--dry-run` too. Exits 1 and opens nothing when the settings are invalid or a listed executable is missing. |

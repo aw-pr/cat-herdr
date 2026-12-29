@@ -211,7 +211,7 @@ class SavedTreeTests(SavesCase):
                          [[str(self.home / "a"), "claude", "--resume", A], [str(self.home / "b"), "claude", "--resume", B]])
         self.assertEqual(saved.restore_message(results), "Opened 2 chats")
         data = json.loads(self.path.read_text())
-        self.assertEqual((data["tmux_server"], [chat["name"] for chat in data["chats"]]), ("sock:1", ["kept"]))
+        self.assertEqual((data["tmux_server"], [chat["name"] for chat in data["chats"]]), ("elsewhere:9", ["kept"]))
         self.tmux.calls.clear()
         self.assertEqual(saved.restore_message(saved.restore_row(api, [], {})), "Opened 0 chats · 1 not opened · ? explains")
         self.assertEqual(self.tmux.changes(), [])
@@ -260,7 +260,7 @@ class SavedTreeTests(SavesCase):
             with self.subTest(names=names):
                 self.assertEqual(self.command(*names), (1, "", lines, []))
         usage = ("usage: cat-herdr restore [-n] [--from N] [name...] | --from-disk [--pick N,...]"
-                 " | --layout NAME [--from N] [-n|--dry-run] [--programs] | --dismiss"
+                 " | --layout NAME [--from N] [-n|--dry-run] [--programs]"
                  " | --all [--from N] [-n|--dry-run]\n")
         for args in (("--bogus",), ("web", "-x"), ("--from",)):
             with self.subTest(args=args):
@@ -326,7 +326,9 @@ class SavedChatsPageTests(SavesCase):
         for pane in PANES:
             with self.subTest(pane=pane.__name__):
                 before = self.files()
-                first, after_s, after_r = self.play(pane, [ord("S"), ord("R")], rows, records)
+                # An automatic save would replace the seeded one, and its count with it.
+                with patch.object(pane.saved.DashboardAutosave, "save", return_value=(False, "")):
+                    first, after_s, after_r = self.play(pane, [ord("S"), ord("R")], rows, records)
                 keys = footer_of(first)
                 self.assertIn("s:restore 2", keys)
                 self.assertLess(keys.index("s:restore 2"), keys.index("? Help"))
@@ -344,11 +346,12 @@ class SavedChatsPageTests(SavesCase):
 
                 def keys():
                     yield ord("s")
-                    self.assertEqual(self.ran(), ["list-panes"])
+                    # No row names the live tmux server, so the page asks once.
+                    self.assertEqual(self.ran(), ["list-panes", "display-message"])
                     for moment in (3, 6, 9):
                         clock.return_value = moment
                         yield -1
-                    self.assertEqual(self.ran(), ["list-panes"])
+                    self.assertEqual(self.ran(), ["list-panes", "display-message"])
 
                 _, page, *idle = self.play(pane, keys(), clock=clock)
                 self.assertEqual(self.snapshots, 4)
@@ -439,7 +442,7 @@ class SavedChatsPageTests(SavesCase):
                     self.assertIn(said, frame)
                     self.assertNotIn("y yes", frame)
                 self.assertTrue(frames[13].splitlines()[1].startswith("› ▾ Today"))
-                self.assertEqual(json.loads(self.path.read_text())["tmux_server"], "sock:1")
+                self.assertEqual(json.loads(self.path.read_text())["tmux_server"], "elsewhere:9")
 
     def test_restore_reports_what_did_not_open(self):
         self.week()
@@ -535,9 +538,9 @@ class SavedChatsPageTests(SavesCase):
         self.week()
         for pane in PANES:
             with self.subTest(pane=pane.__name__):
-                # Two rows taller than usual, so the first screen of Help still ends with the states.
+                # Taller than usual, so the first screen of Help still ends with the states.
                 frames = self.play(pane, [ord("?"), curses.KEY_NPAGE, ord("s"), 27, 27, ord("s"), ord("?"), ord("s"), 27, 27],
-                                   size=(SIZE[0] + 2, SIZE[1]))
+                                   size=(SIZE[0] + 3, SIZE[1]))
                 agents = " ".join((self.text(frames[1]) + self.text(frames[2])).split())
                 self.assertIn("s Open Saved chats", agents)
                 self.assertNotIn("R List", agents)
