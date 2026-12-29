@@ -4,7 +4,6 @@ import json
 import os
 import subprocess
 from datetime import datetime, timedelta, timezone
-from functools import lru_cache
 from pathlib import Path
 
 
@@ -12,8 +11,7 @@ LABELS = {"verifier_failed": "verifier fail", "failed": "failed", "stalled": "st
           "halted": "halted", "awaiting": "integrate", "queue-successor": "next card"}
 
 
-@lru_cache(maxsize=4096)
-def load_document(path, stamp):
+def load_document(path):
     if path.suffix == ".md":
         with path.open(encoding="utf-8") as stream:
             if stream.readline().strip() != "---":
@@ -38,11 +36,20 @@ def load_document(path, stamp):
     return data if isinstance(data, dict) else {}
 
 
+# One reading per file: state files change every minute, and keeping each version grew without limit.
+_documents = {}
+
+
 def document(path):
     try:
         stat = path.stat()
-        return load_document(path, (stat.st_ino, stat.st_mtime_ns, stat.st_size))
+        stamp = stat.st_ino, stat.st_mtime_ns, stat.st_size
+        held = _documents.get(path)
+        if held is None or held[0] != stamp:
+            held = _documents[path] = stamp, load_document(path)
+        return held[1]
     except (OSError, ValueError, subprocess.SubprocessError):
+        _documents.pop(path, None)
         return {}
 
 
