@@ -241,6 +241,9 @@ With
 also start the programs listed under [restore.programs] in the settings file,
 each in the panes saved with exactly that program name. It is valid only with
 .BR \-\-layout .
+With or without it, a pane that showed another tmux session gets a client
+attached to that session again and the pane that ran the dashboard runs it
+again; see RESTORING A TMUX LAYOUT.
 A restore of a whole save with
 .B \-\-all
 starts them without it.
@@ -252,7 +255,8 @@ so the earlier save needs its number. A session that exists is left alone. A
 session that
 [restore.sessions] or restore.skip_folders skips is left out, and one with a
 rebuild command gets a detached session whose pane runs that command. Any
-other session with saved windows is rebuilt with its chats, and with the
+other session with saved windows is rebuilt with its chats, its nested tmux
+clients and its dashboard pane, and with the
 programs listed under [restore.programs]. Chats saved without windows, or
 with a configured launcher, reopen as
 .B cat-herdr restore
@@ -536,7 +540,8 @@ them: each window's session, name and layout, and each pane's folder and the
 name of the program in its foreground. A pane that holds a saved chat is linked
 to it. For any other pane, a save also keeps the name of the session that a tmux
 client nested in the pane shows, and which pane ran the Cat Herdr dashboard.
-Restoring does not use these two yet. No scrollback, command line or
+A rebuilt session uses these two to attach the client again and to run the
+dashboard in its pane. No scrollback, command line or
 environment is kept.
 .B cat-herdr save
 and
@@ -637,8 +642,12 @@ to recheck that exact save and rebuild the detached session with its splits.
 A missing or changed save, a name in use or a running chat stops the restore.
 For a chat with a configured launcher, use
 .B r
-on the chat. Other panes open shells in their saved folders even when
-[restore.programs] lists the recorded command.
+on the chat. A pane that showed another tmux session gets a client attached
+to it again, and the pane that ran the dashboard runs it again. Other panes
+open shells in their saved folders even when
+[restore.programs] lists the recorded command. When a pane that showed a
+session opens a shell instead, the review says why and the message ends with
+the count, such as "1 not attached".
 .PP
 To restore a whole save, select it, or any session, chat or shell row under
 it, and press
@@ -736,11 +745,38 @@ and add
 .B cat-herdr restore \-\-layout NAME
 recreates the windows in order with their saved names, sizes and splits.
 Each linked chat resumes once in its chat folder. Other panes open a shell
-in the saved pane folder. Recorded programs never run by default.
+in the saved pane folder, apart from the two kinds below. Recorded programs
+never run by default.
 The session name must be free, the layout and settings valid, folders and
 providers available, and the chats stopped. If a configured launcher matches,
 use single-chat restore with the chat name so the launcher can build its own
 session. On failure the command exits 1 and leaves any new work in place.
+.PP
+A rebuilt session acts on the two fields a save keeps for a pane without a
+chat, with or without
+.BR \-\-programs ,
+and before any [restore.programs] entry for the pane's program name. The
+pane that ran the dashboard runs it again: a checkout starts its own
+launcher and the installed command starts the installed package with the
+same Python, and a file in the pane's folder is never loaded by it. A pane
+that showed another tmux session gets a tmux client attached to that exact
+session again, on the tmux server the pane belongs to. Cat Herdr builds the
+client from the checked session name and runs no command line from a save.
+When the client or the dashboard ends, the pane becomes the login shell in
+its folder.
+.PP
+A pane that showed a session opens a shell instead, and the preview and the
+output give the reason: "unsafe session name" when the saved name is not
+a letter, digit or underscore followed by those, spaces or hyphens;
+"could not read tmux clients" when tmux cannot list its clients;
+"would show itself" when the client would put a session inside itself,
+directly or through other sessions; "session NAME missing" when the
+session is not in tmux; and "could not attach NAME" when the client had
+not appeared after about three seconds. A slow client is not stopped and
+still attaches. The output has a line for each such pane and the last line
+ends with the count, such as "1 not attached". That is not a failure and
+the exit status does not change. An editor or any other
+program still comes back only through [restore.programs].
 .PP
 To start a program again, list it under [restore.programs] in the settings
 file and add
@@ -793,8 +829,12 @@ and
 restores a whole save and is the one command that follows these rules and
 starts the programs under [restore.programs] for every session; the
 .B a
-key on Saved chats does the same after its review. Each saved
-session is handled in save order. One that is already in tmux is left alone;
+key on Saved chats does the same after its review. Saved sessions are
+handled in save order, except that a session comes after the sessions its
+panes will show and a session that holds a dashboard pane comes last, so
+that a pane can attach to a session rebuilt in the same run. Of two
+sessions that showed each other, the one saved first is attached and the
+other pane opens a shell. A session that is already in tmux is left alone;
 its line says "exists", and adds "1 chat not running" when a chat saved
 in it has stopped. A skipped session is left out. A rebuild command runs
 word for word, with no shell, as the one pane of

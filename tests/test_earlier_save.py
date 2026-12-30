@@ -524,7 +524,7 @@ class SavedChatsPageTest(EarlierSaveCase):
         self.assertEqual(saved.load_save(self.path), data)
 
     def test_a_restore_of_the_whole_save_ends_the_line_unless_it_failed_or_was_refused(self):
-        built = [saved.AllStep("view", "layout", ["Session view"])]
+        built = [saved.AllStep("view", "layout", ["Session view"], [])]
         for outcome, held, ends in ((saved.RESTORED, False, True), (saved.FAILED, False, False), (saved.RESTORED, True, False)):
             with self.subTest(outcome=outcome, held=held):
                 saved.restored_path().unlink(missing_ok=True)

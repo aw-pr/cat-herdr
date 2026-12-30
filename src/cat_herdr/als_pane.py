@@ -28,7 +28,7 @@ from . import saved
 from .activity import ACTIVITY_LINES, bind_codex_panes, chat_steps, collect
 from .build import build_label
 from .als_alerts import LABELS, controller_home, current_alerts, current_notices
-from .als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pane_matches
+from .als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, nested_attach, output, pane_attach, pane_matches
 from .als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
                        run_figures, stage_models, SEAT_OF_ROLE)
 from .native import link_parents, merge_rows, pane_hints, published_identity, snapshots
@@ -325,6 +325,13 @@ SAVED_CHATS_HELP = (
         ("", "R checks the same save again before creating a detached session. Chats resume once. "
              "Other panes open shells in their saved folders. Recorded programs never run here. "
              "The name must be free and the chats stopped. For a configured launcher, use r on the chat."),
+        ("", "With R and a, a pane that showed another tmux session gets a client attached to it again, and "
+             "the pane that ran the dashboard runs it again. When either ends the pane becomes a login shell. "
+             "Editors and other programs still need [restore.programs]."),
+        ("", "Such a pane opens a shell instead, and the review says why: unsafe session name, could not "
+             "read tmux clients, would show itself (a session never shows itself, directly or through "
+             "others), or session NAME missing. A client that has not appeared after about three seconds "
+             "is counted too. The message then ends with the count, as in 1 not attached."),
     )),
     ("Restore a whole save", (
         ("a", "on a save or any session, chat or shell under it, list what cat-herdr restore --all -n "
@@ -723,17 +730,6 @@ def session_snapshot(cctop=True):
         if "status" not in row:
             row["status"] = fallback_state(row["tmux"])
     return rows, records, empty
-
-
-def nested_attach(tmux, target):
-    """argv for a second client of the server `tmux` names, to run from inside tmux."""
-    return ["env", "-u", "TMUX", "-u", "TMUX_PANE", *tmux, "attach-session", "-t", target]
-
-
-def pane_attach(tmux, target):
-    """argv for a pane holding a nested client that leaves a login shell behind when it detaches."""
-    shell = os.environ.get("SHELL") or "/bin/sh"
-    return ["/bin/sh", "-c", f"{shlex.join(nested_attach(tmux, target))}; exec {shlex.quote(shell)} -l"]
 
 
 def tmux_version():
@@ -1803,7 +1799,7 @@ def paint_layout_preview(screen, row, lines, offset, capacity, room):
         screen.addstr(1, 0, LAYOUT_PROMPT, curses.A_BOLD)
     for y, line in enumerate(lines[offset:offset + capacity], 3):
         screen.addstr(y, 0, fit(line, room))
-    hint = "Non-chat panes open shells"
+    hint = "Other panes open shells"
     if len(lines) > capacity:
         hint += f" · ↑↓ scroll {offset + 1}–{offset + capacity}/{len(lines)}"
     screen.addstr(capacity + 3, 0, fit(hint, room), curses.A_DIM)
@@ -2030,7 +2026,7 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
                     earlier.read()
                 else:
                     sessions.add(row["name"])
-                    message = f"Restored {saved.window_count(len(windows))} in detached session {row['name']}"
+                    message = saved.layout_summary(row["name"], windows)
                     load(False)
             elif key in (*BACK_KEYS, ord("q")):
                 layout, message = None, "Restore cancelled"

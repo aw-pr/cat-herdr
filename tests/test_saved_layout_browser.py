@@ -87,10 +87,41 @@ class SavedLayoutBrowser(unittest.TestCase):
                 self.assertIn("shell  notes  editor  ~", frames[1])
                 self.assertRegex(frames[3], r"› desk +Restore layout\? y yes · Esc no")
                 self.assertIn("Window notes (80x24)", frames[3])
+                self.assertEqual(frames[3].splitlines()[-1], "Other panes open shells")
                 self.assertIn("Restore cancelled", frames[4])
                 self.assertIn("Restored 1 window in detached session desk", frames[-1])
                 self.build.assert_called_once()
                 self.assertEqual(self.build.call_args.args[1][0].panes, [saved.LayoutPane(str(self.home), None)])
+                self.build.reset_mock()
+
+    def test_nested_panes_are_reviewed_and_those_not_attached_are_counted(self):
+        panes = [dict(self.shell, command="tmux", shows="work"), dict(self.shell, command="Python", dashboard=True),
+                 dict(self.shell, command="tmux", shows="work; exit"), dict(self.shell, command="tmux", shows="gone")]
+        self.data["windows"] = [dict(self.window, window=f"w{at}", panes=[pane]) for at, pane in enumerate(panes)]
+        config = saved.config.config_path()
+        config.parent.mkdir(parents=True)
+        config.write_text('[restore.programs]\ntmux = ["/bin/false"]\nPython = ["/bin/false"]\n')
+        self.build.return_value = [["%1"], ["%2"], ["%3"], ["%4"]]
+        live = saved.LiveShows("/tmp/socket", frozenset({"work"}), {}, {"%1": "/dev/ttys001"},
+                               frozenset({("/dev/ttys001", "work")}))
+        for attached, message in ((live, "Restored 4 windows in detached session desk · 2 not attached"),
+                                  (live._replace(clients=frozenset()),
+                                   "Restored 4 windows in detached session desk · 3 not attached")):
+            with self.subTest(message=message), patch.object(saved, "live_shows", return_value=attached), \
+                    patch.object(saved, "CLIENT_WAIT", 0):
+                frames = self.play("jRy", width=140)
+                home = str(self.home)
+                self.assertEqual([line.strip() for line in frames[2].splitlines() if home in line], [
+                    f"attach work  {home}", f"dashboard  {home}", f"shell  {home} · unsafe session name",
+                    f"shell  {home} · session gone missing"])
+                self.assertEqual(frames[2].splitlines()[-1], "Other panes open shells")
+                self.assertNotIn("exit", frames[2])
+                self.assertIn(message, frames[-1])
+                built = [window.panes[0] for window in self.build.call_args.args[1]]
+                self.assertEqual(built, [
+                    saved.LayoutPane(home, None, shows="work", socket="/tmp/socket"), saved.LayoutPane(home, None, dashboard=True),
+                    saved.LayoutPane(home, None, shows="", reason="unsafe session name"),
+                    saved.LayoutPane(home, None, shows="gone", reason="session gone missing")])
                 self.build.reset_mock()
 
     def test_newer_save_in_same_second_cannot_redirect_confirmation(self):

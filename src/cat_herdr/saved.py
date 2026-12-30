@@ -20,7 +20,7 @@ from typing import NamedTuple, Optional
 from . import config, native
 from .als_runs import EFFORT_TAGS
 from .usage import chat_effort
-from .als_tmux import output
+from .als_tmux import output, pane_attach, then_login_shell
 
 MARK = "@cat-herdr-chat"
 LAUNCHER_MARK = "@cat-herdr-launcher"
@@ -2282,9 +2282,23 @@ def layout_geometry(layout, count):
 
 
 class LayoutPane(NamedTuple):
+    """One pane of a planned layout: a chat, the dashboard, a client of another session, a recipe or a shell.
+
+    shows is the checked name of the session a tmux client in the pane showed, "" for a name that is not safe
+    and None for a pane that showed none. reason says why such a pane opens a shell, and socket names the
+    tmux server for the client of one that does not.
+    """
     folder: str
     chat: Optional[dict]
     program: tuple = ()
+    dashboard: bool = False
+    shows: Optional[str] = None
+    reason: str = ""
+    socket: str = ""
+
+    @property
+    def attaches(self):
+        return bool(self.shows) and not self.reason
 
 
 class LayoutWindow(NamedTuple):
@@ -2309,9 +2323,20 @@ def check_session_name(name):
         raise LayoutError("unsafe tmux session name")
 
 
+def safe_session_name(name):
+    try:
+        check_session_name(name)
+    except (LayoutError, TypeError):
+        return False
+    return True
+
+
 def layout_windows(name, data, recipes=None, shells=None):
     """The windows of one saved session, checked whole. recipes is {program name: argv} from the settings:
     a pane without a chat whose saved program name is one of those keys, letter for letter, gets that argv.
+
+    A pane without a chat that ran the dashboard, or showed another session, is marked so and gets no recipe.
+    Whether a client attaches again depends on live tmux: settle_shows decides it.
 
     shells is given only by a restore of everything: the marks of this session's chats that must not be
     resumed here. A pane that refers to one of them, or again to a chat already placed, then opens a shell
@@ -2365,8 +2390,15 @@ def layout_windows(name, data, recipes=None, shells=None):
             folder = chat["folder"] if chat else item.get("folder")
             if not layout_word(folder) or not os.path.isabs(folder):
                 raise LayoutError(f"invalid folder in {title}")
-            program = recipes.get(item["command"], ()) if recipes and "chat" not in item else ()
-            actions.append(LayoutPane(folder, chat, program))
+            if "chat" in item:
+                actions.append(LayoutPane(folder, chat))
+            elif item.get("dashboard") is True:
+                actions.append(LayoutPane(folder, None, dashboard=True))
+            elif "shows" in item:
+                shows = item["shows"] if safe_session_name(item["shows"]) else ""
+                actions.append(LayoutPane(folder, None, shows=shows, reason="" if shows else UNSAFE_NAME))
+            else:
+                actions.append(LayoutPane(folder, None, recipes.get(item["command"], ()) if recipes else ()))
         selected.append(LayoutWindow(title, geometry, actions))
     if not selected:
         raise LayoutError(f"no saved layout for session {name}")
@@ -2389,6 +2421,152 @@ def layout_tmux(*words, allow_absent=False):
             return ""
         raise LayoutError(f"tmux {words[0]} failed: {reason or done.returncode}")
     return done.stdout.rstrip("\n")
+
+
+UNSAFE_NAME = "unsafe session name"
+CLIENT_WAIT = 3
+
+
+class LiveShows(NamedTuple):
+    """Live tmux at one moment, as a pane that showed a session needs it.
+
+    links is {session name: the sessions that clients in its panes show}, terminals {pane id: terminal} and
+    clients holds (terminal, session name) for each client. socket is "" when no server runs.
+    """
+    socket: str
+    sessions: frozenset
+    links: dict
+    terminals: dict
+    clients: frozenset
+
+
+def fenced_rows(fields, *words):
+    """These fields of each line of a tmux list command; none when no server runs.
+
+    Each line is fenced by a word made for this call, so text a session supplies cannot pass for a line of
+    its own. LayoutError when the command fails or a line cannot be read for certain.
+    """
+    fence = secrets.token_hex(8)
+    template = "\t".join([fence, *("#{" + field + "}" for field in fields), fence])
+    listed = layout_tmux(*words, "-F", template, allow_absent=True)
+    rows = [line.split("\t") for line in listed.split("\n")] if listed else []
+    if any(len(row) != len(fields) + 2 or row[0] != fence or row[-1] != fence for row in rows):
+        raise LayoutError(f"cannot read tmux {words[0]}")
+    return [row[1:-1] for row in rows]
+
+
+def live_shows():
+    """LiveShows of this moment. LayoutError when the panes, the clients or the server's socket cannot be read."""
+    panes = fenced_rows(("socket_path", "pane_id", "pane_tty", "session_name"), "list-panes", "-a")
+    clients = fenced_rows(("client_tty", "client_session"), "list-clients") if panes else []
+    sockets = {socket for socket, _, _, _ in panes}
+    if panes and (len(sockets) != 1 or not all(layout_word(socket) and os.path.isabs(socket) for socket in sockets)):
+        raise LayoutError("cannot tell the socket of the tmux server")
+    owner = {terminal: session for _, _, terminal, session in panes if terminal}
+    links = {}
+    for terminal, session in clients:
+        if terminal in owner and session:
+            links.setdefault(owner[terminal], set()).add(session)
+    return LiveShows(sockets.pop() if sockets else "", frozenset(session for _, _, _, session in panes), links,
+                     {pane_id: terminal for _, pane_id, terminal, _ in panes}, frozenset(map(tuple, clients)))
+
+
+def reaches(links, start, goal):
+    """Whether following what sessions show, from start, arrives at goal."""
+    seen, ahead = set(), [start]
+    while ahead:
+        name = ahead.pop()
+        if name == goal:
+            return True
+        if name not in seen:
+            seen.add(name)
+            ahead.extend(links.get(name, ()))
+    return False
+
+
+def settle_shows(layouts, coming=(), made=None):
+    """Decide for each pane that showed a session whether a client attaches to it again.
+
+    layouts is {session name: windows} for the sessions about to be built, in save order, and comes back with
+    each such pane given a socket or the reason it opens a shell. A pane is refused when its own session could
+    be reached again from the one it shows: by the links of live clients, by those of `made` ({session: the
+    sessions it shows} from earlier in this restore, whose clients may not be up yet) and by the links
+    accepted so far. The session it shows must be in tmux or among `coming`, those still to be made.
+    tmux is read only when a pane asks for a session.
+    """
+    if not any(pane.attaches for windows in layouts.values() for window in windows for pane in window.panes):
+        return layouts
+    try:
+        live = live_shows()
+    except LayoutError:
+        live = None
+    links = {name: set(shown) for name, shown in live.links.items()} if live else {}
+    for name, shown in (made or {}).items():
+        links.setdefault(name, set()).update(shown)
+    settled = {}
+    for name, windows in layouts.items():
+        settled[name] = []
+        for window in windows:
+            panes = []
+            for pane in window.panes:
+                if pane.attaches:
+                    if live is None:
+                        pane = pane._replace(reason="could not read tmux clients")
+                    elif reaches(links, pane.shows, name):
+                        pane = pane._replace(reason="would show itself")
+                    elif pane.shows not in live.sessions and pane.shows not in coming:
+                        pane = pane._replace(reason=f"session {pane.shows} missing")
+                    else:
+                        links.setdefault(name, set()).add(pane.shows)
+                        pane = pane._replace(socket=live.socket)
+                panes.append(pane)
+            settled[name].append(window._replace(panes=panes))
+    return settled
+
+
+def shown_sessions_of(windows):
+    """The sessions these windows attach a client to, in pane order."""
+    return [pane.shows for window in windows for pane in window.panes if pane.attaches]
+
+
+def await_clients(windows, built):
+    """The windows as built: a pane whose client is not in list-clients after about CLIENT_WAIT seconds says so.
+
+    `built` holds the pane ids build_layout returned. Such a client is left alone, since one that is only slow
+    still attaches. A tmux that cannot be read counts as a client that did not appear, never as a failed build.
+    """
+    if not shown_sessions_of(windows):
+        return windows
+    wanted = {pane_id: pane.shows for window, ids in zip(windows, built)
+              for pane, pane_id in zip(window.panes, ids) if pane.attaches}
+    deadline = time.monotonic() + CLIENT_WAIT
+    while True:
+        try:
+            live = live_shows()
+            absent = {pane_id for pane_id, name in wanted.items() if (live.terminals.get(pane_id), name) not in live.clients}
+        except LayoutError:
+            absent = set(wanted)
+        if not absent or time.monotonic() >= deadline:
+            break
+        time.sleep(.1)
+    return [window._replace(panes=[pane._replace(reason=f"could not attach {pane.shows}") if pane_id in absent else pane
+                                   for pane, pane_id in zip(window.panes, ids)])
+            for window, ids in zip(windows, built)]
+
+
+def unattached_lines(windows):
+    """A line for each pane that showed a session and is a shell now, with the reason."""
+    return [f"  shell  {pane.folder}{SEPARATOR}{pane.reason}" for window in windows for pane in window.panes if pane.reason]
+
+
+def not_attached(count):
+    return f"{SEPARATOR}{count} not attached" if count else ""
+
+
+def layout_summary(name, windows):
+    """The last line of a rebuilt session, from the windows run_layout returned."""
+    return (f"Restored {window_count(len(windows))} in detached session {name}"
+            + not_attached(len(unattached_lines(windows))))
 
 
 DESTINATION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
@@ -2485,18 +2663,20 @@ def layout_plan(name, data, pane, programs):
     settings = layout_settings(programs)
     windows = layout_windows(name, data, dict(settings.programs) if programs else None)
     check_layout(name, windows, pane, settings)
-    return windows
+    return settle_shows({name: windows})[name]
 
 
 def layout_chats(windows, settings):
     """The chats these windows resume, once each folder is there, a program can start and no chat needs a launcher."""
     chats = []
     for window in windows:
-        for folder, chat, program in window.panes:
+        for folder, chat, program, dashboard, *_ in window.panes:
             if not os.path.isdir(folder) or not os.access(folder, os.X_OK):
                 raise LayoutError(f"folder unavailable: {folder}")
-            if program and not os.path.isabs(sys.executable or ""):
+            if (program or dashboard) and not os.path.isabs(sys.executable or ""):
                 raise LayoutError("cannot start programs: the path of this Python is unknown")
+            if dashboard and not all(layout_word(word) for word in dashboard_command()):
+                raise LayoutError("cannot start the dashboard: tmux cannot be given its path")
             if chat:
                 found = chat_launcher(chat, settings.launchers)
                 if found:
@@ -2564,17 +2744,45 @@ def check_started_pane(pane, started, mark=""):
         raise LayoutError(f"{started} {reason}")
 
 
+def login_shell():
+    """The user's shell when it can be started, else /bin/sh."""
+    shell = os.environ.get("SHELL", "")
+    return shell if layout_word(shell) and os.path.isabs(shell) and os.access(shell, os.X_OK) else "/bin/sh"
+
+
+DASHBOARD_START = ("import sys; folder = sys.argv.pop(1); folder in sys.path or sys.path.append(folder); "
+                   "from cat_herdr.cli import run; sys.exit(run())")
+
+
+def dashboard_command():
+    """The words that start the Cat Herdr this module is part of as a dashboard, with the Python that runs it.
+
+    A checkout starts its own launcher, which finds its modules beside itself. The installed package is named
+    by the folder that holds it, since a pane inherits no PYTHONPATH. Neither lets a file in the pane's folder
+    be imported: -m puts that folder first on the module path, and so does -c without -I.
+    """
+    package = Path(__file__).resolve().parent
+    launcher = package.parents[1] / "cat-herdr"
+    if __name__.partition(".")[0] == "src" and launcher.is_file():
+        return [sys.executable, "-E", str(launcher), "--dash"]
+    return [sys.executable, "-I", "-c", DASHBOARD_START, str(package.parent), "--dash"]
+
+
 def create_layout_pane(action, *words, created=None):
     """Start one pane; (session id, window id, pane id). `created` is told the session id as soon as tmux has made the pane."""
-    folder, chat, program = action
+    folder, chat, program = action[:3]
     if chat:
         command = open_command(chat)
+    elif action.dashboard:
+        command = then_login_shell(dashboard_command(), login_shell())
+    elif action.attaches and action.socket:
+        # The = holds tmux to the exact name: without it a longer name that starts alike would do.
+        command = pane_attach(["tmux", "-S", action.socket], "=" + action.shows, login_shell())
     elif program:
         command = program_command(program)
     else:
         # Omitting the command can run a program from tmux's default-command option.
-        shell = os.environ.get("SHELL", "")
-        command = [shell if layout_word(shell) and os.path.isabs(shell) and os.access(shell, os.X_OK) else "/bin/sh", "-l"]
+        command = [login_shell(), "-l"]
     # tmux expands formats in -c. A saved path must remain literal.
     result = layout_tmux(*words, "-d", "-P", "-F", "#{session_id} #{window_id} #{pane_id}",
                          "-c", folder.replace("#", "##"), *command)
@@ -2592,8 +2800,11 @@ def create_layout_pane(action, *words, created=None):
 
 
 def build_layout(name, windows, created=None):
-    """Build the windows in a new session. `created` is told the id of that session once tmux has made it."""
-    session = None
+    """Build the windows in a new session; the pane ids of each window, in pane order.
+
+    `created` is told the id of that session once tmux has made it.
+    """
+    session, built = None, []
     for title, geometry, panes in windows:
         size = ["-x", str(geometry.width), "-y", str(geometry.height)]
         if session is None:
@@ -2617,15 +2828,18 @@ def build_layout(name, windows, created=None):
         layout = layout_tmux("display-message", "-p", "-t", first, "#{window_layout}")
         if layout_geometry(layout, len(panes)) != geometry:
             raise LayoutError(f"tmux could not reproduce the geometry of {title}")
+        built.append([created[index] for index in range(len(panes))])
+    return built
 
 
 def layout_preview(windows):
     for title, geometry, panes in windows:
         yield f"  Window {title} ({geometry.width}x{geometry.height})"
-        for folder, chat, program in panes:
-            action = f"resume {chat['provider']} {chat['name']}" if chat else \
-                f"run {program[0]}" if program else "shell"
-            yield f"    {action}  {folder}"
+        for pane in panes:
+            folder, chat, program = pane[:3]
+            action = f"resume {chat['provider']} {chat['name']}" if chat else "dashboard" if pane.dashboard else \
+                f"attach {pane.shows}" if pane.attaches else f"run {program[0]}" if program else "shell"
+            yield f"    {action}  {folder}" + (SEPARATOR + pane.reason if pane.reason else "")
 
 
 def check_selected_save(history_path, data):
@@ -2643,7 +2857,9 @@ def session_there(name, data):
 
 
 def run_layout(name, data, dry_run, pane, programs=False, *, history_path=None):
-    """Validate and optionally build the selected layout. A browser selection pins one dated copy.
+    """Validate and optionally build the selected layout; its windows. A browser selection pins one dated copy.
+
+    The windows of a build say which panes that showed a session are shells, for layout_summary.
 
     Building holds the restore lock from before the first check to the last window.
     """
@@ -2677,8 +2893,9 @@ def checked_layout(name, data, dry_run, pane, programs, history_path):
         windows = layout_plan(name, data, pane, programs)
         check_source()
         building = True
-        build_layout(name, windows)
+        built = build_layout(name, windows)
         record_restore(data)
+        windows = await_clients(windows, built)
     except (LayoutError, OSError, ValueError, RecursionError) as error:
         prefix = f"Restore stopped, check {name} for partial work" if building else "Cannot restore layout"
         there = sourced and not building and (isinstance(error, AlreadyThere) or not dry_run and session_there(name, data))
@@ -2705,7 +2922,9 @@ def restore_layout(name, data, dry_run, pane, programs=False):
         for line in layout_preview(windows):
             print(line)
     else:
-        print(f"Restored {window_count(len(windows))} in detached session {name}")
+        for line in unattached_lines(windows):
+            print(line)
+        print(layout_summary(name, windows))
     return 0
 
 
@@ -2727,10 +2946,16 @@ class AllStep(NamedTuple):
 
 
 class AllResult(NamedTuple):
-    """What a restore of everything did with one saved session; the outcome is "" for one it left alone."""
+    """What a restore of everything did with one saved session; the outcome is "" for one it left alone.
+
+    unattached counts its panes that showed a session and are shells now. shows names the sessions its panes
+    were given a client of, whether or not that client is up yet.
+    """
     name: str
     outcome: str
     lines: list
+    unattached: int = 0
+    shows: tuple = ()
 
 
 class AllLive(NamedTuple):
@@ -2799,7 +3024,7 @@ def all_step(name, action, data, settings, live):
             for chat in layout_chats(layout, settings):
                 if states.get(id(chat)) != "open":
                     raise LayoutError(f"cannot resume {chat_mark(chat)}: {states.get(id(chat), 'not saved')}")
-            return AllStep(name, "layout", [title, *layout_preview(layout), *dropped_lines], layout, dropped)
+            return layout_step(name, layout, dropped)
     except LayoutError as error:
         return AllStep(name, "unfit", [f"{title} \u00b7 cannot be rebuilt \u00b7 {error}", *dropped_lines], str(error), dropped)
     if not chats:
@@ -2818,15 +3043,79 @@ def all_step(name, action, data, settings, live):
     return AllStep(name, "chats", lines, (entries, by_launcher), dropped)
 
 
-def review_all(data, pane):
-    """The review of a restore of everything: an AllStep for each saved session, in save order. Nothing is changed.
+def layout_step(name, windows, dropped):
+    """The step that rebuilds a session from these windows."""
+    lines = [f"Session {name}", *layout_preview(windows),
+             *("  " + preview_line(chat, DROPPED, dropped_reason(first)) for chat, first in dropped)]
+    return AllStep(name, "layout", lines, windows, dropped)
 
-    LayoutError when the settings are unfit or live tmux cannot be read.
+
+def makes_session(step):
+    """Whether carrying out this step would put its session in tmux."""
+    return step.kind in ("layout", "command") or step.kind == "chats" and any(state == "open" for _, state in step.work[0])
+
+
+def holds_dashboard(windows):
+    """Whether one of these saved windows has a pane that restores as the dashboard."""
+    for window in windows:
+        panes = window.get("panes")
+        for pane in panes if isinstance(panes, list) else ():
+            if isinstance(pane, dict) and "chat" not in pane and pane.get("dashboard") is True:
+                return True
+    return False
+
+
+def turn_order(steps, data):
+    """The steps in the order a restore takes them.
+
+    That is save order with the sessions that hold a dashboard pane moved to the end, and before each session
+    the ones its panes will attach to, and before those the ones they attach to. Without either it is save order.
     """
-    settings = layout_settings(True, sessions=True)
-    live = all_live(data, pane)
-    steps = [all_step(name, action, data, settings, live) for name, action in session_actions(data, settings).items()]
-    return [step for step in steps if step]
+    by_name = {step.name: step for step in steps}
+    shows = {step.name: shown_sessions_of(step.work) for step in steps if step.kind == "layout"}
+    last = {window["session"] for _, window in session_windows(data) if holds_dashboard([window])}
+    ordered, placed = [], set()
+    for first in [*(step for step in steps if step.name not in last), *(step for step in steps if step.name in last)]:
+        if first.name in placed:
+            continue
+        opened, path = {first.name}, [(first.name, iter(shows.get(first.name, ())))]
+        while path:
+            name, targets = path[-1]
+            target = next((target for target in targets if target in by_name and target not in placed | opened), None)
+            if target is None:
+                path.pop()
+                placed.add(name)
+                ordered.append(by_name[name])
+            else:
+                opened.add(target)
+                path.append((target, iter(shows.get(target, ()))))
+    return ordered
+
+
+def plan_all(data, settings, live, waiting=None, made=None):
+    """An AllStep for each saved session that holds something to restore, in the order a restore takes them.
+
+    `waiting` limits the plan to those names: the sessions a restore under way has not come to. `made` is what
+    the sessions it built show, for settle_shows. The panes that showed a session are settled across all the
+    steps together, in save order, so that of two sessions that show each other the one saved first is attached.
+    """
+    steps = [all_step(name, action, data, settings, live) for name, action in session_actions(data, settings).items()
+             if waiting is None or name in waiting]
+    steps = [step for step in steps if step]
+    layouts = {step.name: step.work for step in steps if step.kind == "layout"}
+    settled = settle_shows(layouts, {step.name for step in steps if makes_session(step)}, made)
+    if settled is not layouts:
+        steps = [layout_step(step.name, settled[step.name], step.dropped) if step.kind == "layout" else step
+                 for step in steps]
+    return turn_order(steps, data)
+
+
+def review_all(data, pane):
+    """The review of a restore of everything: an AllStep for each saved session, in the order of turn_order.
+
+    Nothing is changed. LayoutError when the settings are unfit or live tmux cannot be read.
+    """
+    return plan_all(data, layout_settings(True, sessions=True), all_live(data, pane))
 
 
 def review_lines(steps):
@@ -2950,22 +3239,29 @@ def run_all_step(step, settings):
         return AllResult(name, FAILED, [f"{title} \u00b7 failed \u00b7 {step.work}", *dropped])
     if step.kind == "chats":
         return open_all_chats(step, settings)
-    created = []
+    created, windows = [], []
     try:
         if step.kind == "command":
             build_command(name, *step.work, created)
             done = step.lines[0]
         else:
-            build_layout(name, step.work, created)
+            built = build_layout(name, step.work, created)
             done = f"{title} \u00b7 restored {window_count(len(step.work))}"
     except (LayoutError, OSError, ValueError, RecursionError) as error:
         reason = str(error) if remove_created(created) else f"{error} \u00b7 check {name} for partial work"
         return AllResult(name, FAILED, [f"{title} \u00b7 failed \u00b7 {reason}", *dropped])
-    return AllResult(name, RESTORED, [done, *dropped])
+    shows = ()
+    if step.kind == "layout":
+        # A client that is slow to appear may still come, so its link counts for the sessions built after this one.
+        shows = tuple(shown_sessions_of(step.work))
+        windows = await_clients(step.work, built)
+    shells = unattached_lines(windows)
+    return AllResult(name, RESTORED, [done, *shells, *dropped], len(shells), shows)
 
 
 def restore_all(data, pane, report=None):
-    """Restore every session of a save that is not in tmux; an AllResult for each saved session, in save order.
+    """Restore every session of a save that is not in tmux; an AllResult for each saved session, in the order
+    of turn_order.
 
     The settings are checked before anything is built (LayoutError). Each session is planned again from
     live tmux just before its turn, so one that has appeared since a review is left alone. `report` is
@@ -2979,17 +3275,23 @@ def restore_all(data, pane, report=None):
 def restore_sessions(data, pane, report):
     """restore_all, for a caller that holds the restore lock."""
     settings = layout_settings(True, sessions=True)
-    results = []
-    for name, action in session_actions(data, settings).items():
+    waiting = list(session_actions(data, settings))
+    results, made = [], {}
+    while waiting:
         try:
-            step = all_step(name, action, data, settings, all_live(data, pane))
-            result = run_all_step(step, settings) if step else None
+            steps = plan_all(data, settings, all_live(data, pane), waiting, made)
+            if not steps:
+                break
+            # The sessions the first one shows have had their turn, so what it attaches to is in tmux by now.
+            waiting = [step.name for step in steps]
+            result = run_all_step(steps[0], settings)
         except LayoutError as error:
-            result = AllResult(name, FAILED, [f"Session {name} \u00b7 failed \u00b7 {error}"])
-        if result:
-            results.append(result)
-            if report:
-                report(result)
+            result = AllResult(waiting[0], FAILED, [f"Session {waiting[0]} \u00b7 failed \u00b7 {error}"])
+        waiting = waiting[1:]
+        made[result.name] = result.shows
+        results.append(result)
+        if report:
+            report(result)
     if sessions_restored(results):
         record_restore(data)
     return results
@@ -3001,7 +3303,7 @@ def all_summary(results):
     for outcome in (SKIPPED, FAILED):
         if counts[outcome]:
             text += f" \u00b7 {counts[outcome]} {outcome}"
-    return text
+    return text + not_attached(sum(result.unattached for result in results))
 
 
 def restore_all_command(data, dry_run, pane):

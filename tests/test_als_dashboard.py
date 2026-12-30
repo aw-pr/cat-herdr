@@ -28,6 +28,7 @@ import als_pane
 import als_runs
 import als_tmux
 from src.cat_herdr import als_pane as packaged_pane
+from src.cat_herdr import als_tmux as packaged_tmux
 from src.cat_herdr import als_runs as packaged_runs
 from src.cat_herdr import native, saved
 from src.cat_herdr.usage import Usage, session_model, session_usage
@@ -3972,11 +3973,14 @@ class PopupJumpTests(unittest.TestCase):
         with patch.dict(os.environ, {"SHELL": "/bin/echo"}):
             argv = packaged_pane.pane_attach(self.AGENTS, "%7")
         self.assertEqual(argv[:2], ["/bin/sh", "-c"])
-        with patch.object(packaged_pane, "nested_attach", return_value=["/usr/bin/true"]), \
+        with patch.object(packaged_tmux, "nested_attach", return_value=["/usr/bin/true"]), \
              patch.dict(os.environ, {"SHELL": "/bin/echo"}):
             ran = subprocess.run(packaged_pane.pane_attach(self.AGENTS, "%7"), capture_output=True, text=True)
         self.assertEqual(ran.stdout, "-l\n")
-        self.assertIn(shlex.join(packaged_pane.nested_attach(self.AGENTS, "%7")), argv[2])
+        # The script is the same for every pane: the shell and the client follow it as words of their own.
+        self.assertEqual(argv[2:], [packaged_tmux.RUN_THEN_SHELL, "sh", "/bin/echo",
+                                    *packaged_pane.nested_attach(self.AGENTS, "%7")])
+        self.assertIs(packaged_pane.pane_attach, packaged_tmux.pane_attach)
 
     def test_the_version_is_read_as_major_and_minor_integers(self):
         for told, code, popups in (("tmux 3.8", 0, True), ("tmux 3.2", 0, True), ("tmux 3.2a", 0, True),
@@ -4156,7 +4160,7 @@ class PopupJumpTests(unittest.TestCase):
                 pane.run(screen, settings)
                 launch.assert_called_once()
                 self.assertIn("split-window", launch.call_args.args[0])
-                self.assertIn("attach-session -t %7;", launch.call_args.args[0][-1])
+                self.assertEqual(launch.call_args.args[0][-3:], ["attach-session", "-t", "%7"])
                 focus.assert_called_once_with(pages["agents"][0], pane.Settings(tmux_jump="switch"))
                 self.assertIn("↵ split", str(screen.addstr.call_args_list))
 

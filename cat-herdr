@@ -35,12 +35,17 @@ OPTIONS
                 nothing; --pick N,... opens the numbered ones; names are taken from folders
   restore --layout NAME [--from N] [-n|--dry-run] [--programs]
                 rebuild one saved tmux session with its windows, splits, shells and chats
-                in a new detached session. Preview with -n or --dry-run. --programs also
-                starts the programs you list under [restore.programs] in config.toml
-                in the panes saved with exactly that program name; other panes get a shell.
+                in a new detached session. Preview with -n or --dry-run. A pane that showed
+                another tmux session is attached to it again and the pane that ran the
+                dashboard runs it again; one that cannot be attached opens a shell and the
+                output says why. --programs also starts the programs you list under
+                [restore.programs] in config.toml in the panes saved with exactly that
+                program name, which editors still need; other panes get a shell.
   restore --all [--from N] [-n|--dry-run]
                 restore a whole save: rebuild every saved tmux session that is not in tmux,
                 with its windows, splits and chats, and reopen the chats saved without a layout.
+                Nested tmux clients and the dashboard pane come back as with --layout; the
+                last line counts the panes left as shells, as in 1 not attached.
                 Starts the programs you list under [restore.programs] and follows
                 [restore.sessions] and skip_folders in config.toml. -n or --dry-run reviews
                 what would happen and changes nothing. Exits 1 when a session failed.

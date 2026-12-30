@@ -92,6 +92,22 @@ class RestoreAllKey(unittest.TestCase):
         self.assertIn("Restore cancelled", frames[-1])
         self.restore.assert_not_called()
 
+    def test_review_lists_nested_panes_in_the_order_of_the_dry_run(self):
+        home = str(self.home)
+        self.data["windows"][0]["panes"] = [dict(folder=home, command="tmux", shows="notes")]
+        self.data["windows"][1]["panes"] = [dict(folder=home, command="tmux", shows="desk")]
+        self.data["windows"].insert(0, dict(self.window("board"), panes=[dict(folder=home, command="Python", dashboard=True)]))
+        frames = self.play("a\x1b", width=150, height=40)
+        expected = self.dry_run()
+        self.assertEqual([line for line in expected if line.startswith("Session")], [
+            "Session notes", "Session desk", "Session viewer-web · skipped by settings (viewer-*)",
+            "Session build · command /bin/sh", "Session board"])
+        for line in (f"    attach notes  {home}", f"    shell  {home} · would show itself", f"    dashboard  {home}"):
+            self.assertIn(line, expected)
+        review = frames[1].splitlines()
+        self.assertEqual(review[2:2 + len(expected)], expected)
+        self.restore.assert_not_called()
+
     def test_review_opens_from_every_row_of_a_save(self):
         frames = self.play("aqjaqjaq", height=40)
         self.assertRegex(frames[3], r"\n› +▾ desk")
@@ -125,9 +141,12 @@ class RestoreAllKey(unittest.TestCase):
     def test_yes_reports_the_summary_and_points_at_help_when_a_session_failed(self):
         outcomes = ([saved.AllResult("desk", saved.RESTORED, []), saved.AllResult("notes", saved.FAILED, []),
                      saved.AllResult("viewer-web", saved.SKIPPED, [])],
-                    [saved.AllResult("desk", saved.RESTORED, []), saved.AllResult("notes", saved.RESTORED, [])])
+                    [saved.AllResult("desk", saved.RESTORED, []), saved.AllResult("notes", saved.RESTORED, [])],
+                    [saved.AllResult("desk", saved.RESTORED, [], 2), saved.AllResult("notes", saved.RESTORED, [], 1)],
+                    [saved.AllResult("desk", saved.RESTORED, [], 1), saved.AllResult("notes", saved.FAILED, [])])
         for results, message in zip(outcomes, ("Restored 1 session · 1 skipped · 1 failed · ? explains",
-                                               "Restored 2 sessions")):
+                                               "Restored 2 sessions", "Restored 2 sessions · 3 not attached",
+                                               "Restored 1 session · 1 failed · 1 not attached · ? explains")):
             with self.subTest(message=message):
                 self.restore.return_value = results
                 frames = self.play("ay", height=40)
@@ -170,6 +189,13 @@ class RestoreAllKey(unittest.TestCase):
         self.assertIn("a", keys)
         self.assertIn("the programs listed under [restore.programs] start", text)
         self.assertIn("r and R never start them", text)
+
+    def test_help_explains_nested_panes_and_why_one_is_left_as_a_shell(self):
+        text = " ".join(action for _, rows in als_pane.SAVED_CHATS_HELP for row in rows for action in row[1:2])
+        for words in ("gets a client attached to it again", "the pane that ran the dashboard runs it again",
+                      "unsafe session name", "could not read tmux clients", "would show itself", "session NAME missing",
+                      "1 not attached", "Editors and other programs still need [restore.programs]"):
+            self.assertIn(words, text)
 
 
 if __name__ == "__main__":
