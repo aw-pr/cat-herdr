@@ -5,6 +5,7 @@ import curses
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -14,10 +15,10 @@ import sysconfig
 import time
 import textwrap
 import unicodedata
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from collections import Counter, defaultdict
 from queue import Empty, SimpleQueue
@@ -26,8 +27,10 @@ from typing import NamedTuple, Optional
 
 from . import saved
 from .activity import ACTIVITY_LINES, bind_codex_panes, chat_steps, collect
+from .build import build_label
 from .als_alerts import LABELS, controller_home, current_alerts, current_notices
-from .als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, output, pane_matches
+from .als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, nested_attach, output, pane_attach, pane_matches
+from .als_tmux import PS_COLUMNS, process_rows
 from .als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
                        run_figures, stage_models, SEAT_OF_ROLE)
 from .native import link_parents, merge_rows, pane_hints, published_identity, snapshots
@@ -192,18 +195,19 @@ SESSION_COLUMNS_HELP = ("Session rows", (
     ("", "The selected session's caption shows when it was last attached, when known."),
 ))
 COUNT_HELP = ("3j  3↓", "a count before a move repeats it, as in vim")
-JUMP_HELP = (("g  G", "first or last row; 5G goes to row five"),
-             ("H M L", "top, middle or bottom row on screen"),
-             ("C-u C-d", "half a screen up or down; PgUp PgDn a whole screen"))
+ENDS_HELP = ("Home End", "first or last row")
+LIST_HELP = ("More keys", (ENDS_HELP, ("?", "this help")))
+SCREEN_JUMPS = (("H M L", "top, middle or bottom row on screen"),
+                ("C-u C-d", "half a screen up or down"),
+                ("PgUp PgDn", "a whole screen up or down"))
+JUMP_HELP = (("g  G", "first or last row. 5G goes to row five"), *SCREEN_JUMPS, ENDS_HELP)
 NUMBERED_JUMP_HELP = ("Move by more than one row", (
     COUNT_HELP,
     ("g  G", "first or last row; 10G or 10gg selects the row numbered (10)"),
     ("", "The number after a name is its row in the list. Cards, seats and failures count as rows "
          "and show no number, so the numbers skip over them."),
     ("", "The grey number after it counts the rows from the selected one: type it, then j or k."),
-    JUMP_HELP[1],
-    ("C-u C-d", "half a screen up or down"),
-    ("PgUp PgDn", "a whole screen up or down"),
+    *SCREEN_JUMPS,
 ))
 FOLD_HELP = ("Fold and unfold", (
     ("-  +", "fold every repo heading and run, or unfold every heading and live run. Finished runs stay folded"),
@@ -241,7 +245,10 @@ REPO_TREE_HELP = ("Repository tree", (
 SAVE_HELP = ("Save and restore", (
     ("", "Claude Code and Codex chats with a tmux pane are saved when the dashboard starts and quits and "
          "every 15 minutes, so you can reopen them after a reboot. Saves are kept for 7 days in Cat Herdr's "
-         "state directory. OpenCode and Pi chats are skipped."),
+         "state directory, and the last one from before the restart for longer. OpenCode and Pi chats are "
+         "skipped."),
+    ("", "After a restart of tmux the last line names the save from before the restart until you restore "
+         "from it: s then B opens it."),
     ("", "A Codex chat's id comes from its status feed, its command line or the session file it has open. "
          "A status feed is the surest: press s in Help to set one up."),
     ("", "On Saved chats, r restores, S saves now and ? explains the rest."),
@@ -251,12 +258,15 @@ SAVE_DETAIL_HELP = ("What a save holds", (
     ("", "Each tmux window's session, name and layout, and each pane's folder and program name. S saves these "
          "even with no chat running; the automatic save needs a chat. No scrollback, command line or "
          "environment is kept."),
-    ("", "After a reboot the earlier save is kept until its chats are back and every saved tmux session "
-         "that holds a pane without a chat exists in tmux again, or until you dismiss it. Sessions your "
-         "settings skip are not waited for. Saved chats says what is still waiting. X there, or "
-         "cat-herdr restore --dismiss, lets automatic saves resume and restores nothing; S and "
-         "cat-herdr save replace the earlier save at once. It stays among the saves however old it is, "
-         "until a later restart of tmux leaves a newer one."),
+    ("", "Automatic saves carry on at once after a restart of tmux. The save from before the restart stays "
+         "among the saves however old it is. After another restart it stays until the save that followed "
+         "it is over 7 days old."),
+    ("", "Until something is restored from it, Agents and Saved chats name it on one line, and count the "
+         "older ones. A restore from any save of the same tmux ends the line, and so does r on one whose "
+         "chats are all running. It stays when a chat or session failed or nothing could be opened, and "
+         "after a preview."),
+    ("", "cat-herdr restore uses the current save, which soon after a restart is a new one. For the earlier "
+         "save, find its number with cat-herdr saves and add --from with it."),
     ("", "cat-herdr saves lists every save; the file is in Cat Herdr's state directory."),
     ("", "A restored chat reopens with the model, effort and flags it was running with. Cat Herdr adds no "
          "permission flags or other defaults of its own. To use other flags, start chats through your own "
@@ -265,26 +275,31 @@ SAVE_DETAIL_HELP = ("What a save holds", (
 ))
 SAVED_CHATS_HELP = (
     ("Keys", (
-        ("↑ k  ↓ j", "move the selection; PgUp and PgDn move a screen, g and G go to the ends"),
-        ("H  M  L", "jump to the top, middle or bottom of the screen"),
-        ("→ l  Enter", "open a day, a save or a tmux session; Enter on a chat restores it"),
+        ("↑ k  ↓ j", "move the selection"),
+        ("g  G", "first or last row"),
+        *SCREEN_JUMPS, ENDS_HELP,
+        ("→ l  Enter", "open a day, a save or a tmux session. Enter on a chat asks to restore it"),
         ("← h", "close an open row, or go to the row it sits under"),
-        ("r", "restore the selected chat, tmux session or save (chats only). Press y to confirm"),
+        ("r", "restore the selected chat, tmux session or save. Confirm one chat with y or choose in the grid"),
         ("D", "choose a destination for one chat"),
-        ("R", "preview the selected session's layout. Press y to rebuild it or Esc to cancel"),
-        ("a", "review a restore of the whole save, programs included; see Restore a whole save"),
+        ("R", "preview a saved session's layout. Press y to rebuild it or Esc to cancel"),
+        ("a", "review a restore of the whole save with everything ticked that can be restored"),
         ("S", "save the chats in tmux now, along with all windows"),
-        ("X", "dismiss a waiting restore, so automatic saves resume"),
+        ("B", "select the save from before the restart; again for the next older one"),
         ("A", "open the archive of every chat kept in transcripts, however old"),
-        ("Esc  b  q", "go back to Agents"),
+        ("Esc b Del q", "go back to Agents"),
+        ("?", "this help for the tree, grid and archive"),
+        ("w  n", "when a chat's session exists, open a new window or restore under a new name"),
+        ("", "While typing a filter or a destination, Del deletes a character and Ctrl-U clears the text."),
     )),
     ("The tree", (
-        ("", "Saves cover 7 days, newest first. Each shows time, kind, count and changes."),
+        ("", "Saves cover 7 days, newest first, and the last from before a restart for longer. Each shows "
+             "time, kind, count and changes."),
         ("", "Chat rows show state, provider, model and effort when known, name and folder. "
              "A via label names the launcher that would reopen the chat."),
-        ("", "r on a session or a save restores every chat under it that is in the open state."),
+        ("", "r on a session or a save opens the grid of that save; see Choose what to restore."),
         ("", "Open Recent transcripts to find interactive Claude Code and Codex chats from the last "
-             "7 days, grouped by folder name. Use r then y to restore chats."),
+             "7 days, grouped by folder name. r restores from it as from a save."),
     )),
     ("States", (
         ("open", "will open on r, in a tmux session of its old name and in its old folder; when a "
@@ -296,7 +311,44 @@ SAVED_CHATS_HELP = (
         ("dropped", "an earlier chat of the same save has the same provider and chat id, so only that one opens; "
                     "the row ends with same chat as and its name"),
         ("", "States are worked out when the page opens and again before a restore. Nothing already "
-             "in tmux is typed into, restarted or closed."),
+             "in tmux is typed into or restarted, and a session is closed only when you answer that the "
+             "saved one is to replace it."),
+    )),
+    ("Choose what to restore", (
+        ("", "r on a save, on a session under it, or on Recent transcripts once it is open lists the chats in a "
+             "grid, one row for each saved chat, last used first. A save starts with every chat in the open "
+             "state ticked, a session with its own chats ticked. One chat has no grid: r asks on its row."),
+        ("", "After the chats comes a row for each saved session without chats, with session under Provider and the "
+             "folder of its first pane. From r these start clear, except on such a session's own row, which ticks "
+             "that one. a opens the same grid with everything ticked."),
+        ("", "The columns are the tick box, Name, Last used, Created, Provider, Folder and State. Last used is "
+             "the age of the last message and Created the date of the transcript's first dated line. … marks a "
+             "transcript not read yet and - a time it does not give. A narrow window drops Folder first, then "
+             "Created."),
+        ("Space", "tick or clear the selected row. A chat that is not open is dim, has no box and cannot be "
+                  "ticked; the line that counts the ticked chats says why"),
+        ("↑ k  ↓ j", "move, with the same jumps as the tree"),
+        ("a", "tick every chat that can be ticked, or clear them when all are ticked"),
+        ("s", "do the same for the sessions without chats"),
+        ("Enter", "review the ticked rows after checking their states again. Nothing opens yet, and a "
+                  "ticked row that can no longer be restored loses its tick"),
+        ("y", "in the review, open the ticked chats and then rebuild the ticked sessions, starting the programs "
+              "under [restore.programs] and the rebuild commands of those sessions. Every question about a session "
+              "tmux already has comes first, and the line afterwards counts the ticked rows alone. When the save "
+              "or the lines of a session have changed since the review, nothing opens"),
+        ("Esc b Del q", "go back from the review to the grid with its ticks, or from the grid to the tree with "
+                      "nothing restored"),
+        ("", "Space pages nowhere on Saved chats, its archive or its reviews. PgUp and PgDn do."),
+        ("", "In a review, b, Del and q also go back or cancel, just like Esc."),
+    )),
+    ("States of a session row", (
+        ("", "open: can be rebuilt, from its layout or by its command under [restore.sessions]"),
+        ("", "exists: tmux has a session of that name. It can be ticked when it could be replaced or restored under a "
+             "new name; otherwise Space says what it runs, or that it is already in tmux"),
+        ("", "skipped: [restore.sessions] or skip_folders skips it"),
+        ("", "cannot rebuild: its layout cannot be built; Space says why"),
+        ("", "settings error: the settings cannot be used; Space shows the cat-herdr config --check message. Chats "
+             "can still be restored from r"),
     )),
     ("Choose a destination", (
         ("", "Press D on one chat in a save, Recent transcripts or the archive. Type a tmux session name "
@@ -313,23 +365,47 @@ SAVED_CHATS_HELP = (
              "An exact name wins, then the longest prefix ending in *. A rebuild command comes only from "
              "settings, never from a save."),
         ("", "Without a name match, restore.skip_folders marks a session as skipped if every pane is in "
-             "a listed folder or below one. These labels do not change what r or R does; a follows them."),
+             "a listed folder or below one. The grid follows these rules for its session rows; R does not."),
         ("", "R checks the same save again before creating a detached session. Chats resume once. "
              "Other panes open shells in their saved folders. Recorded programs never run here. "
-             "The name must be free and the chats stopped. For a configured launcher, use r on the chat."),
+             "The chats must be stopped. For a configured launcher, use r on the chat."),
+        ("", "When a session of that name is in tmux, the review of R asks NAME exists. Enter replaces it: "
+             "the saved session is built beside it, every tmux client that shows the old one is moved "
+             "over, and the old one is then closed. n restores the saved session under a new name such "
+             "as NAME-2 and leaves the old one. Esc cancels, and y does nothing there."),
+        ("", "A busy session is never replaced, and the review says NAME is running and the program. "
+             "Busy means a pane has a program in front other than its own shell, a nested tmux client "
+             "or the dashboard: an editor, a script, a chat, or something that cannot be read. A program "
+             "left in the background of a waiting shell is not seen, so replacing a session ends it."),
+        ("", "With R and a, a pane that showed another tmux session gets a client attached to it again, and "
+             "the pane that ran the dashboard runs it again. When either ends the pane becomes a login shell. "
+             "Editors and other programs still need [restore.programs]."),
+        ("", "Such a pane opens a shell instead, and the review says why: unsafe session name, could not "
+             "read tmux clients, would show itself (a session never shows itself, directly or through "
+             "others), or session NAME missing. A client that has not appeared after about three seconds "
+             "is counted too. The message then ends with the count, as in 1 not attached."),
     )),
     ("Restore a whole save", (
-        ("a", "on a save or any session, chat or shell under it, list what cat-herdr restore --all -n "
-              "lists for that save. The review changes nothing; ↑↓, PgUp, PgDn, g and G scroll it."),
-        ("y", "check the save and settings again, then restore every session of it that is not in tmux. "
-              "Layouts are rebuilt with their chats, sessions follow [restore.sessions] and skip_folders, "
-              "and the programs listed under [restore.programs] start in their saved folders. r and R never "
-              "start them. When the review would now read differently nothing is built; press a again."),
-        ("", "The line after it counts the sessions restored, skipped and failed. A session fails when its "
+        ("a", "on a save or any session, chat or shell under it, open its grid, titled Restore all, with every chat "
+              "and session ticked that can be. A settings error is shown in place of the grid."),
+        ("", "From a, a session with chats comes back whole, with its layout, as cat-herdr restore --all brings it "
+             "back, while every chat of it that can be ticked is ticked. Otherwise, or when it cannot be rebuilt, "
+             "its ticked chats open one to a window, as they always do from r. A session with chats has a row "
+             "of its own only from a, when none of its chats can be ticked, as when they run elsewhere."),
+        ("Enter  y", "Enter lists the ticked rows, each session with the lines cat-herdr restore --all -n prints for "
+                     "it. y restores them. Sessions follow [restore.sessions] and skip_folders, and for ticked "
+                     "sessions, from a or r, the programs listed under [restore.programs] start in their saved "
+                     "folders. R never starts them."),
+        ("", "A session in tmux is offered when it differs from the saved one, is not busy and no setting "
+             "or launcher governs it: its line ends can be replaced or restored as NAME-2. When such a session is "
+             "ticked, y is followed by one question about all of them, and y does nothing there. Enter "
+             "replaces them as R does, n restores them under new names, l leaves them and Esc cancels all of it. "
+             "A session that is back already or busy is left alone."),
+        ("", "The line after it counts the chats opened and the sessions restored and failed. A session that has "
+             "appeared in tmux since the questions is left alone and named. A session fails when its "
              "folder is gone, a chat in it cannot resume, a program or rebuild command will not start, or "
-             "tmux refuses it. A session made for it is removed again. Press a again to review what is left; "
-             "a session that cannot be rebuilt says why. The save waits until every session is back or "
-             "X dismisses it."),
+             "tmux refuses it. A session made for it is removed again. Press a again to see what is left; "
+             "Space on a session that cannot be rebuilt says why."),
     )),
     ("The archive", (
         ("", "A lists every interactive Claude Code and Codex chat kept in transcripts, of any age and "
@@ -341,7 +417,9 @@ SAVED_CHATS_HELP = (
         ("/", "filter by text in the name or title, the folder or the first prompt, as typed, in either case; "
               "Enter applies it and Esc leaves the filter as it was"),
         ("↑ k  ↓ j", "move, with the same jumps as the tree"),
-        ("Esc", "clear the filter, then go back to Saved chats; b and q go back at once"),
+        ("Esc", "clear the filter, then go back to Saved chats"),
+        ("b Del q", "go back to Saved chats at once"),
+        ("r Enter", "show a reminder to use D for a destination"),
         ("D", "choose where to reopen the selected chat. Browsing and filtering leave transcripts unchanged."),
     )),
     SAVE_DETAIL_HELP,
@@ -349,14 +427,19 @@ SAVED_CHATS_HELP = (
 LIVE_SEAT_HELP = ("", "A live worker, verifier, fixer or referee whose chat was found has a seat row "
                       "under its card: its role, then the chat's age and status. Its detail shows the "
                       "chat's model and latest reply.")
+READ_KEYS = (("↑ k  ↓ j", "scroll a line"), COUNT_HELP,
+             ("PgUp PgDn", "scroll a page up or down"), ("Space", "page down"),
+             ("C-u C-d", "scroll half a page up or down"))
+READ_VIEWS = ("Views", (("← h", "back to the previous page"), ("m", "Manage tmux sessions"),
+                        ("r", "open Runs"), *VIEW_HELP))
 SEAT_ACTIVITY_HELP = (
     ("Read", (
         ("", "The seat's chat, newest last: each reply, and one line per tool call with its file or "
              "command. It rereads the transcript as the seat works and never sends anything to it."),
-        ("↑ k  ↓ j", "scroll a line"), COUNT_HELP,
-        ("PgUp PgDn", "scroll a page; Space also pages down"),
-        ("g  G", "jump to the top or the end; at the end new activity stays in view"),
+        *READ_KEYS,
+        ("g G Home End", "jump to the top or the end. At the end new activity stays in view"),
     )),
+    READ_VIEWS,
     BACK_HELP,
 )
 AGENTS_HELP = (
@@ -378,6 +461,10 @@ AGENTS_HELP = (
         ("→ l", "show chat detail in the live tmux preview"),
         ("← h", "close the live preview without changing the chat lines. In the tree, press again for the repo heading"),
         ("n", "open the chat in a new split beside the dashboard, or in a popup when jump is split"),
+        ("3n", "show the chat in pane 3 of this window and move there. Panes count from 1 in reading order: along the top row, then down"),
+        ("", "The pane must hold a nested tmux client or an idle shell. Anything else is refused by name. A half-typed "
+             "command line there is dropped. Cat Herdr must be in a tmux pane. A session shown twice is mirrored."),
+        ("z", "zoom the chat to fill the terminal. Prefix then d returns here and undoes the zoom"),
         ("Shift+N", "attach all live agents in tiles with Enter. To pick a few, clear with a, mark with Space, then Enter"),
         ("", "Up to six sessions per window. Agents in the same session share a tile. Esc cancels."),
         ("", "Use the outer tmux prefix then n or p for the next or previous window, or w to choose."),
@@ -402,7 +489,7 @@ AGENTS_HELP = (
         ("[  ]", "scroll the shared feed one message older or newer. Scrolling back pauses it"),
         ("", "The shared feed follows all listed chats, even those off screen. Its highlight follows the "
              "selection unless paused. The working-only view shows replies in the flat list and the shared "
-             "feed in the tree. The live preview temporarily hides these V views."),
+             "feed in the tree. The live preview hides all but the selected chat's lines."),
         ("", "Anyone watching your screen can read prompts and replies. Close the preview with Left, "
              "turn off chat lines with c if enabled, and cycle V to off if needed."),
     )),
@@ -412,7 +499,8 @@ AGENTS_HELP = (
         ("", "Right on a halt opens its detail. PgUp and PgDn scroll it."),
         ("v", "open a selected card in nvim or vim, read-only"),
         ("", "A seat row opens its chat's recent activity, read-only; Esc returns to the row."),
-        ("", "The selected row shows its own hint: ↵ jump, ↵ tmux, ↵ cards, ↵ fold, ↵ open or ↵ activity."),
+        ("", "The selected row shows its own hint, such as ↵ jump, ↵ tmux, ↵ cards, ↵ fold, ↵ open card, "
+             "↵ activity or ↵ inspect failure."),
     )),
     REPO_TREE_HELP,
     SAVE_HELP,
@@ -438,6 +526,7 @@ AGENTS_HELP = (
     ("Observed model and effort", MODEL_HELP),
     ("Scrolling", (SCROLL_HELP,)),
     FOLD_HELP,
+    LIST_HELP,
     TMUX_HELP,
 )
 RUNS_HELP = (
@@ -468,7 +557,7 @@ RUNS_HELP = (
              "opens it or selects its first run. Left on a folded run selects its repo heading."),
         ("", "Use Up and Down to reach the run's cards or its orchestrator. A click toggles a run's cards. "
              "A click on a card selects it and shows its detail below the list."),
-        ("", "Look for ↵ cards, ↵ fold, ↵ open or ↵ activity on the selected row."),
+        ("", "Look for ↵ cards, ↵ fold, ↵ open card or ↵ activity on the selected row."),
         LIVE_SEAT_HELP,
         ("", "Enter on a seat row opens its chat's recent activity, read-only; Esc returns to the row."),
     )),
@@ -487,9 +576,10 @@ RUNS_HELP = (
              "of that seat's token estimate spent so far."),
         ("", "A finished run gives its outcome, cards done, finish time, duration, percentage of "
              "estimate and tokens. A narrow row drops duration, then finish time, then cards done."),
-        ("", "The detail below shows the selected run's full figures. — means no spend receipt yet."),
+        ("", "The detail below shows the selected run's full figures. A dash means no spend receipt yet."),
         ("", "Every run and repo heading shows its row number after its name."),
     )),
+    LIST_HELP,
 )
 HELP_TITLES = {"sessions": "Manage Sessions", "saves": "Saved chats", "seat": "Seat activity"}
 PAGE_HELP = {
@@ -509,14 +599,15 @@ PAGE_HELP = {
     ),
     "notices": (
         ("Select", (("↑ k  ↓ j", "select a notice"), COUNT_HELP, *JUMP_HELP)),
-        ("Views", (("o", "back to Agents"), ("r", "Runs"), ("a", "Alerts"))),
+        ("Views", (("o", "back to Agents"), ("r", "Runs"), ("a", "Alerts"), ("m", "Manage tmux sessions"))),
         BACK_HELP,
     ),
     "sessions": (
         ("Select", (("↑ k  ↓ j", "select a session; the preview follows"), COUNT_HELP,)),
         ("Act on the selection", (
             ("Enter", "jump to or attach the session"),
-            ("x", "close the session, after y/n beside its row"),
+            ("x", "close the session after confirmation"),
+            ("y n", "at the question, y closes it and n cancels"),
             ("", "The dashboard's own session is protected."),
         )),
         SESSION_COLUMNS_HELP,
@@ -525,12 +616,11 @@ PAGE_HELP = {
     ),
     "card": (
         ("Read", (
-            ("↑ k  ↓ j", "scroll a line"), COUNT_HELP,
-            ("PgUp PgDn", "scroll a page; Space also pages down"),
-            ("^u  ^d", "scroll half a page"),
-            ("g  G", "jump to the top or the end"),
+            *READ_KEYS,
+            ("g G Home End", "jump to the top or the end"),
             ("v", "open the card in nvim or vim, read-only"),
         )),
+        READ_VIEWS,
         BACK_HELP,
     ),
     "seat": SEAT_ACTIVITY_HELP,
@@ -717,17 +807,6 @@ def session_snapshot(cctop=True):
     return rows, records, empty
 
 
-def nested_attach(tmux, target):
-    """argv for a second client of the server `tmux` names, to run from inside tmux."""
-    return ["env", "-u", "TMUX", "-u", "TMUX_PANE", *tmux, "attach-session", "-t", target]
-
-
-def pane_attach(tmux, target):
-    """argv for a pane holding a nested client that leaves a login shell behind when it detaches."""
-    shell = os.environ.get("SHELL") or "/bin/sh"
-    return ["/bin/sh", "-c", f"{shlex.join(nested_attach(tmux, target))}; exec {shlex.quote(shell)} -l"]
-
-
 def tmux_version():
     """(major, minor) of the tmux on PATH; (0, 0) when `tmux -V` cannot be read."""
     try:
@@ -744,6 +823,14 @@ def tmux_has_popups(version=None):
 
 
 POPUP_INSET = (2, 1)
+
+
+def full_popup_shape(version):
+    """display-popup flags that cover the whole client; tmux 3.3 added borderless and styled popups."""
+    shape = ["-w", "100%", "-h", "100%", "-x", "0", "-y", "0"]
+    if version >= (3, 3):
+        shape += ["-B", "-s", "fg=terminal,bg=terminal"]
+    return shape
 
 
 def popup_shape(tmux, caller, version):
@@ -784,7 +871,7 @@ def own_tmux():
     return ["tmux", "-S", socket] if socket else None
 
 
-def popup_jump(settings, target, *, tmux=None, tty=None, select=False, fresh=False):
+def popup_jump(settings, target, *, tmux=None, tty=None, select=False, fresh=False, full=False):
     """Show target in a tmux popup over the caller's own client and wait until it closes.
 
     Returns the status-line message, "" after a clean close or detach. Returns None when
@@ -793,7 +880,7 @@ def popup_jump(settings, target, *, tmux=None, tty=None, select=False, fresh=Fal
     target in the caller's own session, where a popup would mirror the dashboard or move
     its window. Without `tmux` the target is on the dashboard's own server. `select` shows
     a target pane in its own session first; `fresh` marks a session just created, which
-    cannot be the caller's.
+    cannot be the caller's. `full` covers the whole client instead of the caller's pane.
     """
     caller = os.environ.get("TMUX_PANE")
     if not caller or settings.tmux_jump == "switch":
@@ -815,7 +902,8 @@ def popup_jump(settings, target, *, tmux=None, tty=None, select=False, fresh=Fal
             if subprocess.run([*tmux, step, "-t", target], capture_output=True).returncode:
                 return None
     # Not run_in_terminal: tmux draws the popup over the dashboard, whose screen stays as it is.
-    popup = subprocess.run([*tmux, "display-popup", "-c", tty, "-E", *popup_shape(tmux, caller, version),
+    shape = full_popup_shape(version) if full else popup_shape(tmux, caller, version)
+    popup = subprocess.run([*tmux, "display-popup", "-c", tty, "-E", *shape,
                             shlex.join(nested_attach(tmux, target))], capture_output=True)
     return "" if popup.returncode == 0 else "Could not open tmux popup"
 
@@ -836,6 +924,47 @@ def focus_session(row, settings=Settings()):
             message = "" if result.returncode == 0 else "Could not switch tmux panes"
         return message
     return attach_here(["tmux", "-S", pane["socket"]], pane["pane"])
+
+
+def zoom_session(row, settings=Settings()):
+    """Show a chat's pane alone over the whole terminal, as tmux's own zoom does.
+
+    Zoom belongs to the window, so every client on it sees it. It is undone when the popup
+    or attached client closes, unless the window was zoomed already or was unzoomed meanwhile.
+    A switched client leaves the dashboard behind, so there the zoom stays.
+    """
+    pane = row.get("tmux")
+    if not pane:
+        return "No live tmux pane for this session"
+    tmux, target = ["tmux", "-S", pane["socket"]], pane["pane"]
+    caller = os.environ.get("TMUX_PANE")
+    tty = caller_client(tmux, caller) if caller else None
+    if caller and not tty:
+        return "Attach to this pane to zoom"
+
+    def zoomed():
+        return output(*tmux, "display-message", "-p", "-t", target, "#{window_zoomed_flag}").strip() == "1"
+
+    # -Z carries an existing zoom over to the chat's pane instead of dropping it.
+    for step in (["select-window"], ["select-pane", "-Z"]):
+        if subprocess.run([*tmux, *step, "-t", target], capture_output=True).returncode:
+            return "Tmux pane is no longer available"
+    toggle = [*tmux, "resize-pane", "-Z", "-t", target]
+    undo = not zoomed()
+    if undo:
+        subprocess.run(toggle, capture_output=True)
+    try:
+        if not caller:
+            return attach_here(tmux, target)
+        message = popup_jump(settings, target, tmux=tmux, tty=tty, full=True)
+        if message is None:
+            switched = subprocess.run([*tmux, "switch-client", "-c", tty, "-t", target], capture_output=True)
+            undo = undo and switched.returncode != 0
+            message = "Could not switch tmux panes" if switched.returncode else ""
+        return message
+    finally:
+        if undo and zoomed():
+            subprocess.run(toggle, capture_output=True)
 
 
 def run_in_terminal(argv, **options):
@@ -1347,7 +1476,11 @@ def show_settings(screen, running_settings, list_views=None):
             for y, line in enumerate(status, height - 1 - len(status)):
                 screen.addstr(y, 0, fit(line, room), curses.A_BOLD)
             if height >= 2:
-                screen.addstr(height - 1, 0, fit("Esc back · ↑↓ select · Space or Return toggle", room), curses.A_DIM)
+                keys = fullest_footer(room, "Esc b Del q back · ↑↓ select · Space or Return toggle",
+                                      "Esc b Del q back · ↑↓ · Space/Enter toggle",
+                                      "Esc b Del q back · ↑↓ · Space/Enter",
+                                      "Esc b Del q ↑↓ Space/Enter", "Esc ↑↓ Space/Enter", "Esc ↑↓", "Esc")
+                screen.addstr(height - 1, 0, fit(keys, room), curses.A_DIM)
         screen.refresh()
         pressed = screen.getch()
         if pressed in (*BACK_KEYS, ord("q")):
@@ -1369,12 +1502,21 @@ def show_settings(screen, running_settings, list_views=None):
                 notice = "Restart Cat Herdr to apply"
 
 
+def help_footer(room, setup, scroll):
+    suffix = (" · ↑↓ scroll" if room >= 40 else " · ↑↓") if scroll else ""
+    if not setup:
+        return "Esc back · s Hook setup · , Settings" + suffix
+    arrows = " ↑↓" if scroll else ""
+    return fullest_footer(room, "Esc b Del q back" + suffix, "Esc b Del q back" + arrows,
+                          "Esc b Del q" + arrows, "Esc back" + arrows, "Esc")
+
+
 def show_help(screen, page, settings=Settings(), *, autometta_available=False, list_views=None, idle=None):
     """A page's Help. `idle`, when given, is called every two seconds while Help waits for a key."""
     heading = HELP_TITLES.get(page, page.title())
     sections = (*PAGE_HELP[page],
                 ("See also", (("s", "Hook setup for agent status feeds"), (",", "Settings"),
-                              ("", "Guide: " + HOOK_GUIDE))))
+                              ("", "Guide: " + HOOK_GUIDE), ("", "Cat Herdr " + build_label()))))
     offset = help_offset = count = 0
     setup = None
     screen.clearok(True)
@@ -1393,11 +1535,10 @@ def show_help(screen, page, settings=Settings(), *, autometta_available=False, l
             title = f"{heading} Help" if setup is None else "Hook Setup"
             screen.addstr(0, 0, fit(title, room), curses.A_BOLD)
             if room >= len(title) + 12:
-                screen.addstr(0, room - 9, "cat-herdr", curses.A_DIM)
+                brand_x = len(title) + 2 if width > ROW_HINT_WIDTH else room - 9
+                screen.addstr(0, brand_x, "cat-herdr", curses.A_DIM)
             if height >= 2:
-                hint = "Esc back · s Hook setup · , Settings" if setup is None else "Esc back"
-                if last:
-                    hint += " · ↑↓ scroll" if room >= 40 else " · ↑↓"
+                hint = help_footer(room, setup is not None, last)
                 screen.addstr(height - 1, 0, fit(hint, room), curses.A_DIM)
             for y, segments in enumerate(rows[offset:offset + capacity], 2):
                 for x, text, style in segments:
@@ -1448,6 +1589,14 @@ class SavedChatsTree:
             for row in new:
                 self.folds[row["key"]] = True
             self.selected = new[1]["key"]
+
+    def reveal(self, path):
+        """Open and select the save of this history file with its day; False when the tree does not hold it."""
+        found = holding_save(self.days, dict(kind="save", key=("save", path.name)))
+        if found:
+            self.folds.update({row["key"]: True for row in found})
+            self.selected = found[1]["key"]
+        return bool(found)
 
     def is_open(self, row):
         if row.get("lazy"):
@@ -1503,9 +1652,8 @@ SAVED_CHATS_ARCHIVE_KEYS = "r restore · a all · S save · R layout · A archiv
 SAVED_CHATS_DESTINATION_KEYS = "r restore · a all · S save · R layout · A archive · D destination · ? Help · Esc back"
 SAVED_CHATS_WIDE_KEYS = SAVED_CHATS_DESTINATION_KEYS + " · ↑↓ move · →← open, close"
 LAYOUT_PROMPT = "Restore layout? y yes · Esc no"
-RESTORE_ALL_PROMPT = "Restore all? y yes · Esc no"
+ENTER_KEYS = (curses.KEY_ENTER, 10, 13)
 RESTORE_ALL_SELECT = "Select a save to restore all of it"
-RESTORE_ALL_CHANGED = "Settings changed · press a to review again"
 RESTORE_ALL_FAILURES = (saved.LayoutError, OSError, ValueError, subprocess.SubprocessError, RecursionError)
 ARCHIVE_TITLE = "Saved chats · Archive"
 ARCHIVE_KEYS = "/ filter · D destination · ? Help · Esc back"
@@ -1653,7 +1801,10 @@ def archive_page(screen, chats, idle, help_page, place=None):
                 if y >= height - 2:
                     break
                 chosen = y - 2 + offset == index
-                screen.addstr(y, 0, fit(archive.text(row, chosen, room), room), curses.A_BOLD if chosen else 0)
+                text = fit(archive.text(row, chosen, room), room)
+                screen.addstr(y, 0, text, curses.A_BOLD if chosen else 0)
+                if chosen and typing is None:
+                    paint_row_hints(screen.addstr, y, width, text, "D destination")
             for y, line in enumerate(detail, height - 2 - len(detail)):
                 screen.addstr(y, 0, line, curses.A_DIM)
             # A filter longer than the line shows its end, where the typing is.
@@ -1722,24 +1873,47 @@ def archive_page(screen, chats, idle, help_page, place=None):
         elif key in (curses.KEY_UP, ord("k"), curses.KEY_DOWN, ord("j")):
             archive.list.position = index + (-1 if key in (curses.KEY_UP, ord("k")) else 1)
             archive.list.selected = None
-        elif key in (*LIST_JUMP_KEYS, ord(" ")):
+        elif key in LIST_JUMP_KEYS:
             on_screen = range(offset, min(len(shown), offset + capacity))
-            archive.list.position = list_jump(curses.KEY_NPAGE if key == ord(" ") else key, index, on_screen, len(shown))
+            archive.list.position = list_jump(key, index, on_screen, len(shown))
             archive.list.selected = None
 
 
-def paint_layout_preview(screen, row, lines, offset, capacity, room):
+def existing_prompt(name, busy=""):
+    """What a layout review asks when its session is in tmux; replace is not offered for one that is busy."""
+    if busy:
+        return f"{name} is running {busy} · n new name · Esc cancel"
+    return f"{name} exists · Enter replace · n new name · Esc cancel"
+
+
+def offered_prompt(names):
+    """The one question about the sessions to restore that are in tmux and could be replaced."""
+    found = f"{names[0]} exists" if len(names) == 1 else f"{len(names)} sessions exist"
+    return f"{found} · Enter replace · n new name · l leave · Esc cancel"
+
+
+def review_footer(room, message, back, total, offset, capacity, choices=""):
+    scroll = f" · ↑↓ scroll {offset + 1}–{offset + capacity}/{total}" if total > capacity else ""
+    keys = f"b Del q {back} · Ctrl-C quit"
+    arrows = " ↑↓" if scroll else ""
+    action = f"{choices} · " if choices else ""
+    return fullest_footer(room, f"{message} · {keys}{scroll}",
+                          f"{action}{keys}{scroll}", f"{action}{keys}{arrows}",
+                          f"{action}b Del q {back} · ^C quit{arrows}",
+                          f"{action}b Del q ^C{arrows}", f"{choices} b Del q ^C{arrows}".strip(),
+                          choices or "b Del q", choices.split()[0] if choices else "b")
+
+
+def paint_layout_preview(screen, row, lines, offset, capacity, room, prompt=LAYOUT_PROMPT):
     title = f"Saved chats · {row['plan']['history_path'].stem}"
     screen.addstr(0, 0, fit(title, room), curses.A_BOLD)
     label = f"› {row['name']}"
-    if not paint_row_prompt(screen, 2, label, LAYOUT_PROMPT, room, curses.A_BOLD):
+    if not paint_row_prompt(screen, 2, label, prompt, room, curses.A_BOLD):
         screen.addstr(2, 0, fit(label, room), curses.A_BOLD)
-        screen.addstr(1, 0, LAYOUT_PROMPT, curses.A_BOLD)
+        screen.addstr(1, 0, prompt, curses.A_BOLD)
     for y, line in enumerate(lines[offset:offset + capacity], 3):
         screen.addstr(y, 0, fit(line, room))
-    hint = "Non-chat panes open shells"
-    if len(lines) > capacity:
-        hint += f" · ↑↓ scroll {offset + 1}–{offset + capacity}/{len(lines)}"
+    hint = review_footer(room, "Other panes open shells", "cancel", len(lines), offset, capacity)
     screen.addstr(capacity + 3, 0, fit(hint, room), curses.A_DIM)
 
 
@@ -1752,33 +1926,464 @@ def holding_save(days, row):
                  if save["key"] == ("save", owner)), None)
 
 
-def restore_all_review(day, save, pane):
-    """The review of restoring a whole save from Saved chats: what restore --all -n prints for it.
+def paint_review_page(screen, review, offset, capacity, room):
+    screen.addstr(0, 0, fit(review["title"], room), curses.A_BOLD)
+    screen.addstr(1, 0, fit(review["prompt"], room), curses.A_BOLD)
+    lines = review["lines"]
+    for y, line in enumerate(lines[offset:offset + capacity], 2):
+        screen.addstr(y, 0, fit(line, room))
+    choices = review.get("keys", "y")
+    hint = review_footer(room, f"Nothing changes until {choices}", "cancel" if review.get("keys") else "back",
+                         len(lines), offset, capacity, "Enter n l" if review.get("keys") else "y yes")
+    screen.addstr(capacity + 2, 0, fit(hint, room), curses.A_DIM)
+
+
+def paint_review(screen, review, offset):
+    """Draw a review that asks before a restore, from line `offset`, or ask for a larger window.
+
+    Returns (the offset within the review, the lines a page holds, the last offset, whether its prompt is shown).
+    """
+    height, width = screen.getmaxyx()
+    room = max(1, width - 1)
+    capacity = max(1, height - 3)
+    last = max(0, len(review["lines"]) - capacity)
+    offset = min(last, max(0, offset))
+    can_confirm = room >= cells(review["prompt"]) and height >= 5
+    if can_confirm:
+        paint_review_page(screen, review, offset, capacity, room)
+    elif width > 1 and height > 1:
+        screen.addstr(0, 0, fit("Enlarge window · Esc cancel", room), curses.A_BOLD)
+    return offset, capacity, last, can_confirm
+
+
+def restored_message(chats, sessions, left=()):
+    """What a restore of ticked rows did: the summary of each kind asked for, where to read why something failed,
+    an old session that stays, and the sessions tmux had by their turn. `left` names those the user chose to leave."""
+    parts = [saved.restore_message(chats)] if chats else []
+    if sessions:
+        parts.append(saved.all_summary(sessions))
+        if any(result.outcome == saved.FAILED for result in sessions):
+            parts = [part.replace(EXPLAINS, "") for part in parts]
+            parts[-1] += EXPLAINS
+        parts += [result.problem for result in sessions if result.problem][:1]
+        there = [printable(result.name) for result in sessions if result.exists and result.name not in left]
+        if there:
+            parts.append(f"{', '.join(there)} {'exists' if len(there) == 1 else 'exist'}, left alone")
+    return " · ".join(parts)
+
+
+EXPLAINS = " · ? explains"
+GRID_SHORT_KEYS = "Space tick · Enter review · ? Help · Esc back"
+GRID_KEYS = "Space tick · Enter review · a chats · s sessions · ? Help · Esc back"
+GRID_WIDE_KEYS = GRID_KEYS + " · ↑↓ move"
+GRID_NOTHING_TICKED = "Tick a chat to restore"
+GRID_NO_ROW_TICKED = "Tick a chat or a session to restore"
+GRID_CHANGED = "Changed since the review · Enter reviews again"
+GRID_NOT_READ = "…"
+GRID_UNKNOWN = "-"
+GRID_BOX_CELLS = 6
+GRID_USED_CELLS = len("Last used")
+GRID_CREATED_CELLS = len("2026-11-03")
+GRID_PROVIDER_CELLS = len("Provider")
+GRID_STATE_CELLS = len("no folder")
+GRID_SESSION_STATE_CELLS = len("cannot rebuild")
+# Folder, then Created, gives way once the name beside it would have fewer cells than this.
+GRID_TEXT_ROOM = 12
+GRID_FIRST_WAIT = 0.1
+GRID_QUICK_POLL_SECONDS = 5
+GRID_SLOW_POLL_MS = 500
+GRID_UNTICKABLE = {"running": "already running", "no folder": "its folder is gone",
+                   saved.DROPPED: "the same chat is in a row above"}
+# Space ticks in the grid, so it pages nowhere on the Saved chats pages.
+SAVED_PAGE_KEYS = tuple(key for key in PAGE_KEYS if key != ord(" "))
+
+
+class TranscriptTimes:
+    """When saved chats were last used and created, found and read from their transcripts on a daemon thread.
+
+    The page collects what has been read so far. A read that does not come back is left behind: closing tells
+    the thread to stop before its next chat, and nothing waits for it.
+    """
+
+    def __init__(self, chats):
+        self.results = SimpleQueue()
+        self.closed, self.done = Event(), Event()
+        Thread(target=self.read, args=(list(chats), saved.TranscriptFinder()), daemon=True).start()
+
+    def read(self, chats, finder):
+        try:
+            for number, chat in enumerate(chats):
+                if self.closed.is_set():
+                    break
+                try:
+                    times = saved.chat_times(chat, finder)
+                except (OSError, ValueError, RecursionError):
+                    times = None, None
+                self.results.put((number, times))
+        finally:
+            self.done.set()
+
+    def collect(self):
+        """[(number of the chat, (last used, created))] read since the last call."""
+        found = []
+        while True:
+            try:
+                found.append(self.results.get_nowait())
+            except Empty:
+                return found
+
+    def close(self):
+        self.closed.set()
+
+
+def grid_cell(text, width):
+    text = fit(text, width)
+    return text + " " * (width - cells(text))
+
+
+def grid_widths(room, name_cells, folder_cells, state_cells=GRID_STATE_CELLS):
+    """(cells for the name, cells for the folder, whether Created shows); no cells means the folder is left out."""
+    spare = room - GRID_BOX_CELLS - GRID_USED_CELLS - GRID_PROVIDER_CELLS - state_cells - 6
+    with_created = spare - GRID_CREATED_CELLS - 2
+    with_folder = with_created - 2
+    if with_folder >= 2 * GRID_TEXT_ROOM:
+        name = min(name_cells, max(GRID_TEXT_ROOM, with_folder - folder_cells))
+        return name, min(folder_cells, with_folder - name), True
+    if with_created >= GRID_TEXT_ROOM:
+        return min(name_cells, with_created), 0, True
+    return max(1, min(name_cells, spare)), 0, False
+
+
+class SessionRow(NamedTuple):
+    """One saved session as a row of the grid; reason says why it cannot be ticked and is "" when it can."""
+    name: str
+    state: str
+    reason: str
+    folder: str
+
+
+class SessionSurvey(NamedTuple):
+    """The saved sessions judged against live tmux and the settings: {name: AllStep}, what they were judged by,
+    and the failure that kept them from being judged."""
+    steps: dict
+    ground: tuple = ()
+    failure: Optional[Exception] = None
+
+
+def survey_sessions(data, pane, everything):
+    """Judge every session of a save, or without `everything` only those that no saved chat names."""
+    named = {chat["tmux_session"] for chat in saved.saved_entries(data)}
+    names = None if everything else [name for name in saved.window_sessions(data) if name not in named]
+    if names == []:
+        return SessionSurvey({})
+    try:
+        ground = saved.restore_ground(data, pane)
+        return SessionSurvey({step.name: step for step in saved.plan_all(data, *ground, names)}, ground)
+    except RESTORE_ALL_FAILURES as failure:
+        return SessionSurvey({}, failure=failure)
+
+
+def session_state(step, failure):
+    """(the state a session row shows, why it cannot be ticked)."""
+    if isinstance(failure, saved.SettingsError):
+        return "settings error", str(failure)
+    if failure or step is None:
+        return "cannot rebuild", str(failure or "the save holds no layout for it")
+    if step.kind == "exists":
+        return "exists", "" if saved.offered(step) else f"running {step.busy}" if step.busy else "already in tmux"
+    if step.kind == "skip":
+        return "skipped", "skipped by settings"
+    if step.kind == "unfit":
+        return "cannot rebuild", step.work
+    return "open", ""
+
+
+class RestoreGrid:
+    """The chats and sessions of one save as rows to tick, and the review of the ticked ones.
+
+    Chats come first, newest use first. A chat row is one saved entry and is known by its number in the save, so
+    two copies of a chat are two rows. A session row is known by its name. With `everything`, as `a` opens it, a
+    session with chats comes back whole while every chat of it that can be ticked is ticked, and has a row of its
+    own when none can.
+    """
+
+    def __init__(self, title, plan, chats, ticked, survey, sessions=(), everything=False):
+        """`ticked` holds the chats and `sessions` the names of the session rows ticked at first."""
+        self.title, self.plan, self.chats = title, plan, list(chats)
+        self.survey, self.everything = survey, everything
+        self.names = [printable(chat["name"] or chat["tmux_session"]) for chat in self.chats]
+        self.folders = [printable(saved.home_path(chat["folder"])) for chat in self.chats]
+        self.states = self.states_in(plan)
+        self.sessions = self.session_rows()
+        wanted = {id(chat) for chat in ticked}
+        self.ticked = {number for number in self.open_chats() if id(self.chats[number]) in wanted}
+        self.ticked |= set(self.open_sessions()) & set(sessions)
+        self.times = {}
+        self.order = list(range(len(self.chats)))
+        self.selected = None
+        self.offset = 0
+        self.note = ""
+        self.review = None
+        self.review_offset = 0
+        self.opened = time.monotonic()
+        self.reader = TranscriptTimes(self.chats)
+        # A quick local read lands on the first frame, and a slow one does not hold it up.
+        self.reader.done.wait(GRID_FIRST_WAIT)
+        self.collect()
+
+    def open_chats(self, session=None):
+        """The numbers of the chats that can be ticked, all of them or those of one session."""
+        return [number for number, chat in enumerate(self.chats)
+                if self.states[number] == "open" and session in (None, chat["tmux_session"])]
+
+    def open_sessions(self):
+        """The names of the session rows that can be ticked."""
+        return [row.name for row in self.sessions if not row.reason]
+
+    def session_rows(self):
+        with_chats = {chat["tmux_session"] for chat in self.chats}
+        rows = []
+        for name, folder in saved.window_sessions(self.plan["data"]).items():
+            step = self.survey.steps.get(name)
+            if name in with_chats and (not self.everything or not step or not saved.can_restore(step) or self.open_chats(name)):
+                continue
+            state, reason = session_state(step, self.survey.failure)
+            rows.append(SessionRow(name, state, reason, saved.home_path(folder) if folder else GRID_UNKNOWN))
+        return rows
+
+    def whole_sessions(self):
+        """The names of the sessions with chats whose every chat that can be ticked is ticked."""
+        found = {name: self.open_chats(name) for name in dict.fromkeys(chat["tmux_session"] for chat in self.chats)}
+        return {name for name, numbers in found.items() if numbers and self.ticked.issuperset(numbers)}
+
+    def states_in(self, plan):
+        """The state of each row in a plan of its save; a later copy of a chat is dropped."""
+        listed = {id(chat): state for chat, state in saved.choose(plan, self.chats)["listed"]}
+        return [listed.get(id(chat), "") for chat in self.chats]
+
+    def collect(self):
+        """Take the times read since the last call, and give each row its place by them."""
+        found = self.reader.collect()
+        if found:
+            self.times.update(found)
+
+            def newest_first(number):
+                used = self.times.get(number, (None, None))[0]
+                return used is None, -(used or 0)
+
+            # The sort keeps the save order among rows of one time, and among those of unknown last use, which come last.
+            self.order = sorted(range(len(self.chats)), key=newest_first)
+
+    def rows(self):
+        """The key of each row from the top: the number of a chat or the name of a session."""
+        return [*self.order, *(row.name for row in self.sessions)]
+
+    def index(self):
+        """Where the selection is among the rows: the top one until a move or a tick, then with its own row."""
+        rows = self.rows()
+        return rows.index(self.selected) if self.selected in rows else 0
+
+    def select(self, position):
+        rows = self.rows()
+        if rows:
+            self.selected = rows[max(0, min(position, len(rows) - 1))]
+
+    def scroll(self, index, capacity):
+        self.offset = max(0, min(self.offset, index, len(self.rows()) - capacity), index - capacity + 1)
+        return self.offset
+
+    def untickable(self, key):
+        """Why this row cannot be ticked, "" when it can."""
+        if isinstance(key, str):
+            return next(row.reason for row in self.sessions if row.name == key)
+        state = self.states[key]
+        return "" if state == "open" else GRID_UNTICKABLE.get(state) or f"{state.removeprefix('no ')} is not on the PATH"
+
+    def toggle(self):
+        """Tick or clear the selected row; a row that cannot open stays clear and the note says why."""
+        if not self.rows():
+            return
+        self.select(self.index())
+        reason = self.untickable(self.selected)
+        if reason:
+            self.note = f"Cannot tick this row: {reason}"
+        else:
+            self.ticked ^= {self.selected}
+
+    def toggle_all(self, keys):
+        """Tick these rows, or clear them when all of them are ticked already."""
+        self.select(self.index())
+        if self.ticked.issuperset(keys):
+            self.ticked.difference_update(keys)
+        else:
+            self.ticked.update(keys)
+
+    def count(self):
+        sessions = sum(row.name in self.ticked for row in self.sessions)
+        chats = saved.chat_count(len(self.ticked) - sessions)
+        return f"{chats} · {saved.session_count(sessions)} ticked" if self.sessions else f"{chats} ticked"
+
+    def look_again(self, rows, records, survey):
+        """Work the states out from this snapshot and survey; a ticked row that can no longer open loses its tick.
+
+        With `everything`, a session that was to come back whole still is when a chat of it starts or stops
+        elsewhere, whether its chats or a row of its own now stand for it.
+        """
+        whole = self.whole_sessions() | {row.name for row in self.sessions if row.name in self.ticked}
+        self.states = self.states_in(saved.restore_plan(rows, records, self.plan["data"]))
+        self.survey = survey
+        self.sessions = self.session_rows()
+        chats, sessions = self.open_chats(), self.open_sessions()
+        self.ticked &= {*chats, *sessions}
+        if self.everything:
+            self.ticked.update(number for number in chats if self.chats[number]["tmux_session"] in whole)
+            self.ticked.update(whole.intersection(sessions))
+
+    def open_review(self, rows, records, pane):
+        """The review of the ticked rows as they stand now, or a note when none of them is left.
+
+        Its `chats` open on their own and its `names` are the sessions to rebuild, whose lines are `session_lines`.
+        """
+        survey = survey_sessions(self.plan["data"], pane, self.everything)
+        if self.everything and survey.failure:
+            self.note = f"Cannot restore: {survey.failure}"
+            return
+        self.look_again(rows, records, survey)
+        if not self.ticked:
+            self.note = GRID_NO_ROW_TICKED if self.sessions else GRID_NOTHING_TICKED
+            return
+        names = {row.name for row in self.sessions if row.name in self.ticked}
+        if self.everything:
+            steps = self.survey.steps
+            names |= {name for name in self.whole_sessions() if name in steps and saved.can_restore(steps[name])}
+        chats = [self.chats[number] for number in self.order
+                 if number in self.ticked and self.chats[number]["tmux_session"] not in names]
+        steps = saved.review_chosen(dict(self.plan, entries=[(chat, "open") for chat in chats]), names,
+                                    self.survey.ground) if names else []
+        session_lines = saved.review_lines(steps)
+        asked = [saved.chat_count(len(chats))] * bool(chats) + [saved.session_count(len(names))] * bool(names)
+        self.review = dict(title=self.title, prompt=f"Restore {' · '.join(asked)}? y yes · Esc back",
+                           lines=[saved.entry_line(chat, "open") for chat in chats] + session_lines,
+                           chats=chats, names=[step.name for step in steps], session_lines=session_lines,
+                           offered=[step.name for step in steps if saved.offered(step)])
+        self.review_offset = 0
+
+    def poll_ms(self):
+        """Milliseconds until the next look for more times, None once all are read; a read that hangs is looked for less often."""
+        if len(self.times) == len(self.chats):
+            return None
+        return READ_POLL_MS if time.monotonic() - self.opened < GRID_QUICK_POLL_SECONDS else GRID_SLOW_POLL_MS
+
+    def close(self):
+        self.reader.close()
+
+    def time_cells(self, number, now):
+        """(last used, created) as a row shows them."""
+        if number not in self.times:
+            return GRID_NOT_READ, GRID_NOT_READ
+        used, created = self.times[number]
+        return (GRID_UNKNOWN if used is None else saved.age_text(now - used),
+                GRID_UNKNOWN if created is None else saved.local_date(created) or GRID_UNKNOWN)
+
+    def paint(self, screen, room, height, now):
+        """Draw the grid: title, column names, rows, the count line and the keys."""
+        sessions = {row.name: (printable(row.name), GRID_UNKNOWN, GRID_UNKNOWN, "session", printable(row.folder), row.state)
+                    for row in self.sessions}
+        name_width, folder_width, created = grid_widths(
+            room, max([len("Name"), *map(cells, self.names), *(cells(row[0]) for row in sessions.values())]),
+            max([len("Folder"), *map(cells, self.folders), *(cells(row[4]) for row in sessions.values())]),
+            GRID_SESSION_STATE_CELLS if sessions else GRID_STATE_CELLS)
+
+        def line(start, name, used, made, provider, folder, state):
+            fields = [grid_cell(name, name_width), grid_cell(used, GRID_USED_CELLS)]
+            if created:
+                fields.append(grid_cell(made, GRID_CREATED_CELLS))
+            fields.append(grid_cell(provider, GRID_PROVIDER_CELLS))
+            if folder_width:
+                fields.append(grid_cell(folder, folder_width))
+            return fit(start + "  ".join([*fields, state]), room)
+
+        index = self.index()
+        capacity = max(1, height - 4)
+        offset = self.scroll(index, capacity)
+        screen.addstr(0, 0, fit(self.title, room), curses.A_BOLD)
+        if height > 4:
+            screen.addstr(1, 0, line(" " * GRID_BOX_CELLS, "Name", "Last used", "Created", "Provider", "Folder", "State"),
+                          curses.A_DIM)
+        rows = self.rows()
+        for y, key in enumerate(rows[offset:offset + capacity], 2):
+            if y >= height - 2:
+                break
+            fields = sessions.get(key) or (self.names[key], *self.time_cells(key, now), self.chats[key]["provider"],
+                                           self.folders[key], self.states[key])
+            closed = bool(self.untickable(key))
+            box = "   " if closed else "[x]" if key in self.ticked else "[ ]"
+            chosen = y - 2 + offset == index
+            start = f"{'›' if chosen else ' '} {box} "
+            style = curses.A_DIM if closed else curses.A_BOLD if chosen else 0
+            text = line(start, *fields)
+            screen.addstr(y, 0, text, style)
+            if chosen:
+                paint_row_hints(screen.addstr, y, room + 1, text, "Space tick", "↵ review")
+        if height > 2:
+            status = printable(self.count() + (f" · {self.note}" if self.note else ""))
+            screen.addstr(height - 2, 0, fit(status, room), curses.A_BOLD)
+        keys = next((keys for keys in (GRID_WIDE_KEYS, GRID_KEYS) if room >= len(keys)), GRID_SHORT_KEYS)
+        screen.addstr(height - 1, 0, fit(keys, room), curses.A_DIM)
+        return range(offset, min(len(rows), offset + capacity))
+
+
+def restore_grid(days, row, pane):
+    """The grid that r opens on a save, on a session, or on Recent transcripts once it is open.
+
+    It holds every row of the save, or every chat listed under Recent transcripts, and ticks the chats under the
+    row, or the session itself on the row of one without chats. None when the row has nothing that can be ticked.
+    """
+    if row["kind"] not in ("save", "session", "transcripts") or not row.get("plan"):
+        return None
+    found = holding_save(days, row)
+    if found:
+        title, owner = f"Restore · {found[0]['text']} {found[1]['text']}", found[1]
+    else:
+        title = f"Restore · {saved.TRANSCRIPTS_TEXT}"
+        owner = row if row["kind"] == "transcripts" else next(day for day in days if day["kind"] == "transcripts")
+    alone = [row["name"]] if row["kind"] == "session" and not row["chats"] else []
+    opens = saved.restorable(row)
+    if not opens and row["kind"] != "save" and not alone:
+        return None
+    data = owner["plan"]["data"]
+    survey = survey_sessions(data, pane, False)
+    if not opens and not any(saved.can_restore(survey.steps[name]) for name in alone or survey.steps if name in survey.steps):
+        return None
+    return RestoreGrid(title, owner["plan"], owner["chats"], row["chats"], survey, alone)
+
+
+def everything_grid(day, save, pane):
+    """The grid that a opens on a save, with everything ticked that can be; None for a save with nothing in it.
 
     LayoutError when the save has gone or changed, the settings are unfit or live tmux cannot be read.
     """
     plan = save["plan"]
     saved.check_selected_save(plan["history_path"], plan["data"])
-    return dict(title=f"Restore all · {day['text']} {save['text']}", plan=plan,
-                lines=saved.review_lines(saved.review_all(plan["data"], pane)))
+    survey = survey_sessions(plan["data"], pane, True)
+    if survey.failure:
+        raise survey.failure
+    if not survey.steps:
+        return None
+    return RestoreGrid(f"Restore all · {day['text']} {save['text']}", plan, save["chats"], save["chats"], survey,
+                       list(survey.steps), everything=True)
 
 
-def paint_restore_all(screen, review, offset, capacity, room):
-    screen.addstr(0, 0, fit(review["title"], room), curses.A_BOLD)
-    screen.addstr(1, 0, fit(RESTORE_ALL_PROMPT, room), curses.A_BOLD)
-    lines = review["lines"]
-    for y, line in enumerate(lines[offset:offset + capacity], 2):
-        screen.addstr(y, 0, fit(line, room))
-    hint = "Nothing changes until y"
-    if len(lines) > capacity:
-        hint += f" · ↑↓ scroll {offset + 1}–{offset + capacity}/{len(lines)}"
-    screen.addstr(capacity + 2, 0, fit(hint, room), curses.A_DIM)
-
-
-def restore_all_message(results):
-    """The summary of a restore of a whole save, and where to read why a session failed."""
-    failed = any(result.outcome == saved.FAILED for result in results)
-    return saved.all_summary(results) + (" · ? explains" if failed else "")
+def saved_row_hints(row):
+    if row["kind"] == "save":
+        return "r restore", "a all"
+    if row["kind"] == "session" and "history_path" in row["plan"]:
+        return "r restore", "R layout"
+    if row["kind"] == "chat":
+        return "r restore", "D destination"
+    if row["kind"] in ("session", "transcripts") and row.get("plan"):
+        return ("r restore",)
+    return ()
 
 
 def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, help_page, *, pane=None):
@@ -1791,36 +2396,142 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
     tree = SavedChatsTree()
     sessions = set(sessions)
     message = error = ""
-    asking = choosing = layout = waiting = everything = None
-    layout_offset = everything_offset = 0
+    asking = choosing = layout = existing = grid = None
+    earlier = saved.EarlierSaves()
+    layout_offset = existing_offset = 0
     if pane is None:
         pane = sys.modules[__name__]
 
     def refresh():
-        nonlocal chats, refresh_at, error, waiting
+        nonlocal chats, refresh_at, error
         if time.monotonic() >= refresh_at:
             chats = snapshot()
-            error = autosave.refresh_when_due() or error
-            # Drawing runs no program: the line is judged again only when the save itself has changed.
-            if waiting and saved.load_save(saved.save_path()) != waiting.data:
-                waiting = saved.waiting_restore(*chats)
+            failed = autosave.refresh_when_due()
+            # The status line below says this for as long as it is true, and after the page's own message.
+            if failed != saved.UNKNOWN_VERSION:
+                error = failed or error
+            earlier.refresh(chats[0])
             refresh_at = time.monotonic() + 2
 
     def load(reveal):
-        nonlocal waiting
-        shared = {}
-        tree.load(saved.saves_tree(*chats, sessions, tree.folds.get(("transcripts",), False), shared=shared), reveal)
-        waiting = saved.waiting_restore(*chats, shared)
+        tree.load(saved.saves_tree(*chats, sessions, tree.folds.get(("transcripts",), False)), reveal)
+        earlier.refresh(chats[0])
+        earlier.ask_server()
+
+    def already_there(row):
+        """D or R found all it was asked for, as r does on a row whose chats all run. The archive has no save."""
+        if row.get("plan"):
+            saved.record_restore(row["plan"]["data"])
+            earlier.read()
 
     def place(row):
         try:
             result, opened = destination_dialog(screen, row, snapshot)
         except (saved.LayoutError, OSError, ValueError, subprocess.SubprocessError, RecursionError) as failure:
+            if isinstance(failure, saved.AlreadyThere):
+                already_there(row)
             return f"Cannot place chat · {failure}", ""
         if opened:
             sessions.add(opened)
             load(False)
         return result, opened
+
+    def look_again():
+        nonlocal chats
+        chats = snapshot()
+        return chats
+
+    def say(text):
+        """Draw a line at once: a replace may then close the session this page runs in."""
+        rows, columns = screen.getmaxyx()
+        if columns > 1 and rows > 1:
+            line = fit(text, columns - 1)
+            screen.addstr(rows - 1, 0, line + " " * (columns - 1 - cells(line)), curses.A_BOLD)
+            screen.refresh()
+
+    def restore(plan, review, renames=None, choice=None, asked=False):
+        """Carry out a restore whose every question is answered; the line that says what it did.
+
+        `choice` is the answer about the sessions of the review that are in tmux, and `asked` says that a
+        question came after y. ReviewChanged, with nothing opened, when the review no longer holds.
+        """
+        nonlocal chats
+        if review is None:
+            try:
+                results = saved.restore_chats(plan, renames, look_again)
+            except saved.LayoutError as failure:
+                return str(failure)
+            sessions.update(chat["tmux_session"] for chat, _, opened in results if opened)
+            load(False)
+            return saved.restore_message(results)
+        left = review["offered"] if choice == "leave" else ()
+
+        def told(opened, built):
+            return restored_message(opened, built, left)
+
+        if review["names"]:
+            say("Restoring…")
+        try:
+            opened, built = saved.restore_chosen(
+                plan, review["names"], review["session_lines"], pane, look_again, renames=renames, if_exists=choice,
+                only=set(review["offered"]), summary=lambda *results: say(told(*results)))
+        except saved.ReviewChanged:
+            raise
+        except RESTORE_ALL_FAILURES as failure:
+            changed = asked and isinstance(failure, saved.SaveChanged)
+            return f"{'Changed since the review · ' if changed else 'Cannot restore: '}{failure}"
+        sessions.update(chat["tmux_session"] for chat, _, done in opened if done)
+        sessions.update(result.name for result in built if result.outcome == saved.RESTORED)
+        if built:
+            chats = snapshot()
+        load(False)
+        return told(opened, built)
+
+    def after_questions(job, choice=None):
+        """Restore once the last question is answered; the grid is closed by then, so a change is told on the tree."""
+        try:
+            return restore(job["plan"], job["review"], job["renames"], choice, asked=True)
+        except saved.ReviewChanged as failure:
+            return str(failure)
+
+    def ask_about_existing(job):
+        """The one question about the sessions to restore that are in tmux."""
+        nonlocal existing, existing_offset
+        names = job["review"]["offered"]
+        existing, existing_offset = dict(job, title=job["review"]["title"], prompt=offered_prompt(names),
+                                         lines=job["review"]["lines"], keys="Enter, n or l"), 0
+
+    def still_holds(plan, review):
+        """Check the review before anything is asked; "" or why the restore stops. ReviewChanged as restore."""
+        try:
+            # Another restore changes the review as it runs, so it is named before the review is compared.
+            with saved.restore_lock() if review["names"] else nullcontext():
+                saved.check_chosen(plan, review["names"], review["session_lines"], pane)
+        except saved.ReviewChanged:
+            raise
+        except RESTORE_ALL_FAILURES as failure:
+            return f"Cannot restore: {failure}"
+        return ""
+
+    def begin(row, review=None):
+        """Plan the chats of a row again, then restore them with the sessions of the review, or ask first about
+        the session names that tmux has. ReviewChanged, with nothing asked or opened, when the review no longer holds."""
+        nonlocal choosing, message
+        plan = saved.restore_row_plan(row, *chats)
+        taken = saved.session_names() if saved.openable(plan) else set()
+        clashes = saved.clashing_sessions(plan, taken)
+        job = dict(plan=plan, review=review, renames=None)
+        if review and (clashes or review["offered"]):
+            message = still_holds(plan, review)
+            if message:
+                return
+        if clashes:
+            names = saved.new_session_names(plan, clashes, taken.union(review["names"] if review else ()))
+            choosing = dict(job, clashes=clashes, renames={}, names=names)
+        elif review and review["offered"]:
+            ask_about_existing(job)
+        else:
+            message = restore(plan, review)
 
     refresh()
     load(True)
@@ -1831,27 +2542,30 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
         index = tree.index(shown)
         height, width = screen.getmaxyx()
         room = max(1, width - 1)
-        status_text = error or message or (saved.waiting_line(waiting) if waiting else "")
+        status_text = error or message
+        if not status_text and saved.unknown_version(saved.save_path()):
+            status_text = saved.UNKNOWN_VERSION
+        elif not status_text:
+            status_text = earlier.notice("B opens it")
         status_lines = wrap_detail(status_text, room, min(3, max(1, height - 4)), words=True)
         capacity = max(1, height - 4 - max(0, len(status_lines) - 1))
         offset = tree.scroll(index, capacity, len(shown))
         screen.erase()
-        if everything:
-            review_capacity = max(1, height - 3)
-            last = max(0, len(everything["lines"]) - review_capacity)
-            everything_offset = min(last, max(0, everything_offset))
-            can_confirm = room >= len(RESTORE_ALL_PROMPT) and height >= 5
-            if can_confirm:
-                paint_restore_all(screen, everything, everything_offset, review_capacity, room)
-            elif width > 1 and height > 1:
-                screen.addstr(0, 0, fit("Enlarge window · Esc cancel", room), curses.A_BOLD)
+        if grid and grid.review:
+            grid.review_offset, review_capacity, last, can_confirm = paint_review(screen, grid.review, grid.review_offset)
+        elif grid:
+            grid.collect()
+            on_screen = grid.paint(screen, room, height, time.time()) if width > 1 and height > 1 else range(0)
+        elif existing:
+            existing_offset, review_capacity, last, can_confirm = paint_review(screen, existing, existing_offset)
         elif layout:
-            row, lines = layout
+            row, lines, there = layout
             last = max(0, len(lines) - capacity)
             layout_offset = min(last, max(0, layout_offset))
-            can_confirm = room >= len(LAYOUT_PROMPT) and height >= 5
+            prompt = existing_prompt(row["name"], there.busy) if there else LAYOUT_PROMPT
+            can_confirm = room >= cells(prompt) and height >= 5
             if can_confirm:
-                paint_layout_preview(screen, row, lines, layout_offset, capacity, room)
+                paint_layout_preview(screen, row, lines, layout_offset, capacity, room, prompt)
             elif width > 1 and height > 1:
                 screen.addstr(0, 0, fit("Enlarge window · Esc cancel", room), curses.A_BOLD)
         elif width > 1 and height > 1:
@@ -1878,6 +2592,8 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
                     beside_row = True
                 else:
                     screen.addstr(y, 0, fit(text, room), style)
+                    if chosen:
+                        paint_row_hints(screen.addstr, y, width, text, *saved_row_hints(row), prompt=prompt)
             if not beside_row and height > 2:
                 status = [prompt] if prompt else status_lines
                 for y, line in enumerate(status, height - 1 - len(status)):
@@ -1886,7 +2602,9 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
             keys = next((keys for keys in hints if room >= len(keys)), SAVED_CHATS_KEYS)
             screen.addstr(height - 1, 0, fit(keys, room), curses.A_DIM)
         screen.refresh()
-        screen.timeout(max(1, int((refresh_at - time.monotonic()) * 1000)))
+        wait = max(1, int((refresh_at - time.monotonic()) * 1000))
+        poll = grid.poll_ms() if grid and not grid.review else None
+        screen.timeout(min(wait, poll) if poll else wait)
         key = screen.getch()
         if key == curses.KEY_RESIZE:
             screen.clearok(True)
@@ -1895,52 +2613,78 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
             continue
         error = message = ""
         if key == 3:
+            if grid:
+                grid.close()
             return True
-        if everything:
+        if grid and grid.review:
             if key == ord("y") and can_confirm:
-                review, everything = everything, None
-                data = review["plan"]["data"]
                 try:
-                    saved.check_selected_save(review["plan"]["history_path"], data)
-                    current = saved.review_lines(saved.review_all(data, pane))
-                    if current == review["lines"]:
-                        if width > 1 and height > 1:
-                            screen.addstr(height - 1, 0, fit("Restoring…", room).ljust(room), curses.A_BOLD)
-                            screen.refresh()
-                        results = saved.restore_all(data, pane)
-                except RESTORE_ALL_FAILURES as failure:
-                    message = f"Cannot restore: {failure}"
+                    begin(dict(plan=grid.plan, chats=grid.review["chats"]), grid.review)
+                except saved.ReviewChanged:
+                    grid.review, grid.note = None, GRID_CHANGED
                 else:
-                    if current != review["lines"]:
-                        message = RESTORE_ALL_CHANGED
-                    else:
-                        message = restore_all_message(results)
-                        sessions.update(result.name for result in results if result.outcome == saved.RESTORED)
-                        chats = snapshot()
-                        load(False)
+                    grid.close()
+                    grid = None
             elif key in (*BACK_KEYS, ord("q")):
-                everything, message = None, "Restore cancelled"
+                grid.review = None
             elif key in (curses.KEY_UP, ord("k"), curses.KEY_DOWN, ord("j")):
-                everything_offset += -1 if key in (curses.KEY_UP, ord("k")) else 1
-            elif key in PAGE_KEYS:
-                everything_offset = page_offset(key, everything_offset, review_capacity, last)
+                grid.review_offset += -1 if key in (curses.KEY_UP, ord("k")) else 1
+            elif key in SAVED_PAGE_KEYS:
+                grid.review_offset = page_offset(key, grid.review_offset, review_capacity, last)
+            continue
+        if grid:
+            grid.note = ""
+            if key in (*BACK_KEYS, ord("q")):
+                grid.close()
+                grid, message = None, "Restore cancelled"
+            elif key == ord("?"):
+                help_page(refresh)
+                screen.clearok(True)
+            elif key == ord(" "):
+                grid.toggle()
+            elif key in (ord("a"), ord("s")):
+                grid.toggle_all(grid.open_chats() if key == ord("a") else grid.open_sessions())
+            elif key in ENTER_KEYS:
+                grid.open_review(*chats, pane)
+            elif key in (curses.KEY_UP, ord("k"), curses.KEY_DOWN, ord("j")):
+                grid.select(grid.index() + (-1 if key in (curses.KEY_UP, ord("k")) else 1))
+            elif key in LIST_JUMP_KEYS:
+                grid.select(list_jump(key, grid.index(), on_screen, len(grid.rows())))
+            continue
+        if existing:
+            # Enter, n or l answers for all of them, and y does nothing.
+            choice = {**dict.fromkeys(ENTER_KEYS, "replace"), ord("n"): "rename", ord("l"): "leave"}.get(key)
+            if can_confirm and choice:
+                job, existing = existing, None
+                message = after_questions(job, choice)
+            elif key in (*BACK_KEYS, ord("q")):
+                existing, message = None, "Restore cancelled"
+            elif key in (curses.KEY_UP, ord("k"), curses.KEY_DOWN, ord("j")):
+                existing_offset += -1 if key in (curses.KEY_UP, ord("k")) else 1
+            elif key in SAVED_PAGE_KEYS:
+                existing_offset = page_offset(key, existing_offset, review_capacity, last)
             continue
         if layout:
-            if key == ord("y") and can_confirm:
+            # A session in tmux is replaced on Enter, unless it is busy, or the saved one takes a new name on n.
+            choice = None if not there else "rename" if key == ord("n") else \
+                "replace" if key in ENTER_KEYS and not there.busy else None
+            if can_confirm and (choice or key == ord("y") and not there):
                 layout = None
+                answered = dict(if_exists=choice, announce=lambda built: say(built.summary)) if choice else {}
                 try:
-                    windows = saved.session_layout(row, pane, dry_run=False)
+                    done = saved.session_layout(row, pane, dry_run=False, **answered)
                 except saved.LayoutError as failure:
                     message = str(failure)
+                    earlier.read()
                 else:
-                    sessions.add(row["name"])
-                    message = f"Restored {saved.window_count(len(windows))} in detached session {row['name']}"
+                    sessions.add(done.name)
+                    message = done.summary + (f" · {done.problem}" if done.problem else "")
                     load(False)
             elif key in (*BACK_KEYS, ord("q")):
                 layout, message = None, "Restore cancelled"
             elif key in (curses.KEY_UP, ord("k"), curses.KEY_DOWN, ord("j")):
                 layout_offset += -1 if key in (curses.KEY_UP, ord("k")) else 1
-            elif key in PAGE_KEYS:
+            elif key in SAVED_PAGE_KEYS:
                 layout_offset = page_offset(key, layout_offset, capacity, last)
             continue
         if choosing:
@@ -1951,25 +2695,16 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
                 choosing["renames"][name] = choosing["names"][name] if key == ord("n") else name
                 if len(choosing["renames"]) == len(choosing["clashes"]):
                     renames = {old: new for old, new in choosing["renames"].items() if new != old}
-                    results = saved.restore_chats(choosing["plan"], renames)
-                    choosing, message = None, saved.restore_message(results)
-                    sessions.update(chat["tmux_session"] for chat, _, opened in results if opened)
-                    load(False)
+                    job, choosing = dict(choosing, renames=renames), None
+                    if job["review"] and job["review"]["offered"]:
+                        ask_about_existing(job)
+                    else:
+                        message = after_questions(job)
             continue
         if asking:
             row, asking = asking, None
             if key == ord("y"):
-                plan = saved.restore_row_plan(row, *chats)
-                taken = saved.session_names() if saved.openable(plan) else set()
-                clashes = saved.clashing_sessions(plan, taken)
-                if clashes:
-                    choosing = dict(plan=plan, clashes=clashes, sessions=taken, renames={},
-                                    names=saved.new_session_names(plan, clashes, taken))
-                else:
-                    results = saved.restore_chats(plan)
-                    message = saved.restore_message(results)
-                    sessions.update(chat["tmux_session"] for chat, _, opened in results if opened)
-                    load(False)
+                begin(row)
             continue
         row, _, parent = shown[index] if shown else (None, 0, None)
         if key in (*BACK_KEYS, ord("q")):
@@ -1978,16 +2713,18 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
             help_page(refresh)
             screen.clearok(True)
         elif key == ord("S"):
+            chats = snapshot()
             message = autosave.manual_save(*chats)
             load(True)
-        elif key == ord("X"):
-            try:
-                dismissed = saved.dismiss_restore(*chats)
-            except OSError as failure:
-                message = f"Could not dismiss the waiting restore: {failure}"
-            else:
-                message = "Dismissed · automatic saves resume" if dismissed else "No restore is waiting"
-            waiting = saved.waiting_restore(*chats)
+        elif key == ord("B"):
+            earlier.read()
+            path = earlier.next_path(row["plan"]["history_path"] if row and row["kind"] == "save" else None)
+            if path and not tree.reveal(path):
+                # The save entered the history after the tree was built.
+                load(False)
+                tree.reveal(path)
+            if not path:
+                message = "No save from before a restart"
         elif key == ord("A"):
             if archive_page(screen, chats, refresh, help_page, place):
                 return True
@@ -2005,38 +2742,44 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
                 message = RESTORE_ALL_SELECT
             else:
                 try:
-                    review = restore_all_review(*found, pane)
+                    grid = everything_grid(*found, pane)
                 except RESTORE_ALL_FAILURES as failure:
                     message = f"Cannot restore: {failure}"
                 else:
-                    if review["lines"]:
-                        everything, everything_offset = review, 0
-                    else:
-                        message = "No saved sessions"
+                    message = "" if grid else "No saved sessions"
         elif key == ord("R"):
             if not row or row["kind"] != "session":
                 message = "Select a saved tmux session to restore its layout"
             else:
                 try:
-                    windows = saved.session_layout(row, pane, dry_run=True)
+                    # A session of that name in tmux is no refusal: the review then asks what to do about it.
+                    found = saved.session_layout(row, pane, dry_run=True, if_exists="rename")
                 except saved.LayoutError as failure:
                     message = str(failure)
+                    if isinstance(failure, saved.AlreadyThere):
+                        already_there(row)
                 else:
-                    layout = row, list(saved.layout_preview(windows))
+                    layout = row, list(saved.layout_preview(found.windows)), found.existing
                     layout_offset = 0
         elif key == ord("r") or (row and row.get("kind") == "chat" and key in (curses.KEY_ENTER, 10, 13)):
-            if row and saved.restorable(row):
+            # One chat leaves nothing to choose; a save, a session or Recent transcripts opens the grid.
+            if row and row["kind"] == "chat" and saved.restorable(row):
                 asking = row
             else:
+                grid = restore_grid(tree.days, row, pane) if row else None
+            if not asking and not grid:
                 message = saved.nothing_to_open_message(row) if row else "Nothing to restore here"
+                if row:
+                    saved.found_running(row)
+                    earlier.read()
         elif not row:
             continue
         elif key in (curses.KEY_UP, ord("k"), curses.KEY_DOWN, ord("j")):
             tree.position = index + (-1 if key in (curses.KEY_UP, ord("k")) else 1)
             tree.selected = None
-        elif key in (*LIST_JUMP_KEYS, ord(" ")):
+        elif key in LIST_JUMP_KEYS:
             on_screen = range(offset, min(len(shown), offset + capacity))
-            tree.position = list_jump(curses.KEY_NPAGE if key == ord(" ") else key, index, on_screen, len(shown))
+            tree.position = list_jump(key, index, on_screen, len(shown))
             tree.selected = None
         elif key in (curses.KEY_RIGHT, ord("l"), curses.KEY_ENTER, 10, 13):
             if row.get("lazy") and not tree.is_open(row):
@@ -2104,7 +2847,7 @@ def session_row(item, chats, now):
         record.get("last_activity"), now)
 
 
-def paint_session_rows(line, items, selected, chats, palette, width, stride, now):
+def paint_session_rows(line, items, selected, chats, palette, width, stride, now, prompt=""):
     rows, records, sources, ages = [], {}, {}, {}
     for i, (_, item) in enumerate(items):
         row, record, sources[i], ages[i] = session_row(item, chats.get(item["name"], ()), now)
@@ -2124,6 +2867,12 @@ def paint_session_rows(line, items, selected, chats, palette, width, stride, now
             range(len(rows)), rows, records, lambda i: name_x, width, {}, lambda i: end,
             lambda i, label: (status_x, age_room, name_room),
             lambda i: session_usage(records[rows[i]["key"]]), ages, uniform=True)
+        if width >= ROW_HINT_WIDTH:
+            # Keep the figures right-aligned against attachment, with one column for all rows.
+            status_end = max((x for x, _ in columns.values()), default=status_x) + label_width
+            figure_width = max((cells(text) + 1 for _, text in figures.values()), default=0)
+            attachment_x = min(attachment_x, status_end + 2 + figure_width)
+            figures = {i: (attachment_x - 1 - cells(text), text) for i, (_, text) in figures.items()}
 
     bold, dim = curses.A_BOLD, curses.A_DIM
     for i, (sid, item) in enumerate(items):
@@ -2154,6 +2903,8 @@ def paint_session_rows(line, items, selected, chats, palette, width, stride, now
         if i in figures:
             line(y, *figures[i], dim)
         line(y, attachment_x, attachment, attachment_ink(item, palette))
+        if sid == selected:
+            paint_row_hints(line, y, width, attachment, "↵ jump", "x close", x=attachment_x, prompt=prompt)
 
 
 def manage_sessions(screen, palette, cctop=True, preselect=None, *, list_views=None, settings=Settings()):
@@ -2205,7 +2956,7 @@ def manage_sessions(screen, palette, cctop=True, preselect=None, *, list_views=N
         shown_ids = [sid for sid, _ in visible]
         if pending and pending[0] in shown_ids:
             capture = RowCapture(1 + shown_ids.index(pending[0]) * stride)
-        paint_session_rows(line, visible, selected, chats, palette, width, stride, now)
+        paint_session_rows(line, visible, selected, chats, palette, width, stride, now, kill_prompt)
         prompt_placed = capture is not None and capture.paint(screen, kill_prompt, max(1, width - 1), bold)
         capture = None
         if not selected:
@@ -2326,9 +3077,13 @@ def choose_agents(screen, rows):
             if show_keys:
                 hint = agent_window_hint(prefix, len(sessions) > AGENTS_PER_WINDOW, room)
                 screen.addstr(height - 3, 0, fit(hint, room), curses.A_DIM)
-            screen.addstr(height - 1, 0, fit(f"{action}  Esc:cancel", room), curses.A_BOLD)
+            short = "Enter" if selected else "Select"
+            keys = fullest_footer(room, f"{action}  Esc b q:cancel", f"{short}  Esc b q:cancel", f"{action}  Esc b q",
+                                  "Enter Esc b q" if selected else "Esc b q", "Enter" if selected else "Esc")
+            screen.addstr(height - 1, 0, fit(keys, room), curses.A_BOLD)
         elif width > 1:
-            screen.addstr(0, 0, fit("Resize or Esc", room))
+            keys = fullest_footer(room, "Resize or Esc b q", "Resize Esc b q", "Esc b q", "Esc")
+            screen.addstr(0, 0, fit(keys, room))
         screen.refresh()
         key = screen.getch()
         if key in (27, ord("q"), ord("b")):
@@ -2461,6 +3216,113 @@ def split_session(row, screen, *, jump_if_shared=False):
     return attach_here(tmux, host) if host else "Opened session in split"
 
 
+SHELLS = frozenset(("sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh"))
+SHELL_OPTIONS = frozenset(("-l", "-i", "-il", "-li", "--login", "--interactive"))
+NUMBERED_PANE_FIELDS = ("pane_id", "session_id", "window_id", "pane_top", "pane_left", "pane_tty", "pane_pid",
+                        "pane_dead", "pane_in_mode", "pane_synchronized", "pane_input_off")
+
+
+def read_numbered_panes(socket):
+    """(a dict for each pane of each session, {terminal: session id} of its clients), or None when tmux fails.
+
+    A window linked into several sessions gives its panes once for each of them.
+    """
+    listed = saved.tmux_listing("-S", socket, "list-panes", "-a", "-F",
+                                "\t".join("#{" + field + "}" for field in NUMBERED_PANE_FIELDS))
+    fence = secrets.token_hex(8)
+    attached = saved.tmux_listing("-S", socket, "list-clients", "-F",
+                                  "\t".join([fence, "#{client_tty}", "#{session_id}", fence]))
+    if listed is None or attached is None:
+        return None
+    rows = [line.split("\t") for line in listed.splitlines()]
+    if any(len(row) != len(NUMBERED_PANE_FIELDS) for row in rows):
+        return None
+    return [dict(zip(NUMBERED_PANE_FIELDS, row)) for row in rows], saved.parse_clients(attached, fence)
+
+
+def front_of_pane(pid):
+    """(program, whether it is the pane's own shell with no script or command) for the pane tmux started pid in.
+
+    The program is that of the process leading the terminal's foreground group, "" when ps does not tell.
+    """
+    processes = {row[0]: row for row in process_rows(output("ps", "-axo", PS_COLUMNS))}
+    if pid not in processes:
+        return "", False
+    leader = processes.get(processes[pid][2])
+    if leader is None or leader[1] != leader[0]:
+        return "", False
+    path, words = leader[4], (leader[6] or "").split()
+    program = "claude" if "/claude/versions/" in path else Path(path).name.lstrip("-")
+    # ps names a process whose arguments it cannot read in brackets, which must not pass for a shell without any.
+    plain = bool(words) and Path(words[0]).name.lstrip("-") == program and SHELL_OPTIONS.issuperset(words[1:])
+    return program, leader[0] == pid and program in SHELLS and plain
+
+
+def open_in_numbered_pane(row, number, name):
+    """Show a chat in pane `number` of the dashboard's window, and return the message.
+
+    Panes count from 1 in reading order, top edge then left edge, whatever order tmux made them in.
+
+    A nested client there is switched to the chat. An idle shell has the attach typed at its prompt, which
+    keeps the shell for after a detach. Any other pane is left alone. The pane that took the chat gets the focus.
+    """
+    chat = row.get("tmux")
+    if not chat:
+        return "No live tmux pane for this session"
+    caller = os.environ.get("TMUX_PANE")
+    if not caller:
+        return "Run Cat Herdr in a tmux pane to open a chat in a numbered pane"
+    tmux = ["tmux", "-S", chat["socket"]]
+    reading = read_numbered_panes(chat["socket"])
+    own = [pane for pane in reading[0] if pane["pane_id"] == caller] if reading else ()
+    if not own:
+        return "Could not read the tmux panes"
+    panes, clients = reading
+    try:
+        beside = sorted((pane for pane in panes if pane["window_id"] == own[0]["window_id"]),
+                        key=lambda pane: (int(pane["pane_top"]), int(pane["pane_left"])))
+    except ValueError:
+        return "Could not read the tmux panes"
+    window = dict(enumerate(beside, 1))
+    pane = window.get(number)
+    if pane is None:
+        return f"No pane {number} in this window"
+    if pane["pane_id"] == caller:
+        return f"Pane {number} is Cat Herdr's own"
+    places = [place for place in panes if place["pane_id"] == chat["pane"]]
+    if not places:
+        return "Tmux pane is no longer available"
+    sessions = {place["session_id"] for place in places}
+    if places[0]["window_id"] == own[0]["window_id"] or not sessions.isdisjoint(place["session_id"] for place in own):
+        return "Already in this session; Enter jumps"
+    if pane["pane_tty"] in clients:
+        command = ["switch-client", "-c", pane["pane_tty"], "-t", chat["pane"]]
+    else:
+        program, plain_shell = front_of_pane(pane["pane_pid"])
+        if program and program not in SHELLS:
+            return f"Pane {number} is running {printable(program)}; nothing changed"
+        off = ("pane_dead", "pane_in_mode", "pane_synchronized", "pane_input_off")
+        if not plain_shell or any(pane[flag] != "0" for flag in off):
+            return f"Pane {number} is not at an idle prompt; nothing changed"
+        send = ["send-keys", "-t", pane["pane_id"]]
+        command = [*send, "C-c", ";", *send, "-l", shlex.join(nested_attach(tmux, chat["pane"])), ";", *send, "Enter"]
+    if subprocess.run([*tmux, *command], capture_output=True).returncode:
+        return f"Could not open the chat in pane {number}"
+    subprocess.run([*tmux, "select-pane", "-t", pane["pane_id"]], capture_output=True)
+    mirrors = [index for index, other in window.items()
+               if index != number and clients.get(other["pane_tty"]) in sessions]
+    also = f"; pane {min(mirrors)} shows that session too" if mirrors else ""
+    return f"Opened {printable(name)} in pane {number}{also}"
+
+
+def numbered_pane_hint(row, hints_end, right_edge):
+    """(column, text) of the #n hint with two blank columns either side, or None without room, a chat pane or tmux."""
+    hint = "#n:pane #"
+    if row.get("tmux") and os.environ.get("TMUX_PANE") and hints_end + 2 + len(hint) + 2 <= right_edge:
+        return hints_end + 2, hint
+    return None
+
+
 def activity_time(timestamp):
     if not isinstance(timestamp, str):
         return None
@@ -2538,7 +3400,45 @@ def fit(text, width):
     return text[:prefix_length(text, width - 1)] + "…"
 
 
+ROW_HINT_WIDTH = 120
 ROW_PROMPT_MIN_TEXT = 8
+
+
+def paint_trailing_fields(put, y, width, text_end, edge, figure, segments):
+    """Keep narrow rows right-aligned. On wide rows place the hints after all the data."""
+    if figure:
+        start, text = figure
+        segments = [(text, curses.A_DIM)]
+        span = cells(text)
+    else:
+        span = model_span(segments)
+        start = edge - span
+    if width >= ROW_HINT_WIDTH:
+        start = min(start, text_end + 2)
+        text_end = max(text_end, start + span)
+    else:
+        edge = start
+    for text, style in segments:
+        put(y, start, text, style)
+        start += cells(text) + 2
+    return text_end, edge
+
+
+def paint_row_hints(put, y, width, text, *hints, x=0, edge=None, prompt=""):
+    """Add whole actions after the last field. Return their end only if all fit."""
+    if width < ROW_HINT_WIDTH or prompt:
+        return
+    end = x + cells(printable(text).rstrip())
+    limit = width - 1 if edge is None else edge
+    for hint in hints:
+        if not hint:
+            continue
+        start = end + 2
+        end = start + cells(hint)
+        if end > limit:
+            return
+        put(y, start, hint, curses.A_DIM)
+    return end
 
 
 def paint_row_prompt(screen, y, text, prompt, room, style=0, prompt_style=curses.A_BOLD):
@@ -3747,7 +4647,7 @@ def agent_row_fields(indices, rows, records, name_start, width, marks, row_end, 
 
 def draw(screen, rows, selected, records, message, empty, palette, pages, page, preview=None, *,
          preview_open=False, autometta_available=True, failure_scroll=None, no_tmux_hint="", restore_hint="",
-         subscription_usage=None, row_prompt="", quota=(), activity=None):
+         subscription_usage=None, row_prompt="", quota=(), activity=None, build="", notice=None):
     rows = numbered(rows, selected)
     height, width = screen.getmaxyx()
     quota_line = quota_header(quota, width, palette) if quota else None
@@ -3873,16 +4773,20 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         end = height - reserved - preview_height
         # Without a detail the preview comes and goes with the selection, so it does not count here.
         plain = end + preview_height - first - furniture < needed
+    if message or row_prompt or not footer or not (details or preview_height):
+        # A message comes first, and without a detail or preview the hints are on the last line.
+        notice = None
+    notice = notice(width - 1) if notice else ""
     headed = 0 if plain else furniture
     layout = visible_rows(groups, selected, max(1, end - first - headed))
     inline = {}
     gapped = False
-    if details and (chat_view or (activity_view in ("inline", "selected") and not previewing)):
+    if details and (chat_view or selected_view or (activity_view == "inline" and not previewing)):
         reserve = ACTIVITY_DETAIL_LINES
         # Other details keep all their lines; a chat keeps its figures and a line each of its last turn.
         row = rows[selected]
         if previewing:
-            reserve = 3 + PREVIEW_LINES + int(bool(footer and message))
+            reserve = 3 + PREVIEW_LINES + int(bool(footer and (message or notice)))
         elif selected_page in ("cards", "finished", "runs", "failures") or (chat_view and selected_page == "seats"):
             reserve = max(reserve, len(selection_details(row, records.get(row["key"], {}), selected_page, width,
                                                          detail_limit, True, palette, selected_usage)))
@@ -3899,7 +4803,8 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 kept = 4 + PREVIEW_LINES if sized_for_preview else ACTIVITY_DETAIL_LINES
                 wanted = chat_activity(activity, rows, layout, is_chat, selected, sys.maxsize)
                 heights = [len(messages) for messages in wanted.values()]
-                room = max(heights, default=0) if selected_view else sum(heights)
+                # The selected view keeps a line for the blank under its one turn.
+                room = max(heights, default=0) + bool(heights) if selected_view else sum(heights)
                 short = room - (detail_limit - kept)
                 layout, given = yield_rows(groups, selected, max(1, end - first - headed), short)
                 end -= given
@@ -3907,12 +4812,15 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             spare = detail_limit - reserve if roomy else 0
             takes_lines = (lambda i: i == selected and is_chat(i)) if selected_view else is_chat
             inline = chat_activity(activity, rows, layout, takes_lines, selected, spare)
-            gapped = chat_view and gaps_fit(inline, spare)
+            gapped = gaps_fit(inline, spare)
         else:
             inline = inline_activity(activity, rows, layout, pages["agents"],
                                      lambda i: row_page(pages, page, i, rows) == "agents",
                                      detail_limit - reserve)
         extra = sum(map(len, inline.values())) + (len(inline) if gapped else 0)
+        if previewing and selected_view and roomy:
+            # Room for the longest turn in view, so moving the selection never moves the preview.
+            extra = max(extra, min(room, spare))
         end += extra
         detail_limit -= extra
     if previewing:
@@ -3991,8 +4899,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     chat_providers, (agent_figures, chat_models, chat_columns) = chat_fields(
         agents, rows, records, name_start, width, marks, row_end, row_columns, usage_for, ages, selected,
         row_hint("agents", rows[selected], records.get(rows[selected]["key"], {}), pages)
-        if rows and selected_page == "agents" else "")
+        if rows and selected_page == "agents" and width < ROW_HINT_WIDTH else "")
 
+    if notice:
+        detail_limit = min(detail_limit, height - 2 - end - reserved)
     content = []
     if details and failure_scroll is not None and selected_page == "failures":
         content = failure_content(rows[selected], width, height, detail_limit + 1, failure_scroll)
@@ -4059,6 +4969,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 put(heading_y, x, label, ink if target == "alerts" and alerts else muted)
                 tabs.update(((heading_y, col), target) for col in range(x, min(width, x + len(label))))
                 x += len(label) + 2
+        build_x = width - 1 - len(build)
+        if build and build_x >= x:
+            put(heading_y, x if width > ROW_HINT_WIDTH else build_x, build, muted)
     if not rows:
         put(first, 0, empty, muted)
     y = first
@@ -4098,7 +5011,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             put(y, 2, caption, ink, limit=room)
             if name and 2 + cells(caption) <= room:
                 paint_hop(put, y, 2 + cells(caption), row, muted)
-            if i == selected:
+            if i == selected and width >= ROW_HINT_WIDTH:
+                toggle = "↵ expand" if row["folded"] else "↵ fold"
+                paint_row_hints(put, y, width, caption, toggle, *repo_arrows(row, runs_tree), x=2, edge=right_edge)
+            elif i == selected:
                 arrows = hint_line(*repo_arrows(row, runs_tree))
                 if cells(caption) + 2 + cells(arrows) <= room:
                     put(y, 4 + cells(caption), arrows, muted)
@@ -4107,7 +5023,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         if section == "failures":
             put(y, 0, "›" if i == selected else " ", ink)
             label_room = room if i in marks else width - 2
-            put(y, 2, alert_label(row, main_width=label_room), palette.get(curses.COLOR_RED, 0), limit=label_room)
+            title = alert_label(row, main_width=label_room)
+            put(y, 2, title, palette.get(curses.COLOR_RED, 0), limit=label_room)
+            if i == selected and failure_scroll is None:
+                paint_row_hints(put, y, width, title, "↵ inspect failure", x=2, edge=right_edge)
             y += 1
             continue
         if in_card_table:
@@ -4120,13 +5039,14 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 paint_orchestrator_row(put, y, card_x, row, list_age(stamp, now), room, shared_layout, style | emphasis)
             elif section == "seats":
                 paint_seat_row(put, y, card_x, row, records.get(row["key"], {}), now, room, shared_layout,
-                               palette, emphasis, "↵ activity" if i == selected else "")
+                               palette, emphasis, "↵ activity" if i == selected else "", width=width)
             elif row.get("run") is None and 0 <= y < height and room > 3:
                 card_room = room - int(y == height - 1)
                 card_columns = (edge_card_columns(shared_layout, card_room, row, row.get("live"))
                                 if card_room < card_width else shared_layout)
                 paint_card_row(screen, y, card_x, row, " ", card_room, row.get("live"),
-                               card_columns, palette, emphasis, "↵ open" if i == selected else "")
+                               card_columns, palette, emphasis, "↵ open" if i == selected else "",
+                               width=width, viewer=i == selected and card_viewer())
             y = faint_rules(i, y + 1)
             continue
         record = records.get(row["key"], {})
@@ -4187,15 +5107,15 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 for figure in figures:
                     figure_x = right_edge - len(figure)
                     if figure_x > figure_min:
-                        put(y, figure_x, figure, muted)
-                        fields_edge = right_edge = figure_x
+                        run_segments = [(figure, muted)]
+                        fields_edge = figure_x
                         occupied = max(occupied, figure_min - label_x + 1)
                         break
                 note = finished_note(record, fields_edge - label_x - note_offset - 2)
                 if note:
                     occupied = note_offset + len(note)
             hint = row_hint(section, row, record, pages) if chosen else ""
-            if hint and label_x + occupied + len(hint) + 3 < fields_edge:
+            if width < ROW_HINT_WIDTH and hint and label_x + occupied + len(hint) + 3 < fields_edge:
                 occupied += len(hint) + 2
             # Use spare cells only after choosing the existing status, figures and model fields.
             last_status_x = max(label_x, fields_edge - occupied - 2)
@@ -4210,7 +5130,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         hide_figure = hide_label = hide_model = hide_age = overlay = False
         if label_x is not None:
             label_x, age_x = chat_columns.get(i, (label_x, label_x - age_width))
-            if hint and section == "agents":
+            if hint and section == "agents" and width < ROW_HINT_WIDTH:
                 spot = chat_hint_spot(hint, label_x, label, age_x if age_width and i in ages else None, right_edge,
                                       agent_figures[i][0] if i in agent_figures else None,
                                       chat_models[i][0] if i in chat_models else None)
@@ -4228,19 +5148,13 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             if not hide_label:
                 put(y, label_x, label, state_ink)
         text_end = label_x + len(label) if label_x is not None else 0
-        if i in agent_figures and not hide_figure:
-            figure_x, figure = agent_figures[i]
-            put(y, figure_x, figure, muted)
-            right_edge = figure_x
-        elif run_segments:
-            x = right_edge = right_edge - model_span(run_segments)
-            for text, style in run_segments:
-                put(y, x, text, style)
-                x += sum(map(cell_width, text)) + 2
-        elif note:
+        if note:
             note_x = label_x + note_offset
             put(y, note_x, note, muted)
             text_end = note_x + len(note)
+        figure = None if hide_figure else agent_figures.get(i)
+        if figure or run_segments:
+            text_end, right_edge = paint_trailing_fields(put, y, width, text_end, right_edge, figure, run_segments)
         if provider:
             source = record.get("source") or ""
             put(y, provider_x, provider, palette.get(("provider", source), muted))
@@ -4262,15 +5176,21 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             put(y, tag_x, tag.rstrip(), name_ink | (ink if chosen else 0))
             paint_hop(put, y, tag_x + len(tag), row, muted)
         # Say what Enter does in the room after the row's own text, never over a figure.
-        if hint and section == "agents" and label_x is None:
-            overlay = True
-        if overlay:
+        if width >= ROW_HINT_WIDTH and chosen and label_x is not None:
+            if a_run:
+                paint_row_hints(put, y, width, "", hint, x=text_end, edge=right_edge)
+            elif section == "agents":
+                arrows = chat_arrows(can_preview, preview_open, hint_view, repo_view)
+                paint_chat_hints(put, y, width, text_end, right_edge, row, record, pages,
+                                 arrows, chat_hint, row_prompt)
+        elif overlay or (hint and section == "agents" and label_x is None):
             # Nothing gives enough room, so the hint covers the end of the row.
             hint_x = max(row_name_x + 1, right_edge - len(hint))
             put(y, hint_x - 1, " " + hint, muted)
         elif hint and (section == "agents" or text_end + 2 + len(hint) < right_edge - 1):
             hint_x = age_x if hide_age else chat_models[i][0] if hide_model else label_x if hide_label else text_end + 2
             put(y, hint_x, hint, muted)
+            hints_end = hint_x + len(hint)
             if section == "agents" and (can_preview or repo_view or chat_hint):
                 first_field = min(age_x, chat_models[i][0]) if i in chat_models else age_x
                 for start, extra in chat_actions(
@@ -4278,6 +5198,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                                                  pages, chat_arrows(can_preview, preview_open, hint_view, repo_view),
                                                  bool(row.get("tmux")), show_chat=bool(chat_hint)):
                     put(y, start, extra, muted)
+                    hints_end = max(hints_end, start + cells(extra))
+            pane_hint = numbered_pane_hint(row, hints_end, right_edge) if page == section == "agents" else None
+            if pane_hint:
+                put(y, *pane_hint, muted)
         if capture is not None:
             prompt_placed = capture.paint(screen, row_prompt, max(1, width - 1), ink)
             capture = None
@@ -4329,12 +5253,12 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             put(y, 0, line, muted)
     if feeding and content:
         focus = rows[selected] if selected_page == "agents" else None
-        activity.shown = paint_feed(put, end + reserved + 1 + (feed_detail or len(content)), height - int(bool(footer and message)),
+        activity.shown = paint_feed(put, end + reserved + 1 + (feed_detail or len(content)), height - int(bool(footer and (message or notice))),
                                     width, activity, feed_rows, palette, focus=focus,
                                     records=records, pages=pages, can_preview=can_preview)
-    if footer and message:
+    if footer and (message or notice):
         # A message keeps the pane's last line, under the detail or preview.
-        put(height - 1, 0, message, ink)
+        put(height - 1, 0, message or notice, ink)
     if preview is not None:
         top = height - preview_height
         geometry = (top, height, width) if preview_height else None
@@ -4345,7 +5269,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     screen.refresh()
     if preview is not None and preview_height:
         # Leave the last line to a message.
-        rows_shown = preview_height - bool(footer and message)
+        rows_shown = preview_height - bool(footer and (message or notice))
         preview["rows"] = paint_window(window["windows"].values(), os.environ.get("TMUX_PANE"),
                                        top, rows_shown, width, preview.get("rows", {}))
     return hits, tabs, can_preview
@@ -4560,7 +5484,7 @@ def card_row_text(card, marker, width, live=None, layout=None):
     return line.rstrip()
 
 
-def paint_card_row(screen, y, x, card, marker, room, live, layout, palette, emphasis, hint=""):
+def paint_card_row(screen, y, x, card, marker, room, live, layout, palette, emphasis, hint="", *, width=0, viewer=False):
     """One card row at (y, x), as it hangs under its run on the main list and the Runs page."""
     cells = card_cells(card, live)
     _, symbol, colour = card_status(card, live)
@@ -4587,7 +5511,10 @@ def paint_card_row(screen, y, x, card, marker, room, live, layout, palette, emph
                 screen.addstr(y, end - sum(map(cell_width, cells[column])), before, curses.A_DIM | emphasis)
             if after:
                 screen.addstr(y, end - len(after), after, curses.A_DIM | emphasis)
-    if hint:
+    if hint and width >= ROW_HINT_WIDTH:
+        paint_row_hints(screen.addstr, y, width, text, "↵ open card", "v vim" if viewer else "", "← fold run",
+                        x=x, edge=x + room)
+    elif hint:
         hint_x = sum(map(cell_width, text)) + 2
         if hint_x + len(hint) <= room:
             screen.addstr(y, x + hint_x, hint, curses.A_DIM)
@@ -4606,6 +5533,8 @@ def paint_orchestrator_row(put, y, x, row, age, room, layout, style):
     _, status_x, _ = layout[1]
     suffix_x = max(stage_x, room - len(suffix))
     role_x = min(status_x, max(stage_x, suffix_x - len(role) - 1))
+    if x + room >= ROW_HINT_WIDTH - 1:
+        suffix_x = min(suffix_x, role_x + len(role) + 2)
     name_room = min(stage_width, role_x - stage_x - 1)
 
     put(y, x + 2, symbol, style)
@@ -4652,6 +5581,18 @@ def repo_arrows(row, runs_tree):
     if row["folded"]:
         return ("→ expand",)
     return "← fold", "→ first run" if runs_tree else "→ first chat"
+
+
+def paint_chat_hints(put, y, width, text_end, edge, row, record, pages, arrows, chat_hint, prompt):
+    attached = bool(row.get("tmux"))
+    pane = ("n popup" if pages.get("split_agents") else "[n]ew") if attached else ""
+    end = paint_row_hints(put, y, width, "", enter_hint("agents", row, record, pages), pane,
+                          "[c]hat" if chat_hint else "", "z:zoom" if attached else "", arrows[0],
+                          "m manage" if attached else "", x=text_end, edge=edge, prompt=prompt)
+    if end is not None:
+        numbered_hint = numbered_pane_hint(row, end, edge)
+        if numbered_hint:
+            put(y, *numbered_hint, curses.A_DIM)
 
 
 def chat_actions(name_end, first_field, enter_end, right_edge, pages, arrows, attached, *, show_chat=False):
@@ -4809,6 +5750,7 @@ def footer_hints(page, section, row, record, pages, *, can_open, viewer, can_pre
             pane_rank = 1 if chat_hint else 0
             row_keys.append(("n:popup", pane_rank, "") if pages.get("split_agents")
                             else ("n:new pane", pane_rank, "n:pane", 4))
+            row_keys.append(("z:zoom", 5, ""))
     else:
         row_keys = []
     agents = page == "agents"
@@ -4935,7 +5877,7 @@ def seat_card_key(key):
     return key[1] if isinstance(key, tuple) and len(key) == 3 and key[0] == "seat" else None
 
 
-def paint_seat_row(put, y, x, row, record, now, room, layout, palette, emphasis, hint=""):
+def paint_seat_row(put, y, x, row, record, now, room, layout, palette, emphasis, hint="", *, width=0):
     """A live seat beneath its card: its role, then its chat's provider, age and status while they fit."""
     label, _, colour = STATES.get(row["role"], UNKNOWN)
     status, _, status_colour = STATES.get(row["status"], UNKNOWN)
@@ -4943,16 +5885,20 @@ def paint_seat_row(put, y, x, row, record, now, room, layout, palette, emphasis,
     segments = [("└ " + label, palette.get(colour, 0) | emphasis),
                 (PROVIDERS.get(source, source), palette.get(("provider", source), curses.A_DIM)),
                 (list_age(record.get("last_activity"), now), curses.A_DIM),
-                (status, palette.get(status_colour, 0)), (hint, curses.A_DIM)]
+                (status, palette.get(status_colour, 0))]
+    if width < ROW_HINT_WIDTH:
+        segments.append((hint, curses.A_DIM))
     seat_x = (layout[0][1] if layout else CARD_INDENT) + 2
     for text, style in segments:
         if not text:
             continue
-        width = sum(map(cell_width, text))
-        if seat_x + width > room:
-            break
+        size = cells(text)
+        if seat_x + size > room:
+            return
         put(y, x + seat_x, text, style)
-        seat_x += width + 2
+        seat_x += size + 2
+    if hint:
+        paint_row_hints(put, y, width, "", hint, "← fold run", x=x + seat_x - 2, edge=x + room)
 
 
 def seat_detail_lines(row, record, width, limit, palette):
@@ -5657,7 +6603,11 @@ def show_subscription_usage(screen, usage):
             for y, line in enumerate(lines[offset:offset + capacity], start=1):
                 screen.addstr(y, 0, line)
             if height >= 2:
-                footer = "Esc back · q quit" + (" · ↑↓ scroll" if last else "")
+                scroll = " · ↑↓ scroll" if last else ""
+                footer = fullest_footer(room, "Esc b Del back · q Ctrl-C quit" + scroll,
+                                        "Esc b Del back q ^C quit" + (" ↑↓scroll" if last else ""),
+                                        "Esc b Del q ^C quit" + (" ↑↓" if last else ""),
+                                        "Esc b Del q ^C" + (" ↑↓" if last else ""), "Esc q ^C", "Esc q", "Esc")
                 screen.addstr(height - 1, 0, fit(footer, room), curses.A_DIM)
         screen.refresh()
         screen.timeout(250 if usage.refreshing else 1000)
@@ -5732,6 +6682,8 @@ def draw_alerts(screen, alerts, selected, palette, message, *, failure_scroll=No
             if row["kind"] in FAILURE_KINDS:
                 style |= palette.get(curses.COLOR_RED, 0)
             put(1 + i - start, 0, text, style)
+            if i == selected and failure_scroll is None:
+                paint_row_hints(put, 1 + i - start, width, text, "↵ detail")
             hits[1 + i - start] = i
         y = 2 + min(capacity, len(alerts))
         if failure_scroll is not None:
@@ -5934,6 +6886,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
     seat = None
     seat_offset, seat_follow = 0, True
     count = 0
+    zero_typed = False
     second_g_until = 0.0
     expanded = set()
     seen_live = set()
@@ -5953,26 +6906,30 @@ def run_dashboard(screen, settings, autosave, usage=None):
         held.start()
     timed = None
     activity = ActivityFeed()
+    build = build_label()
+    earlier = saved.EarlierSaves()
 
-    def remember(snapshot):
+    def remember(snapshot, read_at):
         pages, records, _ = snapshot
-        autosave.remember(pages.get("all_agents", pages["agents"]), records)
+        autosave.remember(pages.get("all_agents", pages["agents"]), records, read_at)
         return snapshot
 
     def take_snapshot():
         if timed is not None:
             timed.discard()
         held.refresh()
-        return remember(dashboard_snapshot(known_managed, settings))
+        read_at = saved.save_contents()
+        return remember(dashboard_snapshot(known_managed, settings), read_at)
 
     def timed_read(managed, shown, wanted):
+        read_at = saved.save_contents()
         snapshot = dashboard_snapshot(managed, settings)
         listed = agent_list(snapshot[0]["agents"], shown)
         held.refresh()
         hold_turns(listed, snapshot[1])
         read_titles(listed, snapshot[1])
         events = read_activity(listed, snapshot[1]) if wanted else None
-        return snapshot, managed, tmux_sessions(), events, wanted
+        return snapshot, managed, tmux_sessions(), events, wanted, read_at
 
     def wants_activity():
         return page == "agents" and activity.wanted
@@ -6010,13 +6967,14 @@ def run_dashboard(screen, settings, autosave, usage=None):
             if landed is None:
                 pages, records, empty = take_snapshot()
             else:
-                snapshot, managed, (sessions, _), events, asked = landed
+                snapshot, managed, (sessions, _), events, asked, read_at = landed
                 known_managed.clear()
                 known_managed.update(managed)
-                pages, records, empty = remember(snapshot)
+                pages, records, empty = remember(snapshot, read_at)
             quota = read_quota()
             restorable, error = autosave.refresh()
             autosave_error = error or autosave_error
+            earlier.refresh(pages.get("all_agents", pages["agents"]))
             pages = pages.copy()
             autometta_available = settings.autometta and autometta_live(pages)
             if landed is None:
@@ -6150,7 +7108,9 @@ def run_dashboard(screen, settings, autosave, usage=None):
                                            restore_hint=f"s:restore {restorable}" if restorable else "",
                                            subscription_usage=usage, quota=quota,
                                            row_prompt=OPEN_PROMPT if pending_chat and not autosave_error else "",
-                                           activity=activity if page == "agents" else None)
+                                           activity=activity if page == "agents" else None,
+                                           build=build,
+                                           notice=partial(earlier.notice, "s then B opens it") if page == "agents" else None)
         timeout = 2000 if timed is not None else max(1, int((refresh_at - time.monotonic()) * 1000))
         if page == "agents" and repo_tree.active and repo_tree.pending:
             timeout = min(timeout, 125)
@@ -6161,8 +7121,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
         if key == curses.KEY_RESIZE:
             screen.clearok(True)
             continue
-        if count and page in LIST_PAGES and key == curses.KEY_MOUSE:
-            count, message = 0, ""
+        if (count or zero_typed) and page in LIST_PAGES and key == curses.KEY_MOUSE:
+            count, zero_typed, message = 0, False, ""
         if key != -1:
             autosave_error = ""
         if key == 3:
@@ -6222,12 +7182,16 @@ def run_dashboard(screen, settings, autosave, usage=None):
         current_repo_tree = repo_tree if page == "agents" else runs_repo_tree
         new_count = count_digit(count, key, limit=sys.maxsize if page in LIST_PAGES else 999)
         if new_count is not None:
-            count = new_count
+            count, zero_typed = new_count, False
             message = str(count)
             continue
+        if page == "agents" and key == ord("0"):
+            zero_typed, message = True, "0"
+            continue
         counted, repeat = count, max(1, min(count, 999))
-        if count:
-            count, message = 0, ""
+        pane_number = count if count or zero_typed else None
+        if pane_number is not None:
+            count, zero_typed, message = 0, False, ""
         if key == ord("q"):
             return
         if page == "agents" and key == ord("c"):
@@ -6416,7 +7380,10 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 identity = reopen_identity(records.get(keys[selected], {}))
                 if identity:
                     pending_chat = keys[selected], identity
-        elif section not in (None, "notices", "repo_group") and key in (curses.KEY_ENTER, 10, 13, ord("n")):
+        elif section not in (None, "notices", "repo_group") and key in (curses.KEY_ENTER, 10, 13, ord("n"), ord("z")):
+            if key == ord("z") and section != "agents":
+                message = "Select an agent to zoom"
+                continue
             if key == ord("n") and section != "agents":
                 message = "Select an agent to " + ("open" if settings.tmux_jump == "split" else "split")
                 continue
@@ -6425,6 +7392,10 @@ def run_dashboard(screen, settings, autosave, usage=None):
             target = next((row for row in current[section] if row["key"] == chosen_key), None)
             if not target:
                 message = "Selection is no longer active"
+            elif key == ord("z"):
+                message = zoom_session(target, settings)
+            elif page == section == "agents" and key == ord("n") and pane_number is not None:
+                message = open_in_numbered_pane(target, pane_number, rows[selected].get("title") or rows[selected]["name"])
             elif section == "agents":
                 # In split mode Enter and n swap: Enter splits, n opens the usual popup.
                 if (key == ord("n")) != (settings.tmux_jump == "split"):
@@ -6439,4 +7410,6 @@ def run_dashboard(screen, settings, autosave, usage=None):
 def show_pane():
     # Esc means back here, so answer it without curses' default one-second wait.
     os.environ.setdefault("ESCDELAY", "25")
-    curses.wrapper(run, dashboard_settings())
+    settings = dashboard_settings()
+    with saved.dashboard_mark():
+        curses.wrapper(run, settings)

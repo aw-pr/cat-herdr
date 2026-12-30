@@ -452,7 +452,7 @@ class ArchivePage(ChatArchiveCase):
         self.assertEqual([rows.index(chosen(frame)) for frame in frames[9:12]], [0, len(rows) // 2, len(rows) - 1])
         self.assertEqual(frames[12].splitlines()[1][2:], chosen(frames[12]))
         self.assertEqual(chosen(frames[13]), chosen(frames[12]))
-        self.assertNotEqual(chosen(frames[14]), chosen(frames[12]))
+        self.assertEqual(chosen(frames[14]), chosen(frames[12]))
         self.assertNotEqual(chosen(frames[15]), chosen(frames[14]))
 
     def test_empty_archive_narrow_and_short_screens(self):

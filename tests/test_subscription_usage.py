@@ -208,6 +208,9 @@ class SubscriptionTests(unittest.TestCase):
             self.wait_until(lambda: not collector.refreshing)
         self.assertEqual([(w.minutes, w.percent) for w in quota.read_claude()], [(10080, 3)])
         self.assertEqual(quota.claude_usage(result, 1797611027)["seven_day"]["resets_at"], 1797811200)
+        next_year = result.replace("Dec 21 at", "Jan 4, 2027 at")
+        self.assertNotEqual(next_year, result)
+        self.assertEqual(quota.claude_usage(next_year, 1798463280)["seven_day"]["resets_at"], 1799020800)
         self.assertEqual(quota.claude_usage("Current week (all models): 51% used", old), {})
         self.assertEqual(quota.claude_usage(result.replace("3%", "101%"), old), {})
 

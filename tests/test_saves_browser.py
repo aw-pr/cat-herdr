@@ -211,7 +211,7 @@ class SavedTreeTests(SavesCase):
                          [[str(self.home / "a"), "claude", "--resume", A], [str(self.home / "b"), "claude", "--resume", B]])
         self.assertEqual(saved.restore_message(results), "Opened 2 chats")
         data = json.loads(self.path.read_text())
-        self.assertEqual((data["tmux_server"], [chat["name"] for chat in data["chats"]]), ("sock:1", ["kept"]))
+        self.assertEqual((data["tmux_server"], [chat["name"] for chat in data["chats"]]), ("elsewhere:9", ["kept"]))
         self.tmux.calls.clear()
         self.assertEqual(saved.restore_message(saved.restore_row(api, [], {})), "Opened 0 chats · 1 not opened · ? explains")
         self.assertEqual(self.tmux.changes(), [])
@@ -260,7 +260,7 @@ class SavedTreeTests(SavesCase):
             with self.subTest(names=names):
                 self.assertEqual(self.command(*names), (1, "", lines, []))
         usage = ("usage: cat-herdr restore [-n] [--from N] [name...] | --from-disk [--pick N,...]"
-                 " | --layout NAME [--from N] [-n|--dry-run] [--programs] | --dismiss"
+                 " | --layout NAME [--from N] [-n|--dry-run] [--programs] [--if-exists replace|rename|leave]"
                  " | --all [--from N] [-n|--dry-run]\n")
         for args in (("--bogus",), ("web", "-x"), ("--from",)):
             with self.subTest(args=args):
@@ -326,7 +326,9 @@ class SavedChatsPageTests(SavesCase):
         for pane in PANES:
             with self.subTest(pane=pane.__name__):
                 before = self.files()
-                first, after_s, after_r = self.play(pane, [ord("S"), ord("R")], rows, records)
+                # An automatic save would replace the seeded one, and its count with it.
+                with patch.object(pane.saved.DashboardAutosave, "save", return_value=(False, "")):
+                    first, after_s, after_r = self.play(pane, [ord("S"), ord("R")], rows, records)
                 keys = footer_of(first)
                 self.assertIn("s:restore 2", keys)
                 self.assertLess(keys.index("s:restore 2"), keys.index("? Help"))
@@ -344,11 +346,12 @@ class SavedChatsPageTests(SavesCase):
 
                 def keys():
                     yield ord("s")
-                    self.assertEqual(self.ran(), ["list-panes"])
+                    # No row names the live tmux server, so the page asks once.
+                    self.assertEqual(self.ran(), ["list-panes", "display-message"])
                     for moment in (3, 6, 9):
                         clock.return_value = moment
                         yield -1
-                    self.assertEqual(self.ran(), ["list-panes"])
+                    self.assertEqual(self.ran(), ["list-panes", "display-message"])
 
                 _, page, *idle = self.play(pane, keys(), clock=clock)
                 self.assertEqual(self.snapshots, 4)
@@ -413,14 +416,14 @@ class SavedChatsPageTests(SavesCase):
                 def keys():
                     yield ord("s")
                     yield ord("r")
+                    yield 10
                     yield 27
-                    yield ord("r")
-                    yield -1
-                    yield ord("n")
+                    yield 27
                     self.assertEqual(self.tmux.changes(), [])
                     self.tmux.calls.clear()
                     yield curses.KEY_DOWN
                     yield ord("r")
+                    yield 10
                     yield ord("y")
                     self.assertEqual(self.tmux.changes(), ["new-session", "set-option", "new-window", "set-option"])
                     yield ord("r")
@@ -429,9 +432,11 @@ class SavedChatsPageTests(SavesCase):
                     yield ord("r")
 
                 frames = [self.text(frame) for frame in self.play(pane, keys())]
-                ask = "Restore 2 chats? y yes · Esc no"
-                self.assertEqual([ask in frame for frame in frames[2:7]], [True, False, True, True, False])
-                self.assertEqual(frames[1].splitlines()[0], "Saved chats")
+                ask = "Restore 2 chats? y yes · Esc back"
+                self.assertEqual(["2 chats ticked" in frame for frame in frames[1:6]], [False, True, False, True, False])
+                self.assertEqual([ask in frame for frame in frames[1:6]], [False, False, True, False, False])
+                self.assertEqual([frame.splitlines()[0] for frame in (frames[1], frames[5])], ["Saved chats"] * 2)
+                self.assertIn("2 chats ticked", frames[7])
                 self.assertIn(ask, frames[8])
                 self.assertIn("Opened 2 chats", frames[9])
                 self.assertEqual(frames[9].count("running"), 2)
@@ -439,16 +444,16 @@ class SavedChatsPageTests(SavesCase):
                     self.assertIn(said, frame)
                     self.assertNotIn("y yes", frame)
                 self.assertTrue(frames[13].splitlines()[1].startswith("› ▾ Today"))
-                self.assertEqual(json.loads(self.path.read_text())["tmux_server"], "sock:1")
+                self.assertEqual(json.loads(self.path.read_text())["tmux_server"], "elsewhere:9")
 
     def test_restore_reports_what_did_not_open(self):
         self.week()
         for pane in PANES:
             with self.subTest(pane=pane.__name__):
                 self.fresh_tmux(closes={"%51"})
-                frames = self.play(pane, [ord("s"), ord("r"), ord("y")])
-                self.assertIn("Opened 1 chat · 3 not opened · ? explains", self.text(frames[3]))
-                self.assertEqual(frames[3][0], "Saved chats")
+                frames = self.play(pane, [ord("s"), ord("r"), 10, ord("y")])
+                self.assertIn("Opened 1 chat · 1 not opened · ? explains", self.text(frames[4]))
+                self.assertEqual(frames[4][0], "Saved chats")
 
     def test_s_on_the_page_saves_and_shows_the_new_save(self):
         rows, records = self.live()
@@ -510,7 +515,7 @@ class SavedChatsPageTests(SavesCase):
                 for frame in frames:
                     self.assertEqual(sum(line.startswith("›") for line in frame.values()), 1)
                     self.assertEqual((frame[0], max(frame)), ("Saved chats", SIZE[0] - 1))
-                self.assertEqual([chosen(frame).split()[2] for frame in frames[1:4]], ["Recent", "00:25", "Recent"])
+                self.assertEqual([chosen(frame).split()[2] for frame in frames[1:4]], ["Recent", "00:25", "00:25"])
                 self.assertEqual((chosen(frames[0]).split()[2], chosen(frames[4])), ("00:39", "› ▾ Yesterday"))
                 self.assertNotIn("Yesterday", self.text(frames[1]))
 
@@ -535,22 +540,21 @@ class SavedChatsPageTests(SavesCase):
         self.week()
         for pane in PANES:
             with self.subTest(pane=pane.__name__):
-                # Two rows taller than usual, so the first screen of Help still ends with the states.
-                frames = self.play(pane, [ord("?"), curses.KEY_NPAGE, ord("s"), 27, 27, ord("s"), ord("?"), ord("s"), 27, 27],
-                                   size=(SIZE[0] + 2, SIZE[1]))
+                frames = self.play(pane, [ord("?"), curses.KEY_NPAGE, ord("s"), 27, 27,
+                                          ord("s"), ord("?"), curses.KEY_NPAGE, ord("s"), 27, 27])
                 agents = " ".join((self.text(frames[1]) + self.text(frames[2])).split())
                 self.assertIn("s Open Saved chats", agents)
                 self.assertNotIn("R List", agents)
                 self.assertEqual(frames[3][0].split("  ")[0], "Hook Setup")
                 self.assertTrue(frames[5][0].startswith("AGENTS"))
-                page_help = " ".join(self.text(frames[7]).split())
+                page_help = " ".join((self.text(frames[7]) + " " + self.text(frames[8])).split())
                 for words in ("r restore the selected chat, tmux session or save", "S save the chats in tmux now",
-                              "Esc b q go back to Agents", "no folder the folder it ran in is gone", "no codex codex is not",
+                              "Esc b Del q go back to Agents", "no folder the folder it ran in is gone", "no codex codex is not",
                               "running already open in tmux", "new window", "a review a restore of the whole save"):
                     self.assertIn(words, page_help)
-                self.assertEqual(frames[8][0].split("  ")[0], "Hook Setup")
-                self.assertEqual(frames[9][0].split("  ")[0], "Saved chats Help")
-                self.assertEqual(frames[10][0], "Saved chats")
+                self.assertEqual(frames[9][0].split("  ")[0], "Hook Setup")
+                self.assertEqual(frames[10][0].split("  ")[0], "Saved chats Help")
+                self.assertEqual(frames[11][0], "Saved chats")
 
 
 if __name__ == "__main__":

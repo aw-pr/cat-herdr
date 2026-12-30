@@ -37,6 +37,26 @@ def output(*args, timeout=2):
         return ""
 
 
+def nested_attach(tmux, target):
+    """argv for a second client of the server `tmux` names, to run from inside tmux."""
+    return ["env", "-u", "TMUX", "-u", "TMUX_PANE", *tmux, "attach-session", "-t", target]
+
+
+# The login shell and the program's words follow as arguments, so sh reads nothing of theirs as script.
+# The traps keep sh alive when Ctrl+C or Ctrl+\ ends the program; exec gives the shell the default handling back.
+RUN_THEN_SHELL = 'trap : INT QUIT; shell=$1; shift; "$@"; exec "$shell" -l'
+
+
+def then_login_shell(argv, shell):
+    """argv for a pane that runs a program and becomes a login shell in its folder when the program ends."""
+    return ["/bin/sh", "-c", RUN_THEN_SHELL, "sh", shell, *argv]
+
+
+def pane_attach(tmux, target, shell=None):
+    """argv for a pane holding a nested client that leaves a login shell behind when it ends."""
+    return then_login_shell(nested_attach(tmux, target), shell or os.environ.get("SHELL") or "/bin/sh")
+
+
 # BSD ps cuts every column but the last to its heading's width, and a blank heading is
 # 16 characters: a long comm would lose its path. Naming comm with a wide heading keeps it whole.
 PS_COLUMNS = "pid=,pgid=,tpgid=,tty=,comm=" + "_" * 256 + ",ppid=,args="

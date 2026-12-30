@@ -34,10 +34,15 @@ SPLIT = ('{"V":2,"L":{"t":"h","w":100,"h":30,"x":0,"y":0,"c":[{"t":"p","w":50,"h
 SINGLE = '{"V":2,"L":{"t":"p","w":80,"h":24,"x":0,"y":0,"a":true,"i":0,"I":"%3"}}'
 
 
+def terminal(pane):
+    return "/dev/ttys" + pane.lstrip("%").zfill(3)
+
+
 def record(fence=FENCE, session="work", index=0, window_id="@1", pane="%1", pane_index=0, count=1, pid=SERVER,
-           session_id="$1", window="main", layout=SINGLE, command="zsh", folder="/srv/app", socket=SOCKET, end=None):
+           session_id="$1", window="main", layout=SINGLE, command="zsh", folder="/srv/app", socket=SOCKET, end=None,
+           tty=None, mark=""):
     words = [fence, session_id, index, window_id, pane, pane_index, count, pid, session, window, layout, command,
-             folder, socket, fence if end is None else end]
+             folder, socket, terminal(pane) if tty is None else tty, fence if end is None else end, mark]
     return "\t".join(str(word) for word in words)
 
 
@@ -59,9 +64,12 @@ def parse(panes):
 
 
 class ScriptedTmux:
-    """Stands in for subprocess.run: answers the window inventory from scripted panes and records every argv."""
+    """Stands in for subprocess.run: answers the window inventory from scripted panes and records every argv.
 
-    def __init__(self, panes=(), code=0, launchers=(), marks=()):
+    clients is [(terminal, session)], or the exception that list-clients raises."""
+
+    def __init__(self, panes=(), code=0, launchers=(), marks=(), clients=()):
+        self.clients = clients
         self.panes, self.code, self.launchers, self.calls, self.options = list(panes), code, dict(launchers), [], []
         self.marks = dict(marks)
 
@@ -72,6 +80,12 @@ class ScriptedTmux:
             self.options.append(options)
             fence = template.split("\t")[0]
             out, code = "".join(record(**dict(pane, fence=fence)) + "\n" for pane in self.panes), self.code
+        elif argv[:2] == ["tmux", "list-clients"]:
+            self.options.append(options)
+            if isinstance(self.clients, Exception):
+                raise self.clients
+            fence = template.split("\t")[0]
+            out = "".join("\t".join((fence, *client, fence)) + "\n" for client in self.clients)
         elif "@cat-herdr-launcher" in template:
             out = "".join(f"{pane} {mark}\n" for pane, mark in self.launchers.items())
         elif "@cat-herdr-chat" in template:
@@ -93,11 +107,12 @@ class InventoryTests(unittest.TestCase):
                          [("notes", ""), ("work", "build it"), ("work", "second"), ("work", "later")])
         build = found["windows"][1]
         self.assertEqual(build["layout"], SPLIT)
-        self.assertEqual(build["panes"], [dict(id="%1", folder="/srv/red fox", command="zsh"),
-                                          dict(id="%2", folder="/srv/app", command="codex")])
+        self.assertEqual(build["panes"], [dict(id="%1", folder="/srv/red fox", command="zsh", tty="/dev/ttys001"),
+                                          dict(id="%2", folder="/srv/app", command="codex", tty="/dev/ttys002")])
 
     def test_a_line_that_cannot_be_read_for_certain_drops_its_whole_window(self):
-        kept = [dict(session="notes", window="", layout=SINGLE, panes=[dict(id="%3", folder="/srv/notes", command="vim")])]
+        kept = [dict(session="notes", window="", layout=SINGLE, panes=[
+            dict(id="%3", folder="/srv/notes", command="vim", tty="/dev/ttys003")])]
         for name, changes in (
             ("a tab in a folder", dict(right=dict(folder="/srv/tab\tdir"))),
             ("a tab in a command", dict(left=dict(command="odd\tname"))),
@@ -139,19 +154,24 @@ class InventoryTests(unittest.TestCase):
                     self.assertIsNone(parse([*panes, *split_window()]))
         self.assertIsNone(saved.parse_inventory("%7 codex:" + A + "\n" + FENCE + "\t\t\t\t\n", FENCE))
 
-    def test_reading_asks_tmux_once_and_any_failure_is_no_inventory(self):
+    def test_reading_asks_tmux_for_panes_then_clients_and_a_failed_pane_list_is_no_inventory(self):
         tmux = ScriptedTmux([notes_window()])
         with patch.object(subprocess, "run", side_effect=tmux.run):
             self.assertEqual(len(saved.read_inventory()["windows"]), 1)
-        self.assertEqual([call[:4] for call in tmux.calls], [["tmux", "list-panes", "-a", "-F"]])
-        self.assertEqual(tmux.options[0]["timeout"], saved.INVENTORY_TIMEOUT)
-        self.assertNotIn("shell", tmux.options[0])
+        self.assertEqual([call[:-1] for call in tmux.calls],
+                         [["tmux", "list-panes", "-a", "-F"], ["tmux", "list-clients", "-F"]])
+        for options in tmux.options:
+            self.assertEqual(options["timeout"], saved.INVENTORY_TIMEOUT)
+            self.assertNotIn("shell", options)
         failures = (OSError("no tmux"), subprocess.TimeoutExpired("tmux", 5), UnicodeDecodeError("utf-8", b"", 0, 1, "bad"))
         for failure in failures:
             with self.subTest(failure=failure), patch.object(subprocess, "run", side_effect=failure):
                 self.assertIsNone(saved.read_inventory())
-        with patch.object(subprocess, "run", side_effect=ScriptedTmux([notes_window()], code=1).run):
-            self.assertIsNone(saved.read_inventory())
+        for name, tmux in (("tmux fails", ScriptedTmux([notes_window()], code=1)),
+                           ("no window can be saved", ScriptedTmux([notes_window(folder="")]))):
+            with self.subTest(name), patch.object(subprocess, "run", side_effect=tmux.run):
+                self.assertIsNone(saved.read_inventory())
+                self.assertEqual([call[1] for call in tmux.calls], ["list-panes"])
 
     def test_the_tmux_client_is_made_utf8_only_when_it_would_not_be(self):
         for name, variables, forced in (
@@ -308,12 +328,7 @@ class SaveWindowsTests(unittest.TestCase):
         # The server was replaced and its pane ids start again: %2 is now another chat's pane.
         moved, recycled = self.row("worker", A, pane="%9", server="78"), self.row("other", B, pane="%2", server="78")
         autosave.remember([moved[0], recycled[0]], {**moved[1], **recycled[1]})
-        # The earlier save holds sessions with shells, and the windows of the new server were never read.
-        earlier = self.file()
-        self.assertEqual(autosave.save(), (False, ""))
-        self.assertEqual(self.file(), earlier)
-        self.assertEqual(saved.dismiss_restore([moved[0], recycled[0]], {**moved[1], **recycled[1]}).sessions,
-                         ["notes", "work"])
+        # The windows of the new server were never read, so the save at exit holds chats only.
         self.assertEqual(autosave.save(), (True, ""))
         self.assertEqual(sorted(chat["session_id"] for chat in self.file()["chats"]), [A, B])
         self.assertNotIn("windows", self.file())
@@ -454,13 +469,14 @@ class SaveWindowsTests(unittest.TestCase):
         self.assertEqual(saved.save_chats([], {}, automatic_plan=dict(inventory=inventory))[1], [])
         self.assertTrue(self.unchanged(before))
 
-    def test_an_automatic_save_still_waits_for_chats_saved_on_another_server(self):
+    def test_an_automatic_save_replaces_the_save_of_another_server_and_keeps_it_in_the_history(self):
         before = self.seed([dict(provider="claude", session_id=B, tmux_session="old", folder=str(self.home), name="old")])
         self.tmux([*split_window(), notes_window()])
         autosave = saved.DashboardAutosave()
         autosave.remember(*self.snapshot("worker", A))
         self.assertEqual(autosave.refresh()[1], "")
-        self.assertTrue(self.unchanged(before))
+        self.assertEqual([chat["session_id"] for chat in self.file()["chats"]], [A])
+        self.assertEqual([entry for _, entry in saved.history_entries()][1], dict(json.loads(before), kind="automatic"))
 
     def test_automatic_history_keeps_one_entry_until_what_lasts_changes(self):
         tmux = self.tmux([*split_window(), notes_window()])

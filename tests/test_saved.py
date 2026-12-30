@@ -84,9 +84,9 @@ class RestoreTests(unittest.TestCase):
     def chat(self, provider, ident, session, folder, name):
         return dict(provider=provider, session_id=ident, tmux_session=session, folder=str(self.home / folder), name=name)
 
-    def seed(self, chats, version=1):
+    def seed(self, chats, version=1, **more):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(dict(version=version, saved_at="2026-12-01T08:00:00Z", chats=chats, not_saved=[])))
+        self.path.write_text(json.dumps(dict(version=version, saved_at="2026-12-01T08:00:00Z", chats=chats, not_saved=[], **more)))
 
     def tmux(self, **options):
         tmux = Tmux(**options)
@@ -168,7 +168,7 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual([opened for _, _, opened in results], [True, True, True])
 
     def test_nothing_but_the_allowed_tmux_commands_run(self):
-        self.seed([self.chat("claude", A, "web", "a", "one")])
+        self.seed([self.chat("claude", A, "web", "a", "one")], tmux_server="elsewhere:9")
         tmux = self.tmux()
         saved.restore_chats(saved.restore_plan([], {}))
         self.assertEqual({call[1] for call in tmux.calls},
@@ -290,7 +290,7 @@ class RestoreTests(unittest.TestCase):
     def test_command_exit_codes_and_lines(self):
         code, _, err = self.command("--extra")
         self.assertEqual((code, err), (2, "usage: cat-herdr restore [-n] [--from N] [name...] | --from-disk [--pick N,...]"
-                                          " | --layout NAME [--from N] [-n|--dry-run] [--programs] | --dismiss"
+                                          " | --layout NAME [--from N] [-n|--dry-run] [--programs] [--if-exists replace|rename|leave]"
                                           " | --all [--from N] [-n|--dry-run]\n"))
         code, _, err = self.command()
         self.assertEqual((code, err), (1, "No saved chats\n"))
@@ -307,7 +307,7 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(lines[0].startswith("opened") and lines[1].startswith("no folder"))
         self.assertEqual(lines[-2:], ["Opened 1 chat", "tmux attach -t web"])
-        self.assertEqual(json.loads(self.path.read_text()), dict(json.loads(before), tmux_server="sock:1"))
+        self.assertEqual(json.loads(self.path.read_text()), json.loads(before))
 
 
 class LaunchFlagTests(unittest.TestCase):

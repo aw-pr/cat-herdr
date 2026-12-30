@@ -21,7 +21,7 @@ from cat_herdr import saved
 
 A, B, C = (f"{letter}0000000-1111-4111-8111-{letter * 12}" for letter in "abc")
 ELSEWHERE = "elsewhere:9"
-USAGE_END = " | --dismiss | --all [--from N] [-n|--dry-run]"
+USAGE_END = " [--programs] [--if-exists replace|rename|leave] | --all [--from N] [-n|--dry-run]"
 
 
 class RestoreAllOptions(unittest.TestCase):
@@ -30,7 +30,7 @@ class RestoreAllOptions(unittest.TestCase):
         self.assertEqual(saved.restore_options(["-n", "--all", "--from", "2"]), saved.AllRequest(True, "2"))
         self.assertEqual(saved.restore_options(["--all", "--dry-run"]), saved.AllRequest(True, None))
         for args in (["work"], ["--layout", "work"], ["--programs"], ["--layout", "work", "--programs"], ["--from-disk"],
-                     ["--from-disk", "--pick", "1"], ["--pick", "1"], ["--all"], ["--dismiss"], ["--bogus"]):
+                     ["--from-disk", "--pick", "1"], ["--pick", "1"], ["--all"], ["extra", "--dismiss"], ["--bogus"]):
             with self.subTest(args=args):
                 self.assertIsNone(saved.restore_options(["--all", *args]))
                 refused = io.StringIO()
@@ -64,12 +64,13 @@ class RestoreAllTests(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
 
     def save(self, chats=(), windows=()):
-        """A save of another tmux server, so that it waits to be restored."""
+        """A save of another tmux server that nothing was restored from yet."""
         data = dict(version=1, saved_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), tmux_server=ELSEWHERE,
                     chats=list(chats), not_saved=[])
         if windows:
             data["windows"] = list(windows)
         saved.write_save(saved.save_path(), data)
+        saved.restored_path().unlink(missing_ok=True)
         return data
 
     def saved_chat(self, name, session, ident, **more):
@@ -101,8 +102,10 @@ class RestoreAllTests(unittest.TestCase):
         template = "|".join("#{" + field + "}" for field in fields)
         return self.tm("list-panes", "-s", "-t", target, "-F", template).splitlines()
 
-    def waiting(self):
-        return saved.load_save(saved.save_path())["tmux_server"] == ELSEWHERE
+    def unrestored(self):
+        """Whether no restore from the save is on record; the save itself never changes."""
+        self.assertEqual(saved.load_save(saved.save_path())["tmux_server"], ELSEWHERE)
+        return ELSEWHERE not in saved.restored_times()
 
     def test_a_launcher_session_opens_its_chats_and_rebuilds_no_window(self):
         self.tool("launch", 'tmux new-session -d -s "$1" /bin/sleep 60 || exit 1\nprintf "%s\\n" "$@" >> "$HOME/launched"')
@@ -131,14 +134,28 @@ class RestoreAllTests(unittest.TestCase):
         self.assertEqual(len(found), 2, found)
         self.assertEqual(sorted(line.rsplit("|", 1)[1] for line in found), [f"codex:{A}", f"codex:{B}"])
         self.assertFalse(any(line.startswith(("one|", "two|")) for line in found), found)
-        self.assertFalse(self.waiting())
+        self.assertFalse(self.unrestored())
         self.assertFalse((self.home / "tripped").exists())
 
-    def test_an_existing_session_with_a_stopped_chat_is_left_alone_and_keeps_the_guard(self):
+    def hold_a_shell_in_front(self, target):
+        """Stand in for ps, which some hosts refuse: the one pane's own shell is in front of its terminal."""
+        (found,) = self.panes(target, "pane_pid", "pane_tty")
+        pid, terminal = found.split("|")
+        row = f"{pid} {pid} {pid} {terminal.removeprefix('/dev/')} {'sh':<{len(saved.PS_COLUMNS)}} 1 sh\n"
+        real = saved.output
+
+        def output(*words, **options):
+            return row if words[:2] == ("ps", "-axo") else real(*words, **options)
+
+        self.enterContext(patch.object(saved, "output", output))
+
+    def test_an_existing_session_with_a_stopped_chat_is_left_alone_and_counts_as_restored(self):
         self.tm("new-session", "-d", "-s", "desk", "-n", "theirs", "-c", str(self.home))
         before = self.panes("=desk", "session_id", "window_name", "pane_id")
+        self.hold_a_shell_in_front("=desk")
+        # With saved windows the session is one a replace or a rename could take, and its line says so.
         cases = (([self.saved_chat("first", "desk", A)], [self.saved_window("desk", "one", self.shell, self.chat_pane(A), self.shell)],
-                  "1 chat not running"),
+                  "1 chat not running \u00b7 can be replaced or restored as desk-2"),
                  ([self.saved_chat("first", "desk", A), self.saved_chat("second", "desk", B)], [], "2 chats not running"))
         for chats, windows, stopped in cases:
             with self.subTest(stopped=stopped):
@@ -148,11 +165,11 @@ class RestoreAllTests(unittest.TestCase):
                 self.assertEqual(self.run_all(), (0, line + "\nRestored 0 sessions\n"))
                 self.assertEqual(self.panes("=desk", "session_id", "window_name", "pane_id"), before)
                 self.assertEqual(self.resumed(), [])
-                self.assertTrue(self.waiting())
+                self.assertFalse(self.unrestored())
         self.tm("set-option", "-p", "-t", "=desk:theirs", saved.MARK, f"codex:{A}")
         self.save([self.saved_chat("first", "desk", A)])
         self.assertEqual(self.run_all(), (0, "Session desk \u00b7 exists\nRestored 0 sessions\n"))
-        self.assertFalse(self.waiting())
+        self.assertFalse(self.unrestored())
 
     def test_a_build_that_fails_part_way_is_removed_and_the_others_go_ahead(self):
         self.tool("quits", "exit 0")
@@ -169,7 +186,7 @@ class RestoreAllTests(unittest.TestCase):
             "Session fine \u00b7 restored 1 window",
             "Restored 1 session \u00b7 1 failed"])
         self.assertEqual(self.sessions(), {"fine"})
-        self.assertTrue(self.waiting())
+        self.assertTrue(self.unrestored())
         output = io.StringIO()
         with contextlib.redirect_stderr(output):
             self.assertEqual(saved.restore_layout("work", data, False, self.pane, True), 1)
@@ -211,7 +228,7 @@ class RestoreAllTests(unittest.TestCase):
                          [f"{self.home}|codex:{B}", f"{self.home}|", f"{self.folder}|"])
         for current in self.panes("=work", "pane_current_command"):
             self.assertIn(current, programs.SHELLS)
-        self.assertFalse(self.waiting())
+        self.assertFalse(self.unrestored())
         self.assertFalse((self.home / "tripped").exists())
         self.tm("kill-session", "-t", "=pair")
         once = dict(data, chats=[chat for chat in chats if chat["name"] != "copy"])
@@ -232,7 +249,7 @@ class RestoreAllTests(unittest.TestCase):
         self.assertEqual(self.resumed(), [])
         self.assertEqual(self.panes("=work", "pane_current_path", saved.MARK),
                          [f"{self.folder}|", f"{self.home}|", f"{self.folder}|"])
-        self.assertFalse(self.waiting())
+        self.assertFalse(self.unrestored())
 
     def test_a_chat_that_does_not_open_removes_the_session_this_call_made_and_a_later_run_retries(self):
         self.tool("codex", f'case "$*" in *{B}*) [ -e "$HOME/mended" ] || exit 1;; esac\n'
@@ -251,7 +268,7 @@ class RestoreAllTests(unittest.TestCase):
             f"  no claude  claude alone {self.home}",
             "Restored 0 sessions \u00b7 2 failed"])
         self.assertEqual(self.sessions(), set())
-        self.assertTrue(self.waiting())
+        self.assertTrue(self.unrestored())
         (self.home / "mended").write_text("")
         code, out = self.run_all()
         self.assertEqual(code, 1, out)
@@ -271,7 +288,7 @@ class RestoreAllTests(unittest.TestCase):
             f"  closed     codex second {self.home}",
             "Restored 0 sessions \u00b7 1 failed"])
         self.assertEqual(self.sessions(), set())
-        self.assertTrue(self.waiting())
+        self.assertTrue(self.unrestored())
 
     def test_a_later_chat_makes_the_session_again_when_the_first_chat_took_it_down(self):
         self.tool("codex", f'case "$*" in *{A}*) exit 1;; esac\nprintf "%s\\n" "$@" >> "$HOME/argv"\nexec /bin/sleep 60')
@@ -309,7 +326,7 @@ class RestoreAllTests(unittest.TestCase):
             f"  not opened codex second {self.home}",
             "Restored 0 sessions \u00b7 1 failed"])
         self.assertEqual(self.sessions(), set())
-        self.assertTrue(self.waiting())
+        self.assertTrue(self.unrestored())
 
     def test_a_session_a_failed_launcher_left_is_removed_and_a_later_run_retries(self):
         self.tool("codex", 'printf "%s\\n" "$@" >> "$HOME/argv"\nexec /bin/sleep 60')
@@ -325,14 +342,14 @@ class RestoreAllTests(unittest.TestCase):
             "Restored 0 sessions \u00b7 1 failed"])
         self.assertEqual(self.sessions(), set())
         self.assertEqual(self.resumed(), [])
-        self.assertTrue(self.waiting())
+        self.assertTrue(self.unrestored())
         (self.home / "mended").write_text("")
         code, out = self.run_all()
         self.assertEqual(code, 0, out)
         self.assertEqual(out.splitlines()[-1], "Restored 1 session")
         self.assertEqual(self.resumed(), [B])
         self.assertEqual(self.sessions(), {"desk"})
-        self.assertFalse(self.waiting())
+        self.assertFalse(self.unrestored())
 
     def test_a_session_a_launcher_left_before_it_timed_out_is_removed(self):
         self.tool("launch", 'tmux new-session -d -s "$1" /bin/sleep 60 || exit 1\nexec /bin/sleep 30')
@@ -346,7 +363,7 @@ class RestoreAllTests(unittest.TestCase):
             f"  not opened codex first {self.home} \u00b7 launcher timed out",
             "Restored 0 sessions \u00b7 1 failed"])
         self.assertEqual(self.sessions(), set())
-        self.assertTrue(self.waiting())
+        self.assertTrue(self.unrestored())
 
     def test_a_launcher_session_whose_chat_pane_ends_is_removed_though_another_window_lives(self):
         self.tool("launch", 'tmux new-session -d -s "$1" /bin/sleep 0.5 || exit 1\n'
@@ -360,7 +377,7 @@ class RestoreAllTests(unittest.TestCase):
             f"  not opened codex first {self.home}",
             "Restored 0 sessions \u00b7 1 failed"])
         self.assertEqual(self.sessions(), set())
-        self.assertTrue(self.waiting())
+        self.assertTrue(self.unrestored())
 
     def test_a_session_of_anothers_making_survives_chats_that_do_not_open(self):
         self.tool("codex", 'printf "%s\\n" "$@" >> "$HOME/argv"\nexec /bin/sleep 60')
@@ -395,7 +412,7 @@ class RestoreAllTests(unittest.TestCase):
                 self.assertEqual(self.panes("=loose", "pane_current_command"), ["sleep"])
                 self.assertEqual(self.panes("=desk", "pane_current_command"), ["sleep"])
                 self.assertEqual(self.resumed(), [])
-                self.assertTrue(self.waiting())
+                self.assertTrue(self.unrestored())
                 self.tm("kill-server")
 
     def test_a_command_session_runs_its_settings_words_in_the_first_folder_or_at_home(self):
@@ -426,7 +443,7 @@ class RestoreAllTests(unittest.TestCase):
         self.assertEqual(self.sessions(), {"logs", "keeps"})
         self.assertEqual(len(self.panes("=logs", "pane_id")), 1)
         self.assertEqual(self.panes("=keeps", "window_name"), ["built"])
-        self.assertTrue(self.waiting())
+        self.assertTrue(self.unrestored())
         self.assertFalse((self.home / "tripped").exists())
         self.tm("kill-server")
         Path(str(probe) + ".out").unlink()
@@ -502,7 +519,6 @@ class RestoreAllTests(unittest.TestCase):
                 run = lambda *words: subprocess.run([*command, *words], capture_output=True, text=True, timeout=30)
                 listed = run("--help").stdout
                 self.assertIn("  cat-herdr restore --all [--from N] [-n|--dry-run]\n", listed)
-                self.assertIn("  restore --all [--from N] [-n|--dry-run]\n", listed)
                 refused = run("restore", "--all", "work")
                 self.assertEqual(refused.returncode, 2)
                 self.assertTrue(refused.stderr.rstrip().endswith(USAGE_END))
@@ -518,7 +534,7 @@ class RestoreAllTests(unittest.TestCase):
                 self.assertEqual(self.sessions(), {"work", "loose"})
                 self.assertEqual(self.seen(probe), [str(self.folder), "-S"])
                 self.assertEqual(sorted(self.resumed()), [A, B])
-                self.assertFalse(self.waiting())
+                self.assertFalse(self.unrestored())
                 again = run("restore", "--all")
                 self.assertEqual((again.returncode, again.stdout.splitlines()[-1]), (0, "Restored 0 sessions \u00b7 1 skipped"))
                 self.assertEqual(sorted(self.resumed()), [A, B])
