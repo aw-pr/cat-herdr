@@ -127,6 +127,7 @@ class PromptTests(test_saves_browser.SavedChatsPageTests):
         def keys():
             yield ord("s")
             yield ord("r")
+            yield 10
             yield ord("y")
             seen["changes"] = list(self.tmux.changes())
             yield answer

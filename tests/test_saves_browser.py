@@ -416,14 +416,14 @@ class SavedChatsPageTests(SavesCase):
                 def keys():
                     yield ord("s")
                     yield ord("r")
+                    yield 10
                     yield 27
-                    yield ord("r")
-                    yield -1
-                    yield ord("n")
+                    yield 27
                     self.assertEqual(self.tmux.changes(), [])
                     self.tmux.calls.clear()
                     yield curses.KEY_DOWN
                     yield ord("r")
+                    yield 10
                     yield ord("y")
                     self.assertEqual(self.tmux.changes(), ["new-session", "set-option", "new-window", "set-option"])
                     yield ord("r")
@@ -432,9 +432,11 @@ class SavedChatsPageTests(SavesCase):
                     yield ord("r")
 
                 frames = [self.text(frame) for frame in self.play(pane, keys())]
-                ask = "Restore 2 chats? y yes · Esc no"
-                self.assertEqual([ask in frame for frame in frames[2:7]], [True, False, True, True, False])
-                self.assertEqual(frames[1].splitlines()[0], "Saved chats")
+                ask = "Restore 2 chats? y yes · Esc back"
+                self.assertEqual(["2 chats ticked" in frame for frame in frames[1:6]], [False, True, False, True, False])
+                self.assertEqual([ask in frame for frame in frames[1:6]], [False, False, True, False, False])
+                self.assertEqual([frame.splitlines()[0] for frame in (frames[1], frames[5])], ["Saved chats"] * 2)
+                self.assertIn("2 chats ticked", frames[7])
                 self.assertIn(ask, frames[8])
                 self.assertIn("Opened 2 chats", frames[9])
                 self.assertEqual(frames[9].count("running"), 2)
@@ -449,9 +451,9 @@ class SavedChatsPageTests(SavesCase):
         for pane in PANES:
             with self.subTest(pane=pane.__name__):
                 self.fresh_tmux(closes={"%51"})
-                frames = self.play(pane, [ord("s"), ord("r"), ord("y")])
-                self.assertIn("Opened 1 chat · 3 not opened · ? explains", self.text(frames[3]))
-                self.assertEqual(frames[3][0], "Saved chats")
+                frames = self.play(pane, [ord("s"), ord("r"), 10, ord("y")])
+                self.assertIn("Opened 1 chat · 1 not opened · ? explains", self.text(frames[4]))
+                self.assertEqual(frames[4][0], "Saved chats")
 
     def test_s_on_the_page_saves_and_shows_the_new_save(self):
         rows, records = self.live()
@@ -513,7 +515,7 @@ class SavedChatsPageTests(SavesCase):
                 for frame in frames:
                     self.assertEqual(sum(line.startswith("›") for line in frame.values()), 1)
                     self.assertEqual((frame[0], max(frame)), ("Saved chats", SIZE[0] - 1))
-                self.assertEqual([chosen(frame).split()[2] for frame in frames[1:4]], ["Recent", "00:25", "Recent"])
+                self.assertEqual([chosen(frame).split()[2] for frame in frames[1:4]], ["Recent", "00:25", "00:25"])
                 self.assertEqual((chosen(frames[0]).split()[2], chosen(frames[4])), ("00:39", "› ▾ Yesterday"))
                 self.assertNotIn("Yesterday", self.text(frames[1]))
 

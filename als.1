@@ -612,10 +612,36 @@ and
 .B h
 open and close rows.
 .B r
-restores chats under the selected row once you press
-.BR y .
+on one chat asks on its row and restores it once you press
+.BR y ;
 .B Enter
 on a chat does the same.
+On a save, on a tmux session under it, or on Recent transcripts once it is
+open,
+.B r
+opens a grid of the chats instead, one row for each saved chat and the last
+used first: a tick box, then Name, Last used, Created, Provider, Folder and
+State. A save starts with every chat in the open state ticked, and a session
+with its own chats ticked. Last used is the age of the last message and
+Created the local date of the transcript's first dated line; a transcript not
+read yet shows an ellipsis, and a hyphen stands for a time it does not give.
+A narrow window drops Folder first, then Created.
+.B Space
+ticks or clears the selected row. A chat that is not in the open state is
+dim, has no box and cannot be ticked, and the line that counts the ticked
+chats says why.
+.B Enter
+works the states out again and lists the ticked chats for review, and
+.B y
+there restores them; the message afterwards counts the ticked chats alone.
+.BR Esc ,
+.B b
+or
+.B q
+goes back from the review to the grid with its ticks, and from the grid to
+the tree with nothing restored. The grid opens chats only.
+.B Space
+pages nowhere on Saved chats, its archive or its reviews; PgUp and PgDn do.
 When every chat under the row is already running the page says so
 (1 chat is already running, All N chats are already running);
 otherwise, with nothing to open, it says Nothing to restore here.

@@ -173,8 +173,8 @@ class PageTests(OneRestoreCase):
                     changed.extend(tmux.changes())
                     stack.close()
 
-                frames = self.play("r", "y", other_is_done, "r", "y")
-                self.assertIn(BUSY, frames[2])
+                frames = self.play("r", "\n", "y", other_is_done, "r", "\n", "y")
+                self.assertIn(BUSY, frames[3])
                 self.assertEqual(changed, [])
                 self.assertIn("Opened 1 chat", frames[-1])
                 self.assertEqual(tmux.changes(), ["new-session", "set-option"])
@@ -185,7 +185,7 @@ class PageTests(OneRestoreCase):
         self.tmux()
         row, records = self.row("elsewhere", "codex", A)
         answers = [([], {}), ([row], records)]
-        frames = self.play("r", "y", feed=lambda: answers.pop(0) if len(answers) > 1 else answers[0])
+        frames = self.play("r", "\n", "y", feed=lambda: answers.pop(0) if len(answers) > 1 else answers[0])
         self.assertIn("Opened 0 chats", frames[-1])
         self.assertRegex(frames[-1], r"running +codex +one")
 

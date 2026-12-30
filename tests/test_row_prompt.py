@@ -19,7 +19,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.cat_herdr import als_pane as pane
 
 LONG = "x" * 80
-RESTORE = "Restore 3 chats? y yes · Esc no"
+RESTORE = "Restore 1 chat? y yes · Esc no"
+REVIEW = "Restore 3 chats? y yes · Esc back"
+TO_CHAT = [curses.KEY_DOWN, curses.KEY_DOWN]
 WEB = "Session web exists · w new window · n restore as web-2 · Esc cancel"
 KEYS = "r restore"
 
@@ -84,7 +86,7 @@ class PaintRowPromptTests(unittest.TestCase):
 
 
 class SavedChatsRowPromptTests(SavesCase):
-    """The restore and name-clash questions are asked beside the selected row when it has room."""
+    """The restore question of one chat and the name-clash question are asked beside the selected row when it has room."""
 
     play = test_saves_browser.SavedChatsPageTests.play
 
@@ -93,25 +95,27 @@ class SavedChatsRowPromptTests(SavesCase):
         self.entry("newest", "manual", [self.chat(A, "web", "a", "one"), self.chat(B, "web", "b", "two"),
                                         self.chat(C, "fresh", "c", "three")])
         self.row = f"›   ▾ {self.clock('newest')}  manual  3 chats"
+        self.chat_row = "›       open       claude  one  ~/a"
 
     def frames(self, shown, keys, width, height=30, taken=()):
         self.fresh_tmux()
         self.tmux.sessions.update(taken)
         return self.play(shown, [ord("s"), *keys], size=(height, width))[1:]
 
-    def assert_beside_row(self, frame, prompt, width, height=30):
+    def assert_beside_row(self, frame, prompt, width, height=30, row=None):
+        row = row or self.row
         line = chosen(frame)
         self.assertEqual(len(line), width - 1)
         self.assertTrue(line.endswith(" " + prompt), line)
         space = width - 1 - len(prompt) - 1
-        text = self.row if len(self.row) <= space else self.row[:space - 1] + "…"
+        text = row if len(row) <= space else row[:space - 1] + "…"
         self.assertEqual(line[:-len(prompt)].rstrip(), text)
         self.assertEqual(sum(prompt in line for line in frame.values()), 1)
         self.assertNotIn(height - 2, frame)
         self.assertTrue(frame[height - 1].startswith(KEYS))
 
-    def assert_on_status_line(self, frame, prompt, height=30):
-        self.assertEqual(chosen(frame), self.row)
+    def assert_on_status_line(self, frame, prompt, height=30, row=None):
+        self.assertEqual(chosen(frame), row or self.row)
         self.assertEqual(frame[height - 2], prompt)
         self.assertEqual(sum(prompt[:16] in line for line in frame.values()), 1)
         self.assertTrue(frame[height - 1].startswith(KEYS))
@@ -119,17 +123,19 @@ class SavedChatsRowPromptTests(SavesCase):
     def test_a_wide_page_asks_beside_the_selected_row(self):
         for shown in PANES:
             with self.subTest(pane=shown.__name__):
-                page, asked, after = self.frames(shown, [ord("r"), 27], 100)
+                page, _, on_chat, asked, after = self.frames(shown, [*TO_CHAT, ord("r"), 27], 100)
                 self.assertEqual(chosen(page), self.row)
-                self.assert_beside_row(asked, RESTORE, 100)
-                self.assertEqual(after, page)
+                self.assertEqual(chosen(on_chat), self.chat_row)
+                self.assert_beside_row(asked, RESTORE, 100, row=self.chat_row)
+                self.assertEqual(after, on_chat)
                 self.assertEqual(self.tmux.changes(), [])
 
     def test_a_name_clash_is_asked_beside_the_row_and_the_result_stays_below(self):
         for shown in PANES:
             with self.subTest(pane=shown.__name__):
-                _, asked, clash, opened = self.frames(shown, [ord("r"), ord("y"), ord("n")], 100, taken={"web"})
-                self.assert_beside_row(asked, RESTORE, 100)
+                _, grid, review, clash, opened = self.frames(shown, [ord("r"), 10, ord("y"), ord("n")], 100, taken={"web"})
+                self.assertIn("3 chats ticked", grid.values())
+                self.assertEqual(review[1], REVIEW)
                 self.assert_beside_row(clash, WEB, 100)
                 self.assertEqual(opened[28], "Opened 3 chats")
                 self.assertNotIn("Opened", chosen(opened))
@@ -137,7 +143,7 @@ class SavedChatsRowPromptTests(SavesCase):
     def test_cancelling_a_name_clash_gives_the_row_back_and_says_so_below(self):
         for shown in PANES:
             with self.subTest(pane=shown.__name__):
-                page, _, clash, after = self.frames(shown, [ord("r"), ord("y"), 27], 100, taken={"web"})
+                page, _, _, clash, after = self.frames(shown, [ord("r"), 10, ord("y"), 27], 100, taken={"web"})
                 self.assert_beside_row(clash, WEB, 100)
                 self.assertEqual(chosen(after), chosen(page))
                 self.assertEqual(after[28], "Restore cancelled")
@@ -146,32 +152,33 @@ class SavedChatsRowPromptTests(SavesCase):
     def test_the_row_keeps_eight_cells_or_the_prompt_goes_below(self):
         for shown in PANES:
             with self.subTest(pane=shown.__name__):
-                _, asked = self.frames(shown, [ord("r")], 41)
-                self.assert_beside_row(asked, RESTORE, 41)
-                self.assertEqual(chosen(asked)[:9], self.row[:7] + "… ")
-                _, asked = self.frames(shown, [ord("r")], 40)
-                self.assert_on_status_line(asked, RESTORE)
+                *_, asked = self.frames(shown, [*TO_CHAT, ord("r")], 40)
+                self.assert_beside_row(asked, RESTORE, 40, row=self.chat_row)
+                self.assertEqual(chosen(asked)[:9], self.chat_row[:7] + "… ")
+                *_, asked = self.frames(shown, [*TO_CHAT, ord("r")], 39)
+                self.assert_on_status_line(asked, RESTORE, row=self.chat_row)
 
     def test_each_prompt_of_a_restore_is_placed_on_its_own(self):
         for shown in PANES:
             with self.subTest(pane=shown.__name__):
-                _, asked, clash = self.frames(shown, [ord("r"), ord("y")], 77, taken={"web"})
-                self.assert_beside_row(asked, RESTORE, 77)
+                for width in (77, 76):
+                    *_, asked = self.frames(shown, [*TO_CHAT, ord("r")], width)
+                    self.assert_beside_row(asked, RESTORE, width, row=self.chat_row)
+                *_, clash = self.frames(shown, [ord("r"), 10, ord("y")], 77, taken={"web"})
                 self.assert_beside_row(clash, WEB, 77)
-                _, asked, clash = self.frames(shown, [ord("r"), ord("y")], 76, taken={"web"})
-                self.assert_beside_row(asked, RESTORE, 76)
+                *_, clash = self.frames(shown, [ord("r"), 10, ord("y")], 76, taken={"web"})
                 self.assert_on_status_line(clash, WEB)
 
     def test_a_narrow_page_cuts_the_prompt_on_the_status_line(self):
         for shown in PANES:
             with self.subTest(pane=shown.__name__):
-                _, asked = self.frames(shown, [ord("r")], 30)
-                self.assert_on_status_line(asked, RESTORE[:28] + "…")
+                *_, asked = self.frames(shown, [*TO_CHAT, ord("r")], 30)
+                self.assert_on_status_line(asked, RESTORE[:28] + "…", row=self.chat_row[:28] + "…")
 
     def test_a_page_too_short_to_show_the_row_still_asks(self):
         for shown in PANES:
             with self.subTest(pane=shown.__name__):
-                _, asked = self.frames(shown, [ord("r")], 100, height=4)
+                *_, asked = self.frames(shown, [*TO_CHAT, ord("r")], 100, height=4)
                 self.assertEqual(asked[2], RESTORE)
                 self.assertEqual(sum(RESTORE in line for line in asked.values()), 1)
 

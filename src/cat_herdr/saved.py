@@ -19,7 +19,7 @@ from typing import NamedTuple, Optional
 
 from . import config, native
 from .als_runs import EFFORT_TAGS
-from .usage import chat_effort
+from .usage import chat_effort, find_log
 from .als_tmux import PS_COLUMNS, output, pane_attach, process_rows, then_login_shell
 
 MARK = "@cat-herdr-chat"
@@ -2059,6 +2059,68 @@ def last_message_epoch(provider, path):
     except OSError:
         pass
     return None
+
+
+def first_dated_epoch(path):
+    """When the first line of a transcript that gives a time was written, a message or not; None when none does."""
+    try:
+        with open(path, "rb") as stream:
+            for raw in stream:
+                if b"timestamp" in raw:
+                    moment = iso_epoch(transcript_line(raw).get("timestamp"))
+                    if moment is not None:
+                        return moment
+    except OSError:
+        pass
+    return None
+
+
+def local_date(epoch):
+    """The local date of a moment as 2026-11-03, or "" for one the platform cannot show."""
+    try:
+        return time.strftime("%Y-%m-%d", time.localtime(epoch))
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
+class TranscriptFinder:
+    """Where the transcripts of saved chats are.
+
+    The folders are taken from the environment as it is made, so a thread can search them later without reading it.
+    """
+
+    def __init__(self):
+        self.claude, self.codex = Path.home() / ".claude" / "projects", codex_sessions_dir()
+        self.rollouts = None
+
+    def path(self, chat):
+        """The transcript of a saved chat, None when there is none. A chat found in a transcript names its own."""
+        if chat.get("path"):
+            return Path(chat["path"])
+        ident = chat["session_id"]
+        # The id becomes part of a file name, so only the form the providers write is searched for.
+        if not THREAD_ID.fullmatch(ident):
+            return None
+        if chat["provider"] == "claude":
+            return find_log(self.claude, f"*/{ident}.jsonl")
+        if self.rollouts is None:
+            self.rollouts = {}
+            for _, path in recent_files(self.codex, "*/*/*/rollout-*.jsonl", None):
+                named = ROLLOUT_NAME.search(path.name)
+                if named:
+                    self.rollouts.setdefault(named.group(1).lower(), path)
+        return self.rollouts.get(ident.lower())
+
+
+def chat_times(chat, finder):
+    """(when its last message was written, when its first dated line was) from a saved chat's transcript.
+
+    Each is None when the transcript does not say; the file's own modification time is never used.
+    """
+    path = finder.path(chat)
+    if path is None:
+        return None, None
+    return last_message_epoch(chat["provider"], path), first_dated_epoch(path)
 
 
 def latest_title(path):

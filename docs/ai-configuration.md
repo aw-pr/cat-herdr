@@ -113,6 +113,13 @@ folder or program name in it holds a tab or a line break. `windows` is absent wh
 when one of them lacks a layout, a folder or a program name, and the chats are then saved as before. Plain restore
 and the Saved chats keys `r` and `Enter` on a chat reopen chats only.
 
+On Saved chats, `r` on one chat asks on its row. On a save, on a session under it, or on `Recent transcripts`
+once it is open, `r` opens a grid of the chats instead: a tick box, then `Name`, `Last used`, `Created`,
+`Provider`, `Folder` and `State`, the last used first. A save starts with every chat in the `open` state ticked
+and a session with its own chats ticked. Space ticks or clears the selected row and pages nowhere on Saved
+chats; a chat that is not `open` cannot be ticked. `Enter` lists the ticked chats for review and `y` there
+restores them. There is nothing to set for the grid, and it never starts a program or rebuilds a layout.
+
 When a save holds one chat twice, with the same provider and session id, only the first opens. The later
 one has the state `dropped`, beside `open`, `running`, `no folder`, `no claude` and `no codex`, and
 `cat-herdr restore`, `restore -n` and the Saved chats row end it with `same chat as` and the first chat's name.

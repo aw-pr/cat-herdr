@@ -123,7 +123,7 @@ class RestoreAllKey(unittest.TestCase):
             frames = self.play("ajjGkg \x04\x15", height=12)
         hints = [frame.splitlines()[-1] for frame in frames[1:]]
         self.assertEqual(hints, [f"Nothing changes until y · ↑↓ scroll {first}–{first + 8}/30"
-                                 for first in (1, 2, 3, 22, 21, 1, 10, 14, 10)])
+                                 for first in (1, 2, 3, 22, 21, 1, 1, 5, 1)])
         self.assertEqual(frames[4].splitlines()[2], "Session s21 · skipped by settings (s*)")
         self.assertEqual(frames[4].splitlines()[-2], "Session s29 · skipped by settings (s*)")
         self.restore.assert_not_called()
