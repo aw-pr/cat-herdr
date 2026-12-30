@@ -531,12 +531,12 @@ class SavedChatsPageTest(EarlierSaveCase):
                 for path, _ in saved.history_entries():
                     path.unlink()
                 self.earlier_save([], [shell("view")])
-                with patch.object(saved, "review_all", return_value=built), patch.object(saved, "all_step", return_value=built[0]), \
+                with patch.object(saved, "plan_all", return_value=built), patch.object(saved, "all_step", return_value=built[0]), \
                         patch.object(saved, "all_live", return_value=None), \
                         patch.object(saved, "run_all_step", return_value=saved.AllResult("view", outcome, ["x"])), \
                         saved.restore_lock() if held else contextlib.nullcontext():
-                    review, told, later = self.play("Bayk")[2:5]
-                self.assertIn("Restore all?", review)
+                    review, told, later = self.play("Ba\nyk")[3:6]
+                self.assertIn("Restore 1 session?", review)
                 self.assertIn(saved.RESTORE_BUSY if held else "Restored", told)
                 self.assertEqual(NOTICE not in later, ends)
 

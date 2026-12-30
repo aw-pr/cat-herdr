@@ -194,8 +194,8 @@ class PageTests(OneRestoreCase):
         self.pane.session_snapshot.return_value = ([], {}, "")
         self.save(self.chat("codex", A, "desk", "a", "one"))
         self.tmux()
-        with patch.object(saved, "live_marks", side_effect=[(set(), {}), ({"desk"}, {})]), self.another_restores():
-            frames = self.play("a", "y")
+        with patch.object(saved, "live_marks", side_effect=[(set(), {}), (set(), {}), ({"desk"}, {})]), self.another_restores():
+            frames = self.play("a", "\n", "y")
         self.assertIn(f"Cannot restore: {BUSY}", frames[-1])
 
 

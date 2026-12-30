@@ -612,9 +612,9 @@ class PageTests(Fixture):
         self.assertIn("late", frames[4])
 
     def test_a_prompt_too_narrow_to_show_offers_only_cancel(self):
-        for keys in ("jR", "a"):
+        for keys, width in (("jR", 40), ("a\ny", 55)):
             with self.subTest(keys=keys):
-                frames = self.play(keys + "\nn\x1b", width=40)
+                frames = self.play(keys + "\nn\x1b", width=width)
                 for frame in frames[len(keys):len(keys) + 3]:
                     self.assertEqual(frame, f"Enlarge window{DOT}Esc cancel")
                 self.assertIn("Restore cancelled", frames[-1])
@@ -628,7 +628,7 @@ class PageTests(Fixture):
     def test_a_prompt_of_wide_characters_must_fit_the_window_in_cells(self):
         self.name_the_session_in_wide_characters()
         for opening, prompt, width, confirm in (("jR", als_pane.existing_prompt(WIDE), 52, "\ny"),
-                                                ("a", als_pane.offered_prompt([WIDE]), 62, "\nnly")):
+                                                ("a\ny", als_pane.offered_prompt([WIDE]), 62, "\nnly")):
             with self.subTest(opening=opening):
                 self.assertGreater(als_pane.cells(prompt), width - 1)
                 self.assertLess(len(prompt), width)
@@ -642,8 +642,8 @@ class PageTests(Fixture):
 
     def test_a_prompt_of_wide_characters_that_fits_exactly_is_answered(self):
         self.name_the_session_in_wide_characters()
-        prompts = dict(jR=als_pane.existing_prompt(WIDE), a=als_pane.offered_prompt([WIDE]))
-        for opening, key, width in (("jR", "\n", 54), ("jR", "n", 54), ("a", "\n", 64), ("a", "n", 64), ("a", "l", 64)):
+        prompts = {"jR": als_pane.existing_prompt(WIDE), "a\ny": als_pane.offered_prompt([WIDE])}
+        for opening, key, width in (("jR", "\n", 54), ("jR", "n", 54), ("a\ny", "\n", 64), ("a\ny", "n", 64), ("a\ny", "l", 64)):
             with self.subTest(opening=opening, key=key):
                 self.assertEqual(als_pane.cells(prompts[opening]), width - 1)
                 self.tmux.find(WIDE)["windows"][0]["name"] = "old"
@@ -653,48 +653,54 @@ class PageTests(Fixture):
                 self.assertIn(prompts[opening], frames[len(opening)])
                 self.assertGreater(len(self.tmux.verbs("build")), built)
 
-    def test_a_asks_the_one_question_in_place_of_yes(self):
+    def test_a_asks_the_one_question_after_yes(self):
         prompt = f"desk exists{DOT}Enter replace{DOT}n new name{DOT}l leave{DOT}Esc cancel"
-        frames = self.play("ay\x1b")
-        for frame in frames[1:3]:
+        frames = self.play("a\n\nyy\x1b")
+        for frame in frames[2:4]:
+            self.assertIn(f"Restore 2 sessions? y yes{DOT}Esc back", frame)
+            self.assertNotIn("Enter replace", frame)
+        for frame in frames[4:6]:
             self.assertIn(prompt, frame)
-            self.assertNotIn("Restore all?", frame)
+            self.assertNotIn("y yes", frame)
             self.assertIn(f"Session desk{DOT}exists{DOT}can be replaced or restored as desk-2", frame)
             self.assertIn("Nothing changes until Enter, n or l", frame)
         self.assert_untouched()
         self.assertEqual(self.tmux.verbs("build"), [])
-        frames = self.play("al")
+        self.assertIn("Restore cancelled", frames[-1])
+        frames = self.play("a\nyl")
         self.assertIn("Restored 1 session", frames[-1])
         self.assertEqual(self.tmux.names(), {"desk": self.old, "late": self.tmux.names()["late"]})
-        frames = self.play("an")
+        frames = self.play("a\nyn")
         self.assertIn("Restored 1 session", frames[-1])
         self.assertEqual(self.tmux.names()["desk"], self.old)
         self.assertIn("desk-2", self.tmux.names())
-        frames = self.play("a\n")
+        frames = self.play("a\ny\n")
         self.assertIn("Restored 1 session", frames[-1])
         self.assertNotIn(self.old, self.tmux.names().values())
         self.assertEqual(self.tmux.verbs("kill-session"), [("kill-session", self.old)])
 
-    def test_a_counts_several_offered_sessions_and_keeps_the_old_prompt_without_any(self):
+    def test_a_counts_several_offered_sessions_and_asks_nothing_about_busy_ones(self):
         self.tmux.session("spare", 7, window="old")
         self.data["windows"].append(self.window("spare"))
-        self.assertIn(f"2 sessions exist{DOT}Enter replace{DOT}n new name{DOT}l leave{DOT}Esc cancel", self.play("a")[1])
+        self.assertIn(f"2 sessions exist{DOT}Enter replace{DOT}n new name{DOT}l leave{DOT}Esc cancel", self.play("a\ny")[3])
         self.tmux.run(2, "vim")
         self.tmux.run(7, "top")
-        frame = self.play("a")[1]
-        self.assertIn("Restore all? y yes", frame)
-        self.assertIn("Nothing changes until y", frame)
-        self.assertIn(f"Session desk{DOT}exists{DOT}running vim", frame)
+        grid, review = self.play("a\n")[1:]
+        self.assertEqual(sum("[" in line for line in grid.splitlines()), 1)
+        self.assertIn("Restore 1 session? y yes", review)
+        self.assertIn("Nothing changes until y", review)
+        self.assertNotIn("Session desk", review)
 
     def test_a_review_whose_offered_sessions_change_before_the_answer_restores_nothing(self):
         idle = list(self.tmux.table)
         changes = (lambda: self.tmux.run(2, "vim"), lambda: self.tmux.session("spare", 7, window="old"))
         self.data["windows"].append(self.window("spare"))
-        for key, change in zip("\nn", changes):
+        for key, change in zip("ln", changes):
             with self.subTest(key=key):
                 self.tmux.table = list(idle)
-                frames = self.play("a" + key, before={key: change})
-                self.assertIn(als_pane.RESTORE_ALL_CHANGED, frames[-1])
+                frames = self.play("a\ny" + key, before={key: change})
+                self.assertIn("Changed since the review", frames[-1])
+                self.assertTrue(frames[-1].startswith("Saved chats"))
                 self.assertEqual(self.tmux.verbs("build", "rename-session", "kill-session"), [])
                 self.assertEqual(self.tmux.names()["desk"], self.old)
 

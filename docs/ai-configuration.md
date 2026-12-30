@@ -111,14 +111,30 @@ see [Nested sessions and the dashboard](#nested-sessions-and-the-dashboard). No 
 even when no chat is running; the automatic save never writes a save without a chat. A window is left out when a
 folder or program name in it holds a tab or a line break. `windows` is absent when tmux cannot list its windows or
 when one of them lacks a layout, a folder or a program name, and the chats are then saved as before. Plain restore
-and the Saved chats keys `r` and `Enter` on a chat reopen chats only.
+and `r` or `Enter` on one chat on Saved chats reopen chats only.
 
 On Saved chats, `r` on one chat asks on its row. On a save, on a session under it, or on `Recent transcripts`
-once it is open, `r` opens a grid of the chats instead: a tick box, then `Name`, `Last used`, `Created`,
+once it is open, `r` opens a grid instead, one row for each chat: a tick box, then `Name`, `Last used`, `Created`,
 `Provider`, `Folder` and `State`, the last used first. A save starts with every chat in the `open` state ticked
 and a session with its own chats ticked. Space ticks or clears the selected row and pages nowhere on Saved
-chats; a chat that is not `open` cannot be ticked. `Enter` lists the ticked chats for review and `y` there
-restores them. There is nothing to set for the grid, and it never starts a program or rebuilds a layout.
+chats; a chat that is not `open` cannot be ticked. `Enter` lists the ticked rows for review and `y` there
+restores them.
+
+After the chats come the saved sessions without chats, which start clear from `r`; `r` on such a session's
+own row ticks that one. `a` in the grid ticks or clears every chat and `s` every session without chats. These
+rows follow your settings:
+
+- `open`: it can be rebuilt, from its layout or by its command under `[restore.sessions]`.
+- `exists`: tmux has a session of that name. It can be ticked when it is
+  [offered for replacing or a new name](#a-session-that-already-exists); otherwise Space says what it runs, or
+  that it is already in tmux.
+- `skipped`: `[restore.sessions]` or `skip_folders` skips it.
+- `cannot rebuild`: its layout cannot be built, and Space says why.
+- `settings error`: the settings cannot be used, and Space shows the `config --check` message. Chats can
+  still be restored from `r`.
+
+`[restore.programs]` recipes and rebuild commands start for the sessions you tick and for no others. `a` on the
+tree opens the same grid with everything ticked; see [Restoring a whole save](#restoring-a-whole-save).
 
 When a save holds one chat twice, with the same provider and session id, only the first opens. The later
 one has the state `dropped`, beside `open`, `running`, `no folder`, `no claude` and `no codex`, and
@@ -230,9 +246,9 @@ arguments, one string each. Use paths that exist on your machine.
   starts with a key or has more text after it. Nothing else in a save, such as arguments, is run or
   passed on.
 - Programs start only with `cat-herdr restore --layout NAME --programs`, with
-  `cat-herdr restore --all` and with `y` after `a` on Saved chats. A layout restore without
-  `--programs` ignores the table. Plain restore, `r` and `R` on Saved chats and the automatic save
-  never start them.
+  `cat-herdr restore --all` and, on Saved chats, for the sessions restored from the grid of `a` or
+  `r`. A layout restore without `--programs` ignores the table. Plain restore, chats that open on
+  their own, `R` on Saved chats and the automatic save never start them.
 
 `cat-herdr restore --layout NAME --programs -n` previews the session and shows `run` with the
 executable for each pane that would start a program. `cat-herdr config --check` rejects a value that
@@ -245,10 +261,10 @@ second of starting, the restore stops and leaves the windows it created in place
 ## Session restore rules
 
 Saved chats can mark sessions without chats as `skipped by settings` or `rebuilt by settings`.
-Both settings default to empty. The labels show what your rules select. They do not run commands
-or change `r`, `R`, `cat-herdr restore` or `cat-herdr restore --layout NAME`. Only
-`cat-herdr restore --all` and the `a` key on Saved chats follow them; see
-[Restoring a whole save](#restoring-a-whole-save).
+Both settings default to empty. The labels show what your rules select and run nothing.
+`cat-herdr restore --all` and the session rows in the grid of `a` or `r` on Saved chats follow
+them; see [Restoring a whole save](#restoring-a-whole-save). `R`, `cat-herdr restore` and
+`cat-herdr restore --layout NAME` do not.
 
 For example, to mark temporary previews for skipping and keep a rebuild command for one editor,
 add these entries to your settings. Use the absolute path of your own editor.
@@ -352,16 +368,16 @@ new one after a replace. After a rename it keeps showing the session that was th
 
 **On Saved chats.** `R` on a session that is in tmux opens the layout review with the prompt
 `desk exists · Enter replace · n new name · Esc cancel`, or `desk is running vim · n new name · Esc cancel`
-for a busy one. The `a` review, when sessions are offered, asks
+for a busy one. In the grid of `a` or `r`, an offered session can be ticked. `y` in the review is then
+followed by one question for all of them,
 `desk exists · Enter replace · n new name · l leave · Esc cancel`, or `2 sessions exist` for
-several, in place of `Restore all? y yes · Esc no`. `l` restores the rest and leaves them. That
-prompt is the one question, and `y` does nothing while it shows. The check that the review has not
-changed since it was drawn covers which sessions are offered.
+several. `l` restores the other ticked rows and leaves them, `Esc` restores nothing, and `y` does nothing
+there. The review is checked again after the answer, and that covers which sessions are offered.
 
 ## Restoring a whole save
 
 `cat-herdr restore --all` brings back every session and chat of a save with one command. It is the
-one action that starts the programs under `[restore.programs]` and follows `[restore.sessions]` and
+one command that starts the programs under `[restore.programs]` and follows `[restore.sessions]` and
 `skip_folders` without being asked for each session. Review it first:
 
 ```sh
@@ -375,16 +391,24 @@ uses the current save, which soon after a restart is a new one. Add `--from N` f
 or `--pick`. It does take `--if-exists`; see
 [a session that already exists](#a-session-that-already-exists).
 
-On Saved chats, beside `r` and `R`, the `a` key does the same for the save that holds the selected
-row: the save itself or any session, chat or shell row under it. It opens a page titled
-`Restore all ·` and the save's time, listing exactly the lines `cat-herdr restore --all -n` prints
-for that save, and changes nothing. Up, Down, `PgUp`, `PgDn`, `g` and `G` scroll it. `Esc`, `b` or
-`q` cancels. `y` checks the save and the settings again and then restores it, starting the programs
-under `[restore.programs]`; `r` and `R` never start them. A missing or changed save stops it, and when
-the review would now read differently nothing is built and the page says
-`Settings changed · press a to review again`. A settings error shows the `config --check` message in
-place of the review. Afterwards the page shows the summary line described below, followed by
-`· ? explains` when a session failed. On a day row or `Recent transcripts`, `a` asks you to select a
+On Saved chats, the `a` key does the same for the save that holds the selected row: the save itself or
+any session, chat or shell row under it. It opens the grid that `r` opens, titled `Restore all ·` and
+the save, with every chat and session ticked that can be. Clear what you do not want, press `Enter` for
+the review and `y` to restore. With everything left ticked, the review holds exactly the lines
+`cat-herdr restore --all -n` prints for the sessions it will restore; the others are rows of the grid
+with their state.
+
+A session that holds chats comes back whole from `a`, layout and programs included, while every chat of
+it that can be ticked is ticked. When one is cleared, or when the session cannot be rebuilt, its ticked
+chats open one to a window, as they always do from `r`. When none of its chats can be ticked, for
+instance because they run elsewhere, the session has a row of its own.
+
+`y` checks the save and the settings again and then opens the chats, followed by the sessions. A missing
+or changed save stops it, and when a session would now be rebuilt differently nothing opens and the grid
+says `Changed since the review · Enter reviews again`. A settings error shows the `config --check` message
+in place of the grid. Afterwards the page shows what was done, such as
+`Opened 1 chat · Restored 2 sessions`, followed by `· ? explains` when a session failed. Rows that could
+not be ticked are not counted as skipped. On a day row or `Recent transcripts`, `a` asks you to select a
 save.
 
 Each saved session gets one line in the review and is handled by the first row that fits it. The

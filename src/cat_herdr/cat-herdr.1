@@ -86,7 +86,7 @@ reopens chats,
 .B R
 previews a saved session's layout and
 .B a
-reviews a restore of the whole save.
+opens the whole save, ready to restore.
 The live tmux preview starts hidden by default.
 Manage lists every tmux session, with or without an agent. Up/Down or
 k/j select a session and its preview follows, Enter jumps to or attaches it,
@@ -624,7 +624,7 @@ on a chat does the same.
 On a save, on a tmux session under it, or on Recent transcripts once it is
 open,
 .B r
-opens a grid of the chats instead, one row for each saved chat and the last
+opens a grid instead, one row for each saved chat and the last
 used first: a tick box, then Name, Last used, Created, Provider, Folder and
 State. A save starts with every chat in the open state ticked, and a session
 with its own chats ticked. Last used is the age of the last message and
@@ -635,21 +635,50 @@ A narrow window drops Folder first, then Created.
 ticks or clears the selected row. A chat that is not in the open state is
 dim, has no box and cannot be ticked, and the line that counts the ticked
 chats says why.
+.B a
+ticks every chat that can be ticked, or clears them when all are ticked, and
+.B s
+does the same for the sessions without chats.
 .B Enter
-works the states out again and lists the ticked chats for review, and
+works the states out again and lists the ticked rows for review, and
 .B y
-there restores them; the message afterwards counts the ticked chats alone.
+there restores them; the message afterwards counts the ticked rows alone.
 .BR Esc ,
 .B b
 or
 .B q
 goes back from the review to the grid with its ticks, and from the grid to
-the tree with nothing restored. The grid opens chats only.
+the tree with nothing restored.
 .B Space
 pages nowhere on Saved chats, its archive or its reviews; PgUp and PgDn do.
 When every chat under the row is already running the page says so
 (1 chat is already running, All N chats are already running);
 otherwise, with nothing to open, it says Nothing to restore here.
+.PP
+After the chats the grid has a row for each saved session without chats, with
+session as its Provider and the folder of its first pane. From
+.B r
+these start clear, except on such a session's own row, which ticks that one.
+The state is open when the session can be rebuilt, from its layout or by its
+command under [restore.sessions]; exists when tmux has a session of that name,
+which can be ticked only when it could be replaced or restored under a new
+name; skipped when the settings skip it; cannot rebuild when its layout cannot
+be built; and settings error when the settings cannot be used, which holds
+back no chat. On a row that cannot be ticked,
+.B Space
+says why.
+.B y
+opens the ticked chats and then rebuilds the ticked sessions. The programs
+under [restore.programs] and the rebuild commands start for ticked sessions
+only. Every question about a session that is in tmux comes before anything
+opens, and
+.B Esc
+at any of them restores nothing. When the save has gone or changed, or a
+session would now be rebuilt differently, nothing opens and the page says so.
+A session that has appeared in tmux since the questions is left alone and
+named.
+.PP
+On the tree,
 .B S
 saves now,
 .B ?
@@ -734,38 +763,41 @@ the count, such as "1 not attached".
 To restore a whole save, select it, or any session, chat or shell row under
 it, and press
 .BR a .
-The page lists exactly what
-.B cat-herdr restore \-\-all \-n
-prints for that save and changes nothing; Up, Down, PgUp, PgDn, g and G
-scroll it. Press
-.BR Esc ", " b " or " q
-to cancel or
+The grid opens, titled Restore all, with every chat and session ticked that can
+be.
+.B Enter
+opens the review and
 .B y
-to check the save and settings again and restore every session of it that
-is not in tmux, as
+there restores the ticked rows, as
 .B cat-herdr restore \-\-all
-does. When the review offers sessions that are in tmux for replacing, the
-prompt is the one question about them instead, "NAME exists \(pc Enter
-replace \(pc n new name \(pc l leave \(pc Esc cancel", or "2 sessions
-exist" for several:
+does. With everything left ticked, the review holds what
+.B cat-herdr restore \-\-all \-n
+prints for the sessions it will restore. A session with chats comes back whole,
+with its layout and programs, while every chat of it that can be ticked is
+ticked. When one is cleared, or when the session cannot be rebuilt, its ticked
+chats open one to a window, as they always do from
+.BR r .
+When none of its chats can be ticked, the session has a row of its own.
+.PP
+When ticked sessions are in tmux and could be replaced,
+.B y
+is followed by one question about them, from
+.B a
+and
+.B r
+alike: "NAME exists \(pc Enter replace \(pc n new name \(pc l leave \(pc Esc
+cancel", or "2 sessions exist" for several.
 .B Enter
 replaces them,
 .B n
 restores them under new names and
 .B l
-leaves them, each also restores the rest, and
+leaves them, each also restores the other ticked rows, and
 .B y
-does nothing while it shows. Unlike
-.B r
-and
-.BR R ,
-this starts the programs listed under [restore.programs]. A missing or
-changed save stops it, and when the review would now read differently
-nothing is built and the page says the settings changed and asks you to
-press a to review again. A settings error shows the config \-\-check message in place of the
-review. The page then shows the count of sessions restored, skipped and
-failed, with "? explains" when one failed. On a day row or Recent
-transcripts,
+does nothing while it shows. The page then shows what was done, such as
+"Opened 1 chat \(pc Restored 2 sessions", with "? explains" when a session
+failed. A settings error shows the config \-\-check message in place of the
+grid. On a day row or Recent transcripts,
 .B a
 asks for a save.
 .PP
@@ -978,7 +1010,8 @@ matching prefix.
 .PP
 With no name match, restore.skip_folders marks a session for skipping if
 every pane in every window is in or under one of the listed absolute
-folders. These labels leave chat restore unchanged, and also
+folders. The session rows in the grid of Saved chats follow these rules. They
+leave chat restore unchanged, and also
 .B R
 and
 .BR "cat-herdr restore \-\-layout NAME" .
@@ -987,7 +1020,7 @@ and
 restores a whole save and is the one command that follows these rules and
 starts the programs under [restore.programs] for every session; the
 .B a
-key on Saved chats does the same after its review. Saved sessions are
+key on Saved chats does the same for what is left ticked. Saved sessions are
 handled in save order, except that a session comes after the sessions its
 panes will show and a session that holds a dashboard pane comes last, so
 that a pane can attach to a session rebuilt in the same run. Of two
