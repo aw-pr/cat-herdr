@@ -3315,8 +3315,8 @@ def open_in_numbered_pane(row, number, name):
 
 
 def numbered_pane_hint(row, hints_end, right_edge):
-    """(column, text) of the 3n hint with two blank columns either side, or None without room, a chat pane or tmux."""
-    hint = "3n:pane 3"
+    """(column, text) of the #n hint with two blank columns either side, or None without room, a chat pane or tmux."""
+    hint = "#n:pane #"
     if row.get("tmux") and os.environ.get("TMUX_PANE") and hints_end + 2 + len(hint) + 2 <= right_edge:
         return hints_end + 2, hint
     return None
