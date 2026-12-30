@@ -6,7 +6,7 @@
 
 Cat Herdr is a terminal dashboard for people running several Claude Code and Codex chats in tmux. It finds the chats you already started, lets you switch between them, and keeps a save history so you can bring back your chats, window layouts and nested tmux sessions.
 
-![Demo: switch from the Agents dashboard to a chat, then recover three demo chats and their tmux layouts](https://raw.githubusercontent.com/aw-pr/cat-herdr/main/assets/screenshots/demo.gif)
+![Demo of chat detail below the list, a tmux popup, compact and detailed views, and restoring two chat panes](https://raw.githubusercontent.com/aw-pr/cat-herdr/main/assets/screenshots/demo.gif)
 
 *Demo data · 128 columns × 23 rows · Beta.*
 
@@ -57,10 +57,19 @@ alternative, check `command -v cath` and, if free, add
 | --- | --- |
 | Move between chats | `↑` or `↓` |
 | Jump to the selected chat | `Enter`. Prefix then `d` returns from a popup or a separate tmux attach. With tmux session switching, prefix then `L` returns to the previous session. |
-| Open or close the live preview | `→` or `←` |
+| See the selected chat below the list | `→` opens the live preview. `←` closes it. |
 | Group chats by repository | `t` |
 | Browse saves and recover chats | `s` |
 | Open Help | `?` |
+
+Press `V` once from the default view to follow all chats below the list,
+or `c` to see each chat’s latest prompt and reply under its name.
+Inside tmux 3.2 or later, `Enter` opens a chat from another session in a
+popup by default. Press `Ctrl-b` then `d` to return with the default prefix.
+
+In the split window in the demo, Cat Herdr
+stays on the left. Select a chat and type `2n` to open it in the top right
+pane or `3n` for the bottom right. Panes are numbered from 1 in reading order.
 
 [Agents screenshot](https://raw.githubusercontent.com/aw-pr/cat-herdr/main/assets/screenshots/agents.png) ·
 [Full controls reference](https://github.com/aw-pr/cat-herdr/blob/main/docs/controls.md) ·

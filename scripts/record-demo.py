@@ -5,13 +5,14 @@
 # ///
 """Regenerate the README media with uv run scripts/record-demo.py.
 
-Requires tmux, yq v4 and a monospace font (use --font if needed).
+Requires tmux 3.2+, yq v4 and a monospace font (use --font if needed).
 Only the provider processes and Autometta state are scripted. Cat Herdr
 discovers, opens, saves and restores the tmux panes through its normal UI.
 """
 
 import argparse
 from contextlib import contextmanager
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import fcntl
 import json
@@ -61,6 +62,12 @@ def executable(path, body, interpreter="/bin/sh"):
     path.chmod(0o700)
 
 
+class Terminal(pyte.Screen):
+    def report_device_status(self, *args, **kwargs):
+        # tmux probes the terminal at startup. The recorder only renders its output.
+        pass
+
+
 class Desk:
     def __init__(self, home, tmux, yq):
         self.home = home
@@ -93,13 +100,13 @@ exec {shlex.quote(tmux)} -f /dev/null -S {shlex.quote(self.socket)} "$@"
         write(home / "chats.json", CHATS)
         write(home / "config/cat-herdr/config.toml", """
 [display]
-preview = "open"
+preview = "hidden"
 
 [integrations]
 cctop = false
 
 [tmux]
-jump = "switch"
+jump = "popup"
 
 [restore.sessions]
 dashboard = "skip"
@@ -121,8 +128,6 @@ dashboard = "skip"
             pane = self.tmux("new-session", "-dP", "-F", "#{pane_id}", "-x", str(COLS), "-y", str(ROWS),
                              "-s", name, "-n", "chat", "-c", str(folder), provider, *args)
             self.tmux("set-option", "-p", "-t", pane, "@cat-herdr-chat", f"{provider}:{thread}")
-        self.tmux("split-window", "-dh", "-l", "25%", "-t", "=orchard:", "-c", str(self.home / "orchard"),
-                  "/bin/sh")
 
     def start_dashboard(self):
         self.tmux("new-session", "-d", "-s", "dashboard", "-n", "agents", "-x", str(COLS), "-y", str(ROWS),
@@ -133,6 +138,7 @@ dashboard = "skip"
     def attach(self):
         master, terminal = pty.openpty()
         try:
+            self.client_tty = os.ttyname(terminal)
             fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
             client = subprocess.Popen([str(self.bin / "tmux"), "attach-session", "-t", "=dashboard"],
                                       stdin=terminal, stdout=terminal, stderr=terminal,
@@ -140,8 +146,10 @@ dashboard = "skip"
         finally:
             os.close(terminal)
         os.set_blocking(master, False)
+        self.screen = Terminal(COLS, ROWS)
+        self.stream = pyte.ByteStream(self.screen)
         try:
-            self.wait(lambda: self.tmux("list-clients", "-F", "#{client_session}") == "dashboard", master)
+            self.wait(lambda: "dashboard" in self.tmux("list-clients", "-F", "#{client_session}").splitlines(), master)
             yield master
         finally:
             os.close(master)
@@ -158,7 +166,7 @@ dashboard = "skip"
         while time.monotonic() < end:
             if client is not None:
                 try:
-                    os.read(client, 65536)
+                    self.stream.feed(os.read(client, 65536))
                 except BlockingIOError:
                     pass
             if result := predicate():
@@ -169,12 +177,33 @@ dashboard = "skip"
     def keys(self, *keys):
         self.tmux("send-keys", "-t", "=dashboard:", *keys)
 
+    def terminal(self, client, ready):
+        # capture-pane omits popups and neighbouring panes. Read the attached client instead.
+        try:
+            self.wait(lambda: ready(self.screen.display), client)
+        except RuntimeError as exc:
+            raise RuntimeError("Incomplete tmux window\n" + "\n".join(self.screen.display)) from exc
+        return deepcopy(self.screen)
+
+    def window(self, client, *text, top, bottom=None):
+        def ready(rows):
+            for name, start in ((top, 0), (bottom, ROWS // 2 + 1)):
+                if name:
+                    pane = "\n".join(row[COLS // 2 + 1:] for row in rows[start:start + ROWS // 2])
+                    if f"/  {name}  /" not in pane or CHATS[name][3] not in pane:
+                        return False
+            dashboard = "\n".join(row[:COLS // 2] for row in rows)
+            return all(word in dashboard for word in text)
+
+        return self.terminal(client, ready)
+
     def capture(self, *text, target="=dashboard:", client=None):
         def capture_if_ready():
             frame = self.run("tmux", "capture-pane", "-epN", "-t", target).stdout.removesuffix("\n")
             visible = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", frame)
             # Use the same home shorthand here that the dashboard uses in its lists.
-            return frame.replace(str(self.home), "~") if all(word in visible for word in text) else None
+            if all(word in visible for word in text):
+                return pane_screen(frame.replace(str(self.home), "~"))
 
         try:
             return self.wait(capture_if_ready, client)
@@ -224,7 +253,11 @@ if os.environ.get("TMUX_PANE"):
 label, mark = ("Claude Code", "❯") if provider == "claude" else ("Codex", "›")
 print(f"\033[1;36m{label}\033[0m  /  {name}  /  demo session\n")
 print(f"\033[36m{mark} {prompt}\033[0m\n")
-print(f"  {reply}\n")
+if name == "orchard":
+    print("  $ pytest -q tests/test_import.py")
+    for case in ("Read a valid file", "Skip empty rows", "Report a missing column"):
+        print(f"  \033[32mPASS\033[0m  {case}")
+print(f"  {reply}")
 print(f"\033[32m{mark}\033[0m", flush=True)
 while True:
     signal.pause()
@@ -251,7 +284,8 @@ def write_transcript(folder, provider, thread, prompt, reply, index):
         records = [
             dict(type="session_meta", timestamp=started_at, payload=dict(id=thread, cwd=cwd, source="cli")),
             dict(type="event_msg", timestamp=started_at, payload=dict(type="user_message", message=prompt)),
-            dict(type="event_msg", timestamp=replied_at, payload=dict(type="agent_message", message=reply)),
+            dict(type="response_item", timestamp=replied_at, payload=dict(type="message", role="assistant",
+                 content=[dict(type="output_text", text=reply)])),
         ]
     write(path, "".join(json.dumps(record) + "\n" for record in records))
 
@@ -262,18 +296,29 @@ def colour(name, default):
     return "#" + name if re.fullmatch(r"[0-9a-f]{6}", name) else default
 
 
-def terminal_image(frame, title, font):
+def pane_screen(frame):
     screen = pyte.Screen(COLS, ROWS)
     parser = pyte.Stream(screen)
     for y, line in enumerate(frame.split("\n")[:ROWS]):
         parser.feed(f"\x1b[{y + 1};1H" + line)
+    return screen
+
+
+def terminal_image(screen, title, font, keys=""):
     cell = round(font.getlength("M"))
-    line_height, pad, header = 15, 14, 31
+    line_height, pad, header = 15, 14, 42
     image = Image.new("RGB", (COLS * cell + 2 * pad, ROWS * line_height + header + pad), BACKGROUND)
     draw = ImageDraw.Draw(image)
     draw.rectangle((0, 0, image.width, header - 1), fill="#1a2943")
-    draw.text((pad, 8), "CAT HERDR", font=font, fill=GOLD)
-    draw.text((pad + 12 * cell, 8), title, font=font, fill=INK)
+    heading = font.font_variant(size=16)
+    draw.text((pad, 12), "CAT HERDR", font=heading, fill=GOLD)
+    left = pad + 14 * cell
+    if keys:
+        right = left + round(heading.getlength(keys)) + 20
+        draw.rounded_rectangle((left, 7, right, 34), radius=5, fill=GOLD)
+        draw.text((left + 10, 12), keys, font=heading, fill=BACKGROUND)
+        left = right + 14
+    draw.text((left, 12), title, font=heading, fill=INK)
     for y, row in screen.buffer.items():
         for x, char in row.items():
             fg, bg = colour(char.fg, INK), colour(char.bg, BACKGROUND)
@@ -290,17 +335,43 @@ def terminal_image(frame, title, font):
 def record(desk):
     desk.start_chats()
     desk.capture("demo session", target="=orchard:")
-    saved = desk.run("cat-herdr", "save").stdout
-    if "Saved 3 chats" not in saved:
-        raise RuntimeError(saved)
-
     desk.start_dashboard()
     with desk.attach() as client:
-        start = desk.capture(*CHATS, "#n:pane #", client=client)
+        selected = desk.capture(*CHATS, "#n:pane #", CHATS["orchard"][3], client=client)
+        replies = [chat[3] for chat in CHATS.values()]
+        desk.keys("V")
+        feed = desk.capture("Activity: shared feed", *replies, client=client)
+        desk.keys("Right")
+        preview = desk.capture("← latest", "Report a missing column", CHATS["orchard"][3], client=client)
         desk.keys("Enter")
-        desk.wait(lambda: desk.tmux("list-clients", "-F", "#{client_session}") in CHATS, client)
-        target = desk.tmux("list-clients", "-F", "#{client_session}")
-        chat = desk.capture("demo session", target=f"={target}:", client=client)
+        popup = desk.terminal(client, lambda rows: "┌" in rows[1] and "┘" in rows[-1]
+                              and CHATS["orchard"][3] in "\n".join(rows[:12]))
+        os.write(client, b"\x02d")
+        back = desk.terminal(client, lambda rows: "orchard" in rows[1] and "┘" not in rows[-1]
+                             and CHATS["orchard"][3] in "\n".join(rows[12:]))
+        desk.keys("Left", "V", "V")
+        compact = desk.capture("Activity: off", client=client)
+        desk.keys("c")
+        detail = desk.capture(*replies, "c:chat off", client=client)
+        desk.keys("t")
+        tree = desk.capture(*replies, "t:flat", client=client)
+        desk.keys("t")
+        desk.capture("t:tree", *replies, client=client)
+
+        desk.tmux("rename-session", "-t", "=dashboard", "view")
+        desk.tmux("set-option", "-t", "=view:", "prefix", "C-M-a")
+        desk.tmux("split-window", "-dh", "-t", "=view:", "/bin/sh")
+        desk.tmux("split-window", "-dv", "-t", "=view:.1", "/bin/sh")
+        panes = []
+        for name, number in (("orchard", 2), ("lantern", 3), ("tidepool", 3)):
+            desk.tmux("select-pane", "-t", "=view:.0")
+            keys = [] if name == "orchard" else ["Down"]
+            desk.tmux("send-keys", "-t", "=view:.0", *keys, str(number), "n")
+            panes.append(desk.window(client, f"Opened {name} in pane {number}", top="orchard",
+                                     bottom=name if number == 3 else None))
+        saved = desk.run("cat-herdr", "save").stdout
+        if "Saved 3 chats" not in saved:
+            raise RuntimeError(saved)
 
     desk.stop()
     desk.start_dashboard()
@@ -316,12 +387,14 @@ def record(desk):
         review = desk.capture("y yes", client=client)
         desk.keys("y")
         desk.wait(lambda: set(desk.tmux("list-sessions", "-F", "#{session_name}").splitlines())
-                  == {"dashboard", *CHATS}, client)
-        if desk.tmux("list-panes", "-t", "=orchard:", "-F", "#{pane_id}").count("\n") != 1:
-            raise RuntimeError("The restored orchard session is missing its split")
+                  == {"dashboard", "view", *CHATS}, client)
         desk.wait(lambda: len((desk.home / "started").read_text().splitlines()) == 6, client)
         desk.keys("Escape")
-        restored = desk.capture(*CHATS, "#n:pane #", client=client)
+        desk.capture(*CHATS, "#n:pane #", client=client)
+        desk.tmux("switch-client", "-c", desk.client_tty, "-t", "=view:")
+        desk.window(client, "AGENTS 3", top="orchard", bottom="tidepool")
+        desk.tmux("send-keys", "-t", "=view:.0", "c")
+        restored = desk.window(client, *replies, top="orchard", bottom="tidepool")
 
     desk.seed_runs()
     # Availability of the optional integration is set when the dashboard opens.
@@ -332,7 +405,7 @@ def record(desk):
         desk.capture("RUNS", "orchard", "02-test-the-import", client=client)
         desk.keys("Down")
         runs = desk.capture("Check empty, valid and invalid imports.", client=client)
-    return (start, chat, empty, grid, review, restored, runs)
+    return (selected, feed, preview, popup, back, compact, detail, tree, *panes, empty, grid, review, restored, runs)
 
 
 def social_preview(agents, path, font_path):
@@ -373,17 +446,33 @@ def main():
         finally:
             desk.stop()
 
-    headings = ("01  View your agents", "02  Jump into a chat", "03  After the tmux server restarts",
-                "04  Choose what to restore", "05  Review the saved layout",
-                "06  Carry on where you left off", "AUTOMETTA RUNS  /  demo data")
-    frames = [terminal_image(frame, heading, font) for frame, heading in zip(captures, headings)]
+    scenes = [
+        ("", "Follow the selected chat", 1000),
+        ("V", "Watch all chats below the list", 1500),
+        ("→", "See the selected chat’s live terminal below", 1700),
+        ("Enter", "Open the chat in a tmux popup", 1700),
+        ("Ctrl-b  d", "Return to the same chat", 1000),
+        ("←  V  V", "Switch to the compact list", 1000),
+        ("c", "Show each chat’s latest prompt and reply", 1500),
+        ("t", "Group chats by repository", 1100),
+        ("2n", "Open Codex in pane 2 of a split tmux window", 1400),
+        ("3n", "Open Claude Code in pane 3", 1500),
+        ("3n", "Switch pane 3 to a different chat", 1400),
+        ("", "After saving and restarting tmux", 800),
+        ("s  B  a", "Choose chats and panes to restore", 1200),
+        ("Enter", "Review the saved layout", 1200),
+        ("y", "Back in the same panes", 2000),
+    ]
+    frames = [terminal_image(screen, title, font, keys)
+              for screen, (keys, title, _) in zip(captures[:-1], scenes, strict=True)]
+    runs = terminal_image(captures[-1], "Autometta runs  /  demo data", font)
     args.output.mkdir(parents=True, exist_ok=True)
-    for name, index in {"agents.png": 0, "saved-chats.png": 3, "runs.png": 6}.items():
-        frames[index].save(args.output / name, optimize=True)
-    gif = [frame.quantize(colors=128) for frame in frames[:6]]
+    for name, image in {"agents.png": frames[6], "saved-chats.png": frames[-3], "runs.png": runs}.items():
+        image.save(args.output / name, optimize=True)
+    gif = [frame.quantize(colors=128) for frame in frames]
     gif[0].save(args.output / "demo.gif", save_all=True, append_images=gif[1:],
-                duration=[3000, 2100, 1800, 3400, 2800, 3000], loop=0, optimize=True)
-    social_preview(frames[0], args.output / "social-preview.png", font_path)
+                duration=[duration for _, _, duration in scenes], loop=0, optimize=True)
+    social_preview(frames[9], args.output / "social-preview.png", font_path)
 
 
 if __name__ == "__main__":

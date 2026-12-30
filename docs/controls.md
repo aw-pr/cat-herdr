@@ -480,9 +480,12 @@ and pull requests.
 
 ## Regenerate the screenshots
 
-From the checkout, run `uv run scripts/record-demo.py` with tmux and yq v4
+From the checkout, run `uv run scripts/record-demo.py` with tmux 3.2 or later and yq v4
 on your PATH. The script uses a temporary home and a private tmux socket. It
-creates three demo chats and a demo Autometta run. All screens are captured at
-128 columns × 23 rows. The six demo frames play for 16.1 seconds. Use
+creates three demo chats and a demo Autometta run. It shows the shared feed,
+the live preview and a tmux popup, then splits a tmux window
+in a session named `view`, opens chats with `2n` and `3n`, then restores
+the layout after restarting its private server. Any tmux session name works.
+All screens are captured at 128 columns × 23 rows. The 15 demo frames play for 20 seconds. Use
 `--output` to write the images to a separate directory or `--font` to choose a
 monospace font.
