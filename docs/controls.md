@@ -482,10 +482,11 @@ and pull requests.
 
 From the checkout, run `uv run scripts/record-demo.py` with tmux 3.2 or later and yq v4
 on your PATH. The script uses a temporary home and a private tmux socket. It
-creates three demo chats and a demo Autometta run. It shows the shared feed,
-the live preview and a tmux popup, then splits a tmux window
-in a session named `view`, opens chats with `2n` and `3n`, then restores
+creates fourteen demo chats, demo quota files and a demo Autometta run. In a
+session named `view` it splits a tmux window, keeps Cat Herdr on the left and
+opens chats beside it with `2n` and `3n`. It moves down the list with the live
+preview open, opens a tmux popup and shows every chat's messages, then restores
 the layout after restarting its private server. Any tmux session name works.
-All screens are captured at 128 columns × 23 rows. The 15 demo frames play for 20 seconds. Use
-`--output` to write the images to a separate directory or `--font` to choose a
-monospace font.
+All screens are captured at 136 columns × 40 rows. The 17 demo frames play for 25 seconds. Use
+`--output` to write the images to a separate directory, or `--font` and
+`--bold-font` to choose a monospace font.
