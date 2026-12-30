@@ -166,7 +166,8 @@ class ProgramsRunWithTheLockFreeTests(SaveLockCase):
             out = f"{LIVE}\n" if argv[1] == "display-message" else "%7\n" if argv[1] == "list-panes" else ""
             return subprocess.CompletedProcess(argv, 0, out, "")
 
-        with patch.object(subprocess, "run", side_effect=run), patch.object(saved.time, "sleep"):
+        with patch.object(subprocess, "run", side_effect=run), patch.object(saved.time, "sleep"), \
+                patch.object(saved.shutil, "which", side_effect=lambda program: f"/usr/bin/{program}"):
             results = saved.restore_chats(saved.restore_plan([], {}))
         self.assertEqual([opened for _, _, opened in results], [True])
         self.assertEqual(free["example-launcher"], [True])
