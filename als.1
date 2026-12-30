@@ -401,8 +401,8 @@ under [tmux], n opens the popup instead, the way Enter does by default.
 .TP
 .B 3n
 On Agents, show the selected chat in pane 3 of the tmux window the dashboard is
-in, whatever jump is set to. Any pane number works, 0n included. The numbers
-are tmux's own: press the tmux prefix then q to see them.
+in, whatever jump is set to. Panes count from 1 in reading order: along the
+top row from the left, then down, whatever order tmux made them in.
 A pane showing a nested tmux session is switched to the chat, and the session it
 showed carries on. In a pane with an idle shell the attach command is typed
 at the prompt; a half-typed command line there is dropped, and detaching returns to

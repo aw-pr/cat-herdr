@@ -461,7 +461,7 @@ AGENTS_HELP = (
         ("→ l", "show chat detail in the live tmux preview"),
         ("← h", "close the live preview without changing the chat lines. In the tree, press again for the repo heading"),
         ("n", "open the chat in a new split beside the dashboard, or in a popup when jump is split"),
-        ("3n", "show the chat in pane 3 of this window, by tmux's own number: prefix then q shows them, and 0n is pane 0"),
+        ("3n", "show the chat in pane 3 of this window. Panes count from 1 in reading order: along the top row, then down"),
         ("", "The pane must hold a nested tmux client or an idle shell. Anything else is refused by name. A half-typed "
              "command line there is dropped. Cat Herdr must be in a tmux pane. A session shown twice is mirrored."),
         ("z", "zoom the chat to fill the terminal. Prefix then d returns here and undoes the zoom"),
@@ -3218,7 +3218,7 @@ def split_session(row, screen, *, jump_if_shared=False):
 
 SHELLS = frozenset(("sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh"))
 SHELL_OPTIONS = frozenset(("-l", "-i", "-il", "-li", "--login", "--interactive"))
-NUMBERED_PANE_FIELDS = ("pane_id", "session_id", "window_id", "pane_index", "pane_tty", "pane_pid",
+NUMBERED_PANE_FIELDS = ("pane_id", "session_id", "window_id", "pane_top", "pane_left", "pane_tty", "pane_pid",
                         "pane_dead", "pane_in_mode", "pane_synchronized", "pane_input_off")
 
 
@@ -3259,7 +3259,9 @@ def front_of_pane(pid):
 
 
 def open_in_numbered_pane(row, number, name):
-    """Show a chat in the pane tmux numbers `number` in the dashboard's window, and return the message.
+    """Show a chat in pane `number` of the dashboard's window, and return the message.
+
+    Panes count from 1 in reading order, top edge then left edge, whatever order tmux made them in.
 
     A nested client there is switched to the chat. An idle shell has the attach typed at its prompt, which
     keeps the shell for after a detach. Any other pane is left alone.
@@ -3276,7 +3278,12 @@ def open_in_numbered_pane(row, number, name):
     if not own:
         return "Could not read the tmux panes"
     panes, clients = reading
-    window = {int(pane["pane_index"]): pane for pane in panes if pane["window_id"] == own[0]["window_id"]}
+    try:
+        beside = sorted((pane for pane in panes if pane["window_id"] == own[0]["window_id"]),
+                        key=lambda pane: (int(pane["pane_top"]), int(pane["pane_left"])))
+    except ValueError:
+        return "Could not read the tmux panes"
+    window = dict(enumerate(beside, 1))
     pane = window.get(number)
     if pane is None:
         return f"No pane {number} in this window"

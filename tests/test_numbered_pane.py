@@ -51,10 +51,10 @@ sys.stdout.write(json.load(open(os.environ["FAKE_HOME"] + "/world.json"))["ps"])
 '''
 
 
-def pane(ident, index, session="$1", window="@1", **fields):
+def pane(ident, left, session="$1", window="@1", top=0, **fields):
     number = ident[1:]
     return dict(dict(pane_dead="0", pane_in_mode="0", pane_synchronized="0", pane_input_off="0"), pane_id=ident,
-                pane_index=str(index), pane_tty=f"/dev/ttys{number}", pane_pid="10" + number, session_id=session,
+                pane_top=str(top), pane_left=str(left * 81), pane_tty=f"/dev/ttys{number}", pane_pid="10" + number, session_id=session,
                 window_id=window, **fields)
 
 
@@ -158,11 +158,21 @@ class NumberedPaneTests(unittest.TestCase):
         attach = f"env -u TMUX -u TMUX_PANE tmux -S {shlex.quote(self.socket)} attach-session -t {CHAT}"
         self.assertEqual(typed, [*send, "C-c", ";", *send, "-l", attach, ";", *send, "Enter"])
 
-    def test_zero_is_a_pane_number_only_for_the_n_right_after_it(self):
+    def test_panes_count_from_one_in_reading_order(self):
+        # tmux made these down each column: the dashboard, the shell under it, then the nested client top right.
+        self.world["list-panes"][:3] = [pane(OWN, 0), pane(IDLE, 0, top=25), pane(NESTED, 1)]
+        self.assertEqual(self.open(1), "Pane 1 is Cat Herdr's own")
+        self.assertEqual(self.open(2), "Opened alpha in pane 2")
+        self.assertEqual(self.changes()[-1][:3], ["switch-client", "-c", "/dev/ttys12"])
+        self.assertEqual(self.open(3), "Opened alpha in pane 3")
+        self.assertEqual(self.changes()[-1][:3], ["send-keys", "-t", IDLE])
+        self.assertEqual(self.open(4), "No pane 4 in this window")
+
+    def test_zero_is_typed_as_a_count_only_for_the_n_right_after_it(self):
         for module in DASHBOARDS:
             frames = self.play(module, "0n", "alpha")
             self.assertEqual(frames[1][-1].split()[0], "0")
-            self.assertIn("Pane 0 is Cat Herdr's own", "\n".join(frames[2]))
+            self.assertIn("No pane 0 in this window", "\n".join(frames[2]))
             self.assertEqual(self.changes(), [])
         for module in DASHBOARDS:
             before, zero, moved = self.play(module, "0j", "alpha")
