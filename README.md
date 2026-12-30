@@ -133,6 +133,7 @@ could be established.
 | `→` `l` | Open the selected agent’s live tmux chat below the list. |
 | `←` `h` | Close the live chat and keep the list as it was. In the repo tree, press again to select the heading. |
 | `n` | Open the chat in a new split beside the dashboard. With `jump = "split"`, `n` opens the popup instead and the row hint shows `n popup`. |
+| `3n` | Show the chat in pane 3 of the dashboard's tmux window. Any pane number works; see below. |
 | `z` | Zoom the chat to fill the whole terminal, hiding the other panes in its window. Prefix then `d` returns to the dashboard and undoes the zoom. Other clients on that window see the zoom too. A chat in the dashboard's own tmux session, or any chat with `jump = "switch"`, is switched to and stays zoomed until you press prefix then `z`. |
 | `Shift+N` | Open the picker for tiled agent windows. Enter opens all live sessions. |
 | `m` | Manage tmux sessions, starting on the chat's session. |
@@ -140,6 +141,14 @@ could be established.
 | `t` | On Agents, group chats by repo in a tree, or return to the flat list. |
 | `c` | Show or hide recent messages under all agents in either view. The live preview stays open. |
 | `-` `+` | Fold every repo heading and run, or unfold every heading and live run. Finished runs stay folded. |
+
+**Open a chat in a numbered pane.** On Agents, type a pane number then `n`: `3n` shows the selected chat in pane 3 of the tmux window Cat Herdr is in, whatever `jump` is set to. The numbers are tmux's own. Press prefix then `q` to see them; `0n` is pane 0.
+
+- **A pane showing a nested tmux session** is switched to the chat. The session it showed carries on.
+- **A pane with an idle shell** has the attach command typed at its prompt. A half-typed command line there is dropped. Prefix then `d` in that pane's inner tmux detaches and returns you to the same shell.
+- **Any other pane** is refused and left alone, and the message names what is running: an editor, `ssh`, a pager or an agent, for example. A shell in copy mode, a synchronised pane, a script or a shell started inside another shell is refused too.
+
+Cat Herdr itself must be in a tmux pane, not a popup. If another pane of the window already shows the chat's session, both stay and mirror each other, and the message says which pane.
 
 **Open several agents together.** On Agents, press `Shift+N` then `Enter` for all live tmux agents. To pick a few, press `a` to clear the list, move with the arrows or `j` and `k`, and press Space to mark each one. Enter opens the selection. Esc cancels.
 

@@ -319,6 +319,19 @@ opens it or selects its first run if already open.
 Open a chat in a new split beside the dashboard. With jump = "split"
 under [tmux], n opens the popup instead, the way Enter does by default.
 .TP
+.B 3n
+On Agents, show the selected chat in pane 3 of the tmux window the dashboard is
+in, whatever jump is set to. Any pane number works, 0n included. The numbers
+are tmux's own: press the tmux prefix then q to see them.
+A pane showing a nested tmux session is switched to the chat, and the session it
+showed carries on. In a pane with an idle shell the attach command is typed
+at the prompt; a half-typed command line there is dropped, and detaching returns to
+the same shell. Any other pane is refused and left alone: one running an editor,
+ssh, a pager or an agent, a pane in copy mode, a synchronised pane, a script, or a
+shell started inside another shell.
+The dashboard must be in a tmux pane, not a popup. When another pane of the
+window already shows the chat's session, both stay and mirror each other.
+.TP
 .B z
 Zoom a chat to fill the whole terminal, hiding the other panes in its window.
 Press the tmux prefix then d to return to the dashboard, which undoes the zoom.

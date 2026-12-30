@@ -24,7 +24,7 @@ from src.cat_herdr import saved
 from src.cat_herdr.activity import bind_codex_panes
 from src.cat_herdr.build import build_label
 from src.cat_herdr.quota import quota_header, quota_palette, read_quota
-from src.cat_herdr.als_pane import SAVED_CHATS_HELP, TMUX_HELP, saved_chats_page, open_agent_group
+from src.cat_herdr.als_pane import SAVED_CHATS_HELP, TMUX_HELP, saved_chats_page, open_agent_group, open_in_numbered_pane, numbered_pane_hint
 from src.cat_herdr.als_pane import TimedRead, background_refresh, next_key, PANE_SCAN_FAILED
 from src.cat_herdr.als_pane import (ACTIVITY_DETAIL_LINES, ActivityFeed, inline_activity, gaps_fit, chat_fields, chat_hint_spot, chat_provider, paint_feed, paint_inline,
                                     read_activity, with_activity_hint, prepare_agents,
@@ -1899,6 +1899,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         elif hint and (section == "agents" or text_end + 2 + len(hint) < right_edge - 1):
             hint_x = age_x if hide_age else chat_models[i][0] if hide_model else label_x if hide_label else text_end + 2
             put(y, hint_x, hint, muted)
+            hints_end = hint_x + len(hint)
             if section == "agents" and (can_preview or repo_view or chat_hint):
                 first_field = min(age_x, chat_models[i][0]) if i in chat_models else age_x
                 for start, extra in chat_actions(
@@ -1906,6 +1907,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                                                  pages, chat_arrows(can_preview, preview_open, hint_view, repo_view),
                                                  bool(row.get("tmux")), show_chat=bool(chat_hint)):
                     put(y, start, extra, muted)
+                    hints_end = max(hints_end, start + cells(extra))
+            pane_hint = numbered_pane_hint(row, hints_end, right_edge) if page == section == "agents" else None
+            if pane_hint:
+                put(y, *pane_hint, muted)
         if capture is not None:
             prompt_placed = capture.paint(screen, row_prompt, max(1, width - 1), ink)
             capture = None
@@ -2319,6 +2324,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
     seat = None
     seat_offset, seat_follow = 0, True
     count = 0
+    zero_typed = False
     second_g_until = 0.0
     expanded = set()
     seen_live = set()
@@ -2552,8 +2558,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
         if key == curses.KEY_RESIZE:
             screen.clearok(True)
             continue
-        if count and page in LIST_PAGES and key == curses.KEY_MOUSE:
-            count, message = 0, ""
+        if (count or zero_typed) and page in LIST_PAGES and key == curses.KEY_MOUSE:
+            count, zero_typed, message = 0, False, ""
         if key != -1:
             autosave_error = ""
         if key == 3:
@@ -2613,12 +2619,16 @@ def run_dashboard(screen, settings, autosave, usage=None):
         current_repo_tree = repo_tree if page == "agents" else runs_repo_tree
         new_count = count_digit(count, key, limit=sys.maxsize if page in LIST_PAGES else 999)
         if new_count is not None:
-            count = new_count
+            count, zero_typed = new_count, False
             message = str(count)
             continue
+        if page == "agents" and key == ord("0"):
+            zero_typed, message = True, "0"
+            continue
         counted, repeat = count, max(1, min(count, 999))
-        if count:
-            count, message = 0, ""
+        pane_number = count if count or zero_typed else None
+        if pane_number is not None:
+            count, zero_typed, message = 0, False, ""
         if key == ord("q"):
             return
         if page == "agents" and key == ord("c"):
@@ -2821,6 +2831,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 message = "Selection is no longer active"
             elif key == ord("z"):
                 message = zoom_session(target, settings)
+            elif page == section == "agents" and key == ord("n") and pane_number is not None:
+                message = open_in_numbered_pane(target, pane_number, rows[selected].get("title") or rows[selected]["name"])
             elif section == "agents":
                 # In split mode Enter and n swap: Enter splits, n opens the usual popup.
                 if (key == ord("n")) != (settings.tmux_jump == "split"):

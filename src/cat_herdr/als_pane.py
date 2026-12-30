@@ -5,6 +5,7 @@ import curses
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -29,6 +30,7 @@ from .activity import ACTIVITY_LINES, bind_codex_panes, chat_steps, collect
 from .build import build_label
 from .als_alerts import LABELS, controller_home, current_alerts, current_notices
 from .als_tmux import PROVIDER_COMMANDS, agent_panes, fallback_state, nested_attach, output, pane_attach, pane_matches
+from .als_tmux import PS_COLUMNS, process_rows
 from .als_runs import (active_runs, card_progress, failure_card, finished_runs, orchestrators, owns_agent, run_card_rows, run_cards,
                        run_figures, stage_models, SEAT_OF_ROLE)
 from .native import link_parents, merge_rows, pane_hints, published_identity, snapshots
@@ -406,6 +408,9 @@ AGENTS_HELP = (
         ("→ l", "show chat detail in the live tmux preview"),
         ("← h", "close the live preview without changing the chat lines. In the tree, press again for the repo heading"),
         ("n", "open the chat in a new split beside the dashboard, or in a popup when jump is split"),
+        ("3n", "show the chat in pane 3 of this window, by tmux's own number: prefix then q shows them, and 0n is pane 0"),
+        ("", "The pane must hold a nested tmux client or an idle shell. Anything else is refused by name. A half-typed "
+             "command line there is dropped. Cat Herdr must be in a tmux pane. A session shown twice is mirrored."),
         ("z", "zoom the chat to fill the terminal. Prefix then d returns here and undoes the zoom"),
         ("Shift+N", "attach all live agents in tiles with Enter. To pick a few, clear with a, mark with Space, then Enter"),
         ("", "Up to six sessions per window. Agents in the same session share a tile. Esc cancels."),
@@ -2603,6 +2608,105 @@ def split_session(row, screen, *, jump_if_shared=False):
     return attach_here(tmux, host) if host else "Opened session in split"
 
 
+SHELLS = frozenset(("sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh"))
+SHELL_OPTIONS = frozenset(("-l", "-i", "-il", "-li", "--login", "--interactive"))
+NUMBERED_PANE_FIELDS = ("pane_id", "session_id", "window_id", "pane_index", "pane_tty", "pane_pid",
+                        "pane_dead", "pane_in_mode", "pane_synchronized", "pane_input_off")
+
+
+def read_numbered_panes(socket):
+    """(a dict for each pane of each session, {terminal: session id} of its clients), or None when tmux fails.
+
+    A window linked into several sessions gives its panes once for each of them.
+    """
+    listed = saved.tmux_listing("-S", socket, "list-panes", "-a", "-F",
+                                "\t".join("#{" + field + "}" for field in NUMBERED_PANE_FIELDS))
+    fence = secrets.token_hex(8)
+    attached = saved.tmux_listing("-S", socket, "list-clients", "-F",
+                                  "\t".join([fence, "#{client_tty}", "#{session_id}", fence]))
+    if listed is None or attached is None:
+        return None
+    rows = [line.split("\t") for line in listed.splitlines()]
+    if any(len(row) != len(NUMBERED_PANE_FIELDS) for row in rows):
+        return None
+    return [dict(zip(NUMBERED_PANE_FIELDS, row)) for row in rows], saved.parse_clients(attached, fence)
+
+
+def front_of_pane(pid):
+    """(program, whether it is the pane's own shell with no script or command) for the pane tmux started pid in.
+
+    The program is that of the process leading the terminal's foreground group, "" when ps does not tell.
+    """
+    processes = {row[0]: row for row in process_rows(output("ps", "-axo", PS_COLUMNS))}
+    if pid not in processes:
+        return "", False
+    leader = processes.get(processes[pid][2])
+    if leader is None or leader[1] != leader[0]:
+        return "", False
+    path, words = leader[4], (leader[6] or "").split()
+    program = "claude" if "/claude/versions/" in path else Path(path).name.lstrip("-")
+    # ps names a process whose arguments it cannot read in brackets, which must not pass for a shell without any.
+    plain = bool(words) and Path(words[0]).name.lstrip("-") == program and SHELL_OPTIONS.issuperset(words[1:])
+    return program, leader[0] == pid and program in SHELLS and plain
+
+
+def open_in_numbered_pane(row, number, name):
+    """Show a chat in the pane tmux numbers `number` in the dashboard's window, and return the message.
+
+    A nested client there is switched to the chat. An idle shell has the attach typed at its prompt, which
+    keeps the shell for after a detach. Any other pane is left alone.
+    """
+    chat = row.get("tmux")
+    if not chat:
+        return "No live tmux pane for this session"
+    caller = os.environ.get("TMUX_PANE")
+    if not caller:
+        return "Run Cat Herdr in a tmux pane to open a chat in a numbered pane"
+    tmux = ["tmux", "-S", chat["socket"]]
+    reading = read_numbered_panes(chat["socket"])
+    own = [pane for pane in reading[0] if pane["pane_id"] == caller] if reading else ()
+    if not own:
+        return "Could not read the tmux panes"
+    panes, clients = reading
+    window = {int(pane["pane_index"]): pane for pane in panes if pane["window_id"] == own[0]["window_id"]}
+    pane = window.get(number)
+    if pane is None:
+        return f"No pane {number} in this window"
+    if pane["pane_id"] == caller:
+        return f"Pane {number} is Cat Herdr's own"
+    places = [place for place in panes if place["pane_id"] == chat["pane"]]
+    if not places:
+        return "Tmux pane is no longer available"
+    sessions = {place["session_id"] for place in places}
+    if places[0]["window_id"] == own[0]["window_id"] or not sessions.isdisjoint(place["session_id"] for place in own):
+        return "Already in this session; Enter jumps"
+    if pane["pane_tty"] in clients:
+        command = ["switch-client", "-c", pane["pane_tty"], "-t", chat["pane"]]
+    else:
+        program, plain_shell = front_of_pane(pane["pane_pid"])
+        if program and program not in SHELLS:
+            return f"Pane {number} is running {printable(program)}; nothing changed"
+        off = ("pane_dead", "pane_in_mode", "pane_synchronized", "pane_input_off")
+        if not plain_shell or any(pane[flag] != "0" for flag in off):
+            return f"Pane {number} is not at an idle prompt; nothing changed"
+        send = ["send-keys", "-t", pane["pane_id"]]
+        command = [*send, "C-c", ";", *send, "-l", shlex.join(nested_attach(tmux, chat["pane"])), ";", *send, "Enter"]
+    if subprocess.run([*tmux, *command], capture_output=True).returncode:
+        return f"Could not open the chat in pane {number}"
+    mirrors = [index for index, other in window.items()
+               if index != number and clients.get(other["pane_tty"]) in sessions]
+    also = f"; pane {min(mirrors)} shows that session too" if mirrors else ""
+    return f"Opened {printable(name)} in pane {number}{also}"
+
+
+def numbered_pane_hint(row, hints_end, right_edge):
+    """(column, text) of the 3n hint with two blank columns either side, or None without room, a chat pane or tmux."""
+    hint = "3n:pane 3"
+    if row.get("tmux") and os.environ.get("TMUX_PANE") and hints_end + 2 + len(hint) + 2 <= right_edge:
+        return hints_end + 2, hint
+    return None
+
+
 def activity_time(timestamp):
     if not isinstance(timestamp, str):
         return None
@@ -4427,6 +4531,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         elif hint and (section == "agents" or text_end + 2 + len(hint) < right_edge - 1):
             hint_x = age_x if hide_age else chat_models[i][0] if hide_model else label_x if hide_label else text_end + 2
             put(y, hint_x, hint, muted)
+            hints_end = hint_x + len(hint)
             if section == "agents" and (can_preview or repo_view or chat_hint):
                 first_field = min(age_x, chat_models[i][0]) if i in chat_models else age_x
                 for start, extra in chat_actions(
@@ -4434,6 +4539,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                                                  pages, chat_arrows(can_preview, preview_open, hint_view, repo_view),
                                                  bool(row.get("tmux")), show_chat=bool(chat_hint)):
                     put(y, start, extra, muted)
+                    hints_end = max(hints_end, start + cells(extra))
+            pane_hint = numbered_pane_hint(row, hints_end, right_edge) if page == section == "agents" else None
+            if pane_hint:
+                put(y, *pane_hint, muted)
         if capture is not None:
             prompt_placed = capture.paint(screen, row_prompt, max(1, width - 1), ink)
             capture = None
@@ -6091,6 +6200,7 @@ def run_dashboard(screen, settings, autosave, usage=None):
     seat = None
     seat_offset, seat_follow = 0, True
     count = 0
+    zero_typed = False
     second_g_until = 0.0
     expanded = set()
     seen_live = set()
@@ -6325,8 +6435,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
         if key == curses.KEY_RESIZE:
             screen.clearok(True)
             continue
-        if count and page in LIST_PAGES and key == curses.KEY_MOUSE:
-            count, message = 0, ""
+        if (count or zero_typed) and page in LIST_PAGES and key == curses.KEY_MOUSE:
+            count, zero_typed, message = 0, False, ""
         if key != -1:
             autosave_error = ""
         if key == 3:
@@ -6386,12 +6496,16 @@ def run_dashboard(screen, settings, autosave, usage=None):
         current_repo_tree = repo_tree if page == "agents" else runs_repo_tree
         new_count = count_digit(count, key, limit=sys.maxsize if page in LIST_PAGES else 999)
         if new_count is not None:
-            count = new_count
+            count, zero_typed = new_count, False
             message = str(count)
             continue
+        if page == "agents" and key == ord("0"):
+            zero_typed, message = True, "0"
+            continue
         counted, repeat = count, max(1, min(count, 999))
-        if count:
-            count, message = 0, ""
+        pane_number = count if count or zero_typed else None
+        if pane_number is not None:
+            count, zero_typed, message = 0, False, ""
         if key == ord("q"):
             return
         if page == "agents" and key == ord("c"):
@@ -6594,6 +6708,8 @@ def run_dashboard(screen, settings, autosave, usage=None):
                 message = "Selection is no longer active"
             elif key == ord("z"):
                 message = zoom_session(target, settings)
+            elif page == section == "agents" and key == ord("n") and pane_number is not None:
+                message = open_in_numbered_pane(target, pane_number, rows[selected].get("title") or rows[selected]["name"])
             elif section == "agents":
                 # In split mode Enter and n swap: Enter splits, n opens the usual popup.
                 if (key == ord("n")) != (settings.tmux_jump == "split"):
