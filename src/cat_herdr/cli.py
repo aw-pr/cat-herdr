@@ -1,94 +1,4 @@
-"""Cat Herdr shows the foreground Claude Code and Codex agents in tmux.
-
-USAGE
-  cat-herdr [-w] [-a] [-b]
-  cat-herdr -d | --dash | --pane
-  cat-herdr save
-  cat-herdr restore [-n] [--from N] [name...]
-  cat-herdr restore --from-disk [--pick N,...]
-  cat-herdr restore --layout NAME [--from N] [-n|--dry-run] [--programs]
-                    [--if-exists replace|rename|leave]
-  cat-herdr restore --all [--from N] [-n|--dry-run]
-  cat-herdr saves
-  cat-herdr --session-state <name> [claude|codex]
-  cat-herdr install-shortcut [--existing <command>]
-  cat-herdr hook-event PROVIDER
-  cat-herdr hook-adapter PROVIDER
-  cat-herdr statusline claude
-  cat-herdr config --check
-  cat-herdr --version
-
-With no options, open the dashboard in a terminal or print a table when piped.
-
-OPTIONS
-  -w, --watch   refresh the table every 2s (q or Ctrl+C to quit in a terminal)
-  -a, --all     include tmux sessions without a foreground agent
-  -b, --brief   print working/total for a status bar, or nothing if empty
-  -d, --dash    open the interactive dashboard (also --pane)
-  save          save chats from tmux so you can reopen them after a reboot
-  restore [-n] [--from N] [name...]
-                reopen the saved chats in tmux; -n lists what would open and opens nothing;
-                uses save N from cat-herdr saves; names reopen only the chats
-                with that name or tmux session
-  restore --from-disk [--pick N,...]
-                list recent interactive chats found in Claude Code and Codex transcripts and open
-                nothing; --pick N,... opens the numbered ones; names are taken from folders
-  restore --layout NAME [--from N] [-n|--dry-run] [--programs]
-                rebuild one saved tmux session with its windows, splits, shells and chats
-                in a new detached session. Preview with -n or --dry-run. A pane that showed
-                another tmux session is attached to it again and the pane that ran the
-                dashboard runs it again; one that cannot be attached opens a shell and the
-                output says why. --programs also starts the programs you list under
-                [restore.programs] in config.toml in the panes saved with exactly that
-                program name, which editors still need; other panes get a shell.
-                When a session of that name is in tmux, a terminal is asked once: Enter
-                replaces it, n restores the saved one under a new name such as NAME-2 and
-                l leaves it. --if-exists replace|rename|leave answers in advance; without
-                a terminal and without it the session is left and the command exits 1.
-                A replace builds the saved session beside the old one, moves every tmux
-                client over and then closes the old one, which ends programs left in the
-                background of its shells. A busy session is never replaced: one where a
-                pane has a program in front other than its own shell, a nested tmux
-                client or the dashboard, such as an editor, a script or a chat.
-  restore --all [--from N] [-n|--dry-run]
-                restore a whole save: rebuild every saved tmux session that is not in tmux,
-                with its windows, splits and chats, and reopen the chats saved without a layout.
-                Nested tmux clients and the dashboard pane come back as with --layout; the
-                last line counts the panes left as shells, as in 1 not attached.
-                Starts the programs you list under [restore.programs] and follows
-                [restore.sessions] and skip_folders in config.toml. -n or --dry-run reviews
-                what would happen and changes nothing. Exits 1 when a session failed.
-                --all takes --if-exists too. A session in tmux that differs from the saved
-                one and is not busy is offered: the review says it can be replaced or
-                restored under a new name, and a terminal is asked once about all of them.
-                Sessions that are back already, are busy or follow a settings rule are left.
-  saves         list the saves kept for 7 days, newest first
-  --session-state <name> [claude|codex]
-                print the state of the named session's active pane
-  install-shortcut [--existing <command>]
-                set up the optional `ch` shortcut next to this launcher
-  config --check
-                validate dashboard settings and the programs restore may start
-                (see config --help)
-  --version     print the installed version
-  --version     print the version and commit
-  -h, --help    show this help
-
-AGENTS KEYS
-  t             switch between the flat list and the repo tree
-  c             toggle recent messages under each agent in either view
-  Right / l     open the selected chat's live tmux preview below the list
-  Left / h      close the preview without changing the message lines
-  ?             show help for the current page
-
-To show Claude's remaining context, use the shipped claude-statusline.sh
-(requires jq and git). In a custom script with the input JSON in $input, add:
-  printf '%s\\n' "$input" | cat-herdr statusline claude >/dev/null 2>&1 || true
-
-The where column identifies the session, window and pane. A trailing * on
-the directory means a client is attached. Model names are shown when supplied
-by a matching launcher entry. An unrecognised state is displayed as ?.
-"""
+"""Show foreground Claude Code and Codex agents in tmux."""
 
 import hashlib
 import os
@@ -274,6 +184,10 @@ def print_version():
 
 def main():
     args = sys.argv[1:]
+    if args and args[-1] in ("-h", "--help"):
+        from .cli_help import show_command_help
+        if show_command_help(args):
+            return
     if args[:1] == ["save"]:
         from . import als_pane, saved
         return saved.command(args[1:], als_pane)
@@ -301,7 +215,8 @@ def main():
     if not args and sys.stdin.isatty() and TTY:
         args = ["--dash"]
     if any(a in ("-h", "--help") for a in args):
-        print(__doc__.strip())
+        from .cli_help import MAIN
+        print(MAIN)
         return
     if "--version" in args:
         print_version()

@@ -2,12 +2,21 @@
 .SH NAME
 cat-herdr \- list running agent sessions and what each one is doing
 .SH SYNOPSIS
+Square brackets mark optional parts. Use the exact tmux session name for
+NAME. A lower-case name matches a saved chat or its tmux session.
+For \-\-from, N is a save number from cat-herdr saves.
+For \-\-pick, N is a chat number from cat-herdr restore \-\-from\-disk.
+PROVIDER is claude, codex, opencode or pi.
+COMMAND is the output of command \-v ch in your shell.
+.PP
+.B cat-herdr \-\-help
+.br
 .B cat-herdr
 .RB [ \-w ]
 .RB [ \-a ]
 .RB [ \-b ]
 .br
-.B cat-herdr \-d | cat-herdr \-\-dash
+.B cat-herdr \-d | cat-herdr \-\-dash | cat-herdr \-\-pane
 .br
 .B cat-herdr save
 .br
@@ -16,14 +25,19 @@ cat-herdr \- list running agent sessions and what each one is doing
 .RB [ \-\-from\ N ]
 .RI [ name ...]
 .br
+.B cat-herdr restore \-\-from\-disk
+.RB [ \-\-pick\ N,... ]
+.br
 .B cat-herdr restore \-\-layout NAME
 .RB [ \-\-from\ N ]
 .RB [ \-n | \-\-dry\-run ]
 .RB [ \-\-programs ]
+.RB [ \-\-if\-exists\ replace|rename|leave ]
 .br
 .B cat-herdr restore \-\-all
 .RB [ \-\-from\ N ]
 .RB [ \-n | \-\-dry\-run ]
+.RB [ \-\-if\-exists\ replace|rename|leave ]
 .br
 .B cat-herdr saves
 .br
@@ -31,20 +45,20 @@ cat-herdr \- list running agent sessions and what each one is doing
 .br
 .B cat-herdr install-shortcut
 .RB [ \-\-existing
-.IR command ]
+.IR COMMAND ]
 .br
 .B cat-herdr config \-\-check
 .br
 .B cat-herdr statusline claude
 .br
 .B cat-herdr hook-adapter
-.I provider
+.I PROVIDER
 .br
 .B cat-herdr hook-event
-.I provider
+.I PROVIDER
 .br
 .B cat-herdr \-\-session-state
-.I name
+.I NAME
 .RB [ claude | codex ]
 .SH DESCRIPTION
 .B cat-herdr
@@ -53,7 +67,7 @@ When piped, it prints one row per agent session: its name, the agent and model
 behind it, what it is currently doing, and its working directory. It is the
 at-a-glance view of a fleet of Claude Code and Codex agents running in tmux.
 .PP
-The model column reads \- in this release.
+The model column reads \- when no matching launcher supplies a model.
 .PP
 Autometta and cctop are optional. With neither installed the dashboard lists
 the agents it finds in tmux and stays quiet about the rest.
@@ -151,15 +165,24 @@ edge says how many rows lie beyond it. The detail pane gives the selected
 run's cards complete, percentage of estimate and total tokens, a dash meaning
 nothing has been spent yet, and the view's help describes every column.
 .TP
-.BI \-\-session-state " name"
+.BI \-\-session-state " NAME"
 .RB [ claude | codex ]
-Print the state of the named tmux session's active pane: working, idle or ?.
+Print the state of the named tmux session's active pane.
+Add claude or codex to specify which agent to look for.
 .TP
-.BI hook-adapter " provider"
+.B statusline claude
+Read Claude status line JSON on standard input to record remaining context
+and model details when available.
+.TP
+.B config \-\-check
+Validate settings and check the executables under [restore.programs] and
+[restore.sessions]. Report defaults if the file is missing.
+.TP
+.BI hook-adapter " PROVIDER"
 Print the packaged status adapter for claude, codex, opencode or pi. It
 changes nothing; the provider guide says where each one goes.
 .TP
-.BI hook-event " provider"
+.BI hook-event " PROVIDER"
 Read one provider event as JSON on standard input, record it and print the
 resulting label. Installed adapters call this.
 .TP
@@ -177,7 +200,7 @@ for a status bar. Prints nothing at all when no agent is running.
 .TP
 .B install-shortcut
 .RB [ \-\-existing
-.IR command ]
+.IR COMMAND ]
 Set up the optional
 .B ch
 shortcut next to the installed
@@ -206,7 +229,7 @@ with. An install from a package index shows the version alone, as does any copy
 whose commit cannot be read.
 .TP
 .B cat-herdr save
-Save chats from tmux and print what was saved or skipped.
+Save chats and window layouts from tmux and report what was saved or skipped.
 .TP
 .BR "cat-herdr restore" " [" \-n "] [" "\-\-from N" "] [name...]"
 Reopen the saved chats in tmux and print what opened. With
@@ -222,7 +245,7 @@ them. A name that matches no saved chat is reported on standard error as
 List up to 30 recent interactive Claude Code and Codex chats found in their transcripts, newest first, and open nothing.
 With
 .B \-\-pick
-and numbers separated by commas, open those chats as
+and chat numbers from this list separated by commas, open those chats as
 .B cat-herdr restore
 does. Names are taken from folders. Exits 1 with "No recent chats found" when there are none.
 .TP
@@ -250,9 +273,10 @@ say in advance what to do when a session of that name is in tmux: replace it
 unless it is busy, restore the saved one under a numbered new name, or leave
 it. Without it a terminal is asked once, and without a terminal the session
 is left and the command exits 1.
-A restore of a whole save with
+With
 .B \-\-all
-starts them without it.
+Cat Herdr starts configured pane programs without needing
+.BR \-\-programs .
 .TP
 .BR "cat-herdr restore" " \-\-all [\-\-from N] [\-n|\-\-dry\-run] [\-\-if\-exists replace|rename|leave]"
 Restore a whole save: every saved tmux session that is not in tmux, from the
@@ -280,17 +304,15 @@ when not zero. Exits 1 when a session failed, or when the settings are
 invalid or name a missing executable, in which case nothing is built.
 .TP
 .B cat-herdr saves
-List the saves in the history, newest first. With
+List saves by number, newest first, with chats added and removed.
+Use
 .B \-\-from N
-restore uses save N from this list.
-.TP
-.B cat-herdr saves
-List the saves in the history, newest first. With
-.B \-\-from N
-restore uses save N from this list.
+to restore from save N in this list.
 .TP
 .BR \-h ", " \-\-help
-Print the built-in help, which carries the same common commands as this page.
+Show the command guide. Put the flag after a command to see its own help,
+for example
+.BR "cat-herdr restore \-\-help" .
 .SH DASHBOARD KEYS
 On Agents and Runs the main keys sit right under the list, under the
 Autometta section when it shows, with the selected row's detail and the
@@ -1051,7 +1073,7 @@ jump = "switch" under [tmux] in the settings file.
 .SH PROVIDERS
 Status feeds are optional. Print a native adapter with
 .B cat-herdr hook-adapter
-.IR provider ,
+.IR PROVIDER ,
 or use cctop on macOS. The provider guide
 .RI ( docs/hooks.md
 in the project source) is installed as

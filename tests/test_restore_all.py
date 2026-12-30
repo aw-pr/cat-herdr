@@ -519,7 +519,6 @@ class RestoreAllTests(unittest.TestCase):
                 run = lambda *words: subprocess.run([*command, *words], capture_output=True, text=True, timeout=30)
                 listed = run("--help").stdout
                 self.assertIn("  cat-herdr restore --all [--from N] [-n|--dry-run]\n", listed)
-                self.assertIn("  restore --all [--from N] [-n|--dry-run]\n", listed)
                 refused = run("restore", "--all", "work")
                 self.assertEqual(refused.returncode, 2)
                 self.assertTrue(refused.stderr.rstrip().endswith(USAGE_END))
