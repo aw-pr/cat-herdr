@@ -461,7 +461,7 @@ AGENTS_HELP = (
         ("→ l", "show chat detail in the live tmux preview"),
         ("← h", "close the live preview without changing the chat lines. In the tree, press again for the repo heading"),
         ("n", "open the chat in a new split beside the dashboard, or in a popup when jump is split"),
-        ("3n", "show the chat in pane 3 of this window. Panes count from 1 in reading order: along the top row, then down"),
+        ("3n", "show the chat in pane 3 of this window and move there. Panes count from 1 in reading order: along the top row, then down"),
         ("", "The pane must hold a nested tmux client or an idle shell. Anything else is refused by name. A half-typed "
              "command line there is dropped. Cat Herdr must be in a tmux pane. A session shown twice is mirrored."),
         ("z", "zoom the chat to fill the terminal. Prefix then d returns here and undoes the zoom"),
@@ -3264,7 +3264,7 @@ def open_in_numbered_pane(row, number, name):
     Panes count from 1 in reading order, top edge then left edge, whatever order tmux made them in.
 
     A nested client there is switched to the chat. An idle shell has the attach typed at its prompt, which
-    keeps the shell for after a detach. Any other pane is left alone.
+    keeps the shell for after a detach. Any other pane is left alone. The pane that took the chat gets the focus.
     """
     chat = row.get("tmux")
     if not chat:
@@ -3308,6 +3308,7 @@ def open_in_numbered_pane(row, number, name):
         command = [*send, "C-c", ";", *send, "-l", shlex.join(nested_attach(tmux, chat["pane"])), ";", *send, "Enter"]
     if subprocess.run([*tmux, *command], capture_output=True).returncode:
         return f"Could not open the chat in pane {number}"
+    subprocess.run([*tmux, "select-pane", "-t", pane["pane_id"]], capture_output=True)
     mirrors = [index for index, other in window.items()
                if index != number and clients.get(other["pane_tty"]) in sessions]
     also = f"; pane {min(mirrors)} shows that session too" if mirrors else ""

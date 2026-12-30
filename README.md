@@ -148,7 +148,7 @@ could be established.
 | `c` | Show or hide recent messages under all agents in either view. The live preview stays open. |
 | `-` `+` | Fold every repo heading and run, or unfold every heading and live run. Finished runs stay folded. |
 
-**Open a chat in a numbered pane.** On Agents, type a pane number then `n`: `3n` shows the selected chat in pane 3 of the tmux window Cat Herdr is in, whatever `jump` is set to. Panes count from 1 in reading order: along the top row from the left, then down, whatever order tmux made them in.
+**Open a chat in a numbered pane.** On Agents, type a pane number then `n`: `3n` shows the selected chat in pane 3 of the tmux window Cat Herdr is in, whatever `jump` is set to. Panes count from 1 in reading order: along the top row from the left, then down, whatever order tmux made them in. The pane that takes the chat gets the focus.
 
 - **A pane showing a nested tmux session** is switched to the chat. The session it showed carries on.
 - **A pane with an idle shell** has the attach command typed at its prompt. A half-typed command line there is dropped. Prefix then `d` in that pane's inner tmux detaches and returns you to the same shell.

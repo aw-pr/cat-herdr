@@ -39,7 +39,7 @@ if args[0] in ("list-panes", "list-clients"):
             log.write(args[0] + "\n")
     for row in world[args[0]]:
         print(re.sub(r"#\{(\w+)\}", lambda hit: row[hit[1]], args[args.index("-F") + 1]))
-elif args[0] in ("switch-client", "send-keys", "split-window"):
+elif args[0] in ("switch-client", "send-keys", "split-window", "select-pane"):
     with open(home + "/changes.log", "a") as log:
         log.write(json.dumps(args) + "\n")
 else:
@@ -153,7 +153,8 @@ class NumberedPaneTests(unittest.TestCase):
 
     def test_control_characters_in_a_name_are_blanked_and_never_typed(self):
         self.assertEqual(self.open(3, "al\x1b[2Jpha\n;x"), "Opened al [2Jpha ;x in pane 3")
-        (typed,) = self.changes()
+        typed, focus = self.changes()
+        self.assertEqual(focus, ["select-pane", "-t", IDLE])
         send = ["send-keys", "-t", IDLE]
         attach = f"env -u TMUX -u TMUX_PANE tmux -S {shlex.quote(self.socket)} attach-session -t {CHAT}"
         self.assertEqual(typed, [*send, "C-c", ";", *send, "-l", attach, ";", *send, "Enter"])
@@ -163,9 +164,9 @@ class NumberedPaneTests(unittest.TestCase):
         self.world["list-panes"][:3] = [pane(OWN, 0), pane(IDLE, 0, top=25), pane(NESTED, 1)]
         self.assertEqual(self.open(1), "Pane 1 is Cat Herdr's own")
         self.assertEqual(self.open(2), "Opened alpha in pane 2")
-        self.assertEqual(self.changes()[-1][:3], ["switch-client", "-c", "/dev/ttys12"])
+        self.assertEqual(self.changes()[-2:], [["switch-client", "-c", "/dev/ttys12", "-t", CHAT], ["select-pane", "-t", NESTED]])
         self.assertEqual(self.open(3), "Opened alpha in pane 3")
-        self.assertEqual(self.changes()[-1][:3], ["send-keys", "-t", IDLE])
+        self.assertEqual((self.changes()[-2][:3], self.changes()[-1]), (["send-keys", "-t", IDLE], ["select-pane", "-t", IDLE]))
         self.assertEqual(self.open(4), "No pane 4 in this window")
 
     def test_zero_is_typed_as_a_count_only_for_the_n_right_after_it(self):
@@ -204,7 +205,7 @@ class NumberedPaneTests(unittest.TestCase):
         junk = "\nnot a row\n12\nx y z ttys0 -zsh 1 -zsh\n1013\n"
         self.world["ps"] = junk + self.world["ps"] + junk
         self.assertEqual(self.open(3), "Opened alpha in pane 3")
-        self.assertEqual(len(self.changes()), 1)
+        self.assertEqual(len(self.changes()), 2)
 
     def test_a_process_list_that_does_not_describe_an_idle_shell_refuses(self):
         for listing in ("", "junk\n1013 1013\n", ps_line(1014, 1014, "-zsh", "-zsh"),
@@ -231,7 +232,7 @@ class NumberedPaneTests(unittest.TestCase):
 
     def test_a_nested_client_is_switched_and_mirrors_are_named(self):
         self.assertEqual(self.open(2), "Opened alpha in pane 2")
-        self.assertEqual(self.changes(), [["switch-client", "-c", "/dev/ttys12", "-t", CHAT]])
+        self.assertEqual(self.changes(), [["switch-client", "-c", "/dev/ttys12", "-t", CHAT], ["select-pane", "-t", NESTED]])
         self.world["list-clients"] = [dict(client_tty="/dev/ttys12", session_id="$2")]
         self.assertEqual(self.open(3), "Opened alpha in pane 3; pane 2 shows that session too")
 
