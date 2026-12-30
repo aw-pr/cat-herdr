@@ -18,6 +18,10 @@ Cat Herdr is a terminal dashboard for people running several Claude Code and Cod
 
 Cat Herdr needs macOS or Linux, tmux and Python 3.9 or later.
 
+For the numbered panes and restore grid shown in the demo,
+[install from GitHub with uv](https://github.com/aw-pr/cat-herdr/blob/main/docs/controls.md#installation-and-settings-tips).
+The Homebrew and PyPI commands below install the latest release.
+
 **Homebrew (macOS)**
 
 ```sh
