@@ -221,7 +221,7 @@ class GridPageTests(GridCase):
                     yield from (-1, "\n", "y")
 
                 frames = self.play(pane, keys())
-                self.assertEqual(chosen(frames[3]), "›   ▾ a  2 chats")
+                self.assertEqual(chosen(frames[3]), "›   ▾ a  2 chats  r restore")
                 grid = frames[5]
                 self.assertEqual(grid[0], "Restore · Recent transcripts")
                 self.assertIn("2 chats ticked", grid.values())
@@ -245,7 +245,7 @@ class GridPageTests(GridCase):
                 self.assertTrue(grid[0].startswith(f"Restore · Today {self.clock('newest')}  manual  5 chats"))
                 self.assertEqual(grid[1].split(), ["Name", "Last", "used", "Created", "Provider", "Folder", "State"])
                 self.assertEqual([self.line(grid, name).split() for name in ("one", "two", "four", "again", "three")],
-                                 [["›", "[x]", "one", "-", "-", "claude", "~/a", "open"],
+                                 [["›", "[x]", "one", "-", "-", "claude", "~/a", "open", "Space", "tick", "↵", "review"],
                                   ["[x]", "two", "-", "-", "claude", "~/b", "open"],
                                   ["four", "-", "-", "codex", "~/c", "no", "codex"],
                                   ["again", "-", "-", "claude", "~/a", "dropped"],
@@ -282,7 +282,8 @@ class GridPageTests(GridCase):
 
                 grid = self.play(pane, keys())[2]
                 self.assertEqual([line.split() for line in list(grid.values())[2:6]],
-                                 [["›", "four", "1h", "ago", local_day("2026-11-09T12:00:00Z"), "codex", "~/c", "no", "codex"],
+                                 [["›", "four", "1h", "ago", local_day("2026-11-09T12:00:00Z"), "codex", "~/c", "no", "codex",
+                                   "Space", "tick", "↵", "review"],
                                   ["[x]", "one", "2h", "ago", local_day(STARTED), "claude", "~/a", "open"],
                                   ["[x]", "two", "-", "-", "claude", "~/b", "open"],
                                   ["[x]", "three", "-", "-", "claude", "~/c", "open"]])

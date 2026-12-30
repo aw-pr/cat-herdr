@@ -144,7 +144,8 @@ class RowTests(GridCase):
                 for at, (name, (state, able, why)) in enumerate(states.items()):
                     with self.subTest(module=module.__name__, key=key, name=name):
                         row = self.row(grid, name)
-                        self.assertRegex(row, rf"{name} +- +- +session +\S+ +{state}$")
+                        suffix = "  Space tick  ↵ review" if at == 0 else ""
+                        self.assertRegex(row, rf"{name} +- +- +session +\S+ +{state}{suffix}$")
                         self.assertEqual("[" in row, able)
                         self.assertEqual("[x]" in row, able and key == "a")
                         said = next(line for line in frames[3 + 2 * at - 1].splitlines() if " ticked" in line)

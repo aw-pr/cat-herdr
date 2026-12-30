@@ -320,6 +320,8 @@ for example
 On Agents and Runs the main keys sit right under the list, under the
 Autometta section when it shows, with the selected row's detail and the
 live preview below them. Messages show on the pane's last line.
+From 120 columns, the selected row also shows as many of its actions as
+fit beside the text. A question on the row takes their place.
 A chat's name is green when a terminal is attached to its tmux session
 and orange when none is.
 .TP
@@ -372,15 +374,16 @@ settings file.
 Set jump = "split" under [tmux] to open live agents in a new pane beside
 the dashboard with Enter. Within the same session, Enter jumps
 to the original pane. In that mode n opens the popup instead.
-Toggle a repo heading or a run's cards, open the selected card, or show
-the detail for a selected halt or alert.
+Toggle a repo heading or a run's cards, open the selected card or seat
+activity, or show the detail for a selected halt or alert.
+Right or l also opens halt or alert detail.
 .TP
 .BR "Esc, b, Backspace, Delete"
-On Agents, close the preview or halt detail. On Runs, return to the
-previous page.
+Close the preview or detail, or return to the previous page.
 .TP
 .B q
-Quit the dashboard.
+Quit from Agents, Runs, Alerts, Notices, Sessions, Subscription usage,
+a full card or seat activity. Ctrl-C also quits from these pages and Saved chats.
 .TP
 .BR "Right, l, Left, h"
 On a chat, Right or l opens the live tmux preview below the list.
@@ -390,6 +393,7 @@ On Agents and Runs, Left or h on a card or seat row hides the run's cards
 and selects its heading. In the Runs tree, Left on a folded run selects its repo.
 Right opens a run's cards. On a repo heading, Left folds it and Right
 opens it or selects its first run if already open.
+In a full card or seat activity, Left or h returns to the previous page.
 .TP
 .B n
 Open a chat in a new split beside the dashboard. With jump = "split"
@@ -418,7 +422,8 @@ press the prefix then z to undo it.
 .B N
 Press Shift+N to open the picker with every live tmux agent selected.
 The heading shows tile and window counts and the destination session.
-Use Space to toggle a row, a to clear or select all, Enter to open, or Esc to cancel.
+Use Space to toggle a row, a to clear or select all, Enter to open,
+or Esc, b or q to cancel.
 Inside tmux, the dashboard stays in its window and new numbered windows
 open in the current session, with up to six tiles each.
 For ten sessions, Agents 1/2 holds six tiles and Agents 2/2 holds four.
@@ -431,6 +436,9 @@ Agents in the same session share one tile.
 .TP
 .B m
 Open Manage Sessions, starting on the selected chat's session when available.
+This also works on Runs, Alerts, Notices, a full card and seat activity.
+In Sessions, use Up or k and Down or j to select, Enter to jump and
+x then y to close. The dashboard's own session is protected.
 .TP
 .B v
 Open a selected card in nvim or vim, read-only.
@@ -443,7 +451,13 @@ The header shortens as the pane narrows.
 .TP
 .BR "?, s, ,"
 Press ? for the current page's Help. In Help, s opens Hook Setup and
-a comma opens Settings.
+a comma opens Settings. Space or Enter toggles a setting.
+Esc, b, Delete or q goes back from Help, Hook Setup and Settings.
+.SS Full card and seat activity
+Up or k and Down or j scroll one line. PgUp and PgDn scroll a page,
+Space pages down, and Ctrl-u and Ctrl-d scroll half a page.
+Use g or Home for the top and G or End for the end.
+Use m for Sessions, r for Runs, a for Alerts and o for Notices.
 .SS Chat activity
 Agents starts with a compact list. Press c to show recent messages under
 all agents and c again to return to the previous view. Use c before or after
@@ -492,6 +506,10 @@ Anyone watching the screen can read prompts and replies. To hide preview
 and activity, close the preview with Left, turn off chat lines with c if
 enabled and cycle V to off if needed.
 .SS List navigation
+The jumps below work on Agents, Runs, Alerts, Notices, the agent picker
+and the Saved chats tree, grid and archive. Sessions uses only Up and Down
+or k and j, with optional counts.
+.PP
 Type a count before a move to repeat it. For example, 3j or 3 then Down
 moves three rows. On Agents and Runs, each chat, run and repo heading
 shows its row number in brackets after its name, as in car-clf (3).
@@ -499,8 +517,9 @@ A number alone selects nothing. Cards, seats and failures count as rows
 and show no number, so the numbers skip over them. The grey number
 after it counts the rows from the selected one: type it, then j or k.
 .TP
-.BR "g, G"
-Go to the first or last row. Use 10G or 10gg for the row numbered (10).
+.BR "g, Home, G, End"
+Go to the first or last row. On Agents, Runs, Alerts and Notices,
+use 10G or 10gg for row ten.
 .TP
 .BR "H, M, L"
 Go to the top, middle or bottom row on screen.
@@ -610,7 +629,12 @@ jump to the top, middle and bottom of the screen. Right, Left,
 .B l
 and
 .B h
-open and close rows.
+open and close rows. Enter also opens a day, save or session.
+Use ? for Saved chats Help on the tree, in the grid or in the archive.
+While typing a filter or destination, Delete removes one character
+and Ctrl-U clears the text.
+The reviews accept g or Home and G or End for the ends, Ctrl-u and Ctrl-d
+for half a page, and PgUp and PgDn for a page.
 .B r
 on one chat asks on its row and restores it once you press
 .BR y ;
@@ -638,12 +662,10 @@ does the same for the sessions without chats.
 works the states out again and lists the ticked rows for review, and
 .B y
 there restores them; the message afterwards counts the ticked rows alone.
-.BR Esc ,
-.B b
-or
-.B q
+.BR "Esc, b, Delete or q"
 goes back from the review to the grid with its ticks, and from the grid to
 the tree with nothing restored.
+The same keys cancel the layout review or a review of existing sessions.
 .B Space
 pages nowhere on Saved chats, its archive or its reviews; PgUp and PgDn do.
 When every chat under the row is already running the page says so
@@ -678,10 +700,7 @@ On the tree,
 saves now,
 .B ?
 is Help, and
-.BR Esc ,
-.B b
-or
-.B q
+.BR "Esc, b, Delete or q"
 goes back to Agents.
 .PP
 On Saved chats, press
@@ -703,11 +722,9 @@ applies it and
 leaves the filter as it was.
 .B Esc
 on a filtered list clears it, and
-.BR Esc ,
-.B b
-or
-.B q
-goes back to Saved chats. Browsing opens nothing and leaves transcripts
+.BR "Esc, b, Delete or q"
+goes back to Saved chats. In the archive, r and Enter give a reminder
+to use D. Browsing opens nothing and leaves transcripts
 unchanged.
 .PP
 On one chat in a save, Recent transcripts or the archive, press

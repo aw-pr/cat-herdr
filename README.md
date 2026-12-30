@@ -66,7 +66,7 @@ them under every agent. Press `→` for the selected
 chat's live preview below the list. Use `←` to close just the preview, `?` for
 help and `q` to quit.
 
-`cat-herdr --version`, the right-hand end of the heading on Agents and Runs, and
+`cat-herdr --version`, the heading on Agents and Runs, and
 the last line of Help show which build is running: the version and the commit,
 such as `0.4.0 (8caecf7)`. A narrow pane leaves it out of the heading, so look in
 Help. An install from a package index shows the version alone, as does any copy
@@ -100,23 +100,28 @@ MANPATH="$(uv tool dir)/cat-herdr/share/man:${MANPATH-}" man cat-herdr
 ## Controls
 
 With no arguments, `cat-herdr` opens the dashboard in a terminal, or prints a
-plain table when piped. Press `?` on any page for the keys that page answers.
+plain table when piped. Press `?` on a list, a full card or seat activity for its keys.
 The tables below list the same keys. On Agents and Runs the main keys sit right
 under the list, under the Autometta section when it shows, with the selected
 row's detail and the live preview below them. Messages show on the pane's last
-line.
+line. From 120 columns, the selected row also shows as many of its actions
+as fit beside the text. A question on the row takes their place.
 
 ### Move
 
 | Key | Action |
 | --- | --- |
 | `↑` `k`, `↓` `j` | Move the selection without opening the preview. Press `→` or `l` to open it. |
-| `3j`, `3↓` | Type a count before a move to repeat it, as in vim. Works in every list, in Help and in a full card. |
-| `g`, `G` | First or last row. `10G` or `10gg` goes to the row numbered `(10)`; `10j` moves down ten rows. |
+| `3j`, `3↓` | Repeat a move on Agents, Runs, Alerts, Notices and Sessions, in Help, on a full card or in seat activity. |
+| `g` or `Home`, `G` or `End` | First or last row. On Agents, Runs, Alerts and Notices, `10G` or `10gg` goes to row ten. |
 | `H`, `M`, `L` | Top, middle or bottom row on screen. |
 | `Ctrl-u`, `Ctrl-d` | Half a screen up or down. |
 | `PgUp`, `PgDn` | A whole screen up or down. |
 | Click | Select a row. On Agents and on a card a click only selects; elsewhere it acts as `Enter` does. A click on a view name in the top line opens that view. |
+
+The jumps work on Agents, Runs, Alerts, Notices, the agent picker and the
+Saved chats tree, grid and archive. Sessions uses only up and down with
+optional counts.
 
 Working chats and chats waiting for input keep priority. Idle chats show
 the most recently active first, with child chats under their parents.
@@ -151,7 +156,7 @@ could be established.
 
 Cat Herdr itself must be in a tmux pane, not a popup. If another pane of the window already shows the chat's session, both stay and mirror each other, and the message says which pane.
 
-**Open several agents together.** On Agents, press `Shift+N` then `Enter` for all live tmux agents. To pick a few, press `a` to clear the list, move with the arrows or `j` and `k`, and press Space to mark each one. Enter opens the selection. Esc cancels.
+**Open several agents together.** On Agents, press `Shift+N` then `Enter` for all live tmux agents. To pick a few, press `a` to clear the list, move with the arrows or `j` and `k`, and press Space to mark each one. Enter opens the selection. `Esc`, `b` or `q` cancels.
 
 The picker shows how many tiles and windows will open and which tmux session will hold them. Inside tmux, Cat Herdr keeps the dashboard window and adds up to six tiles per new window. With ten sessions, `Agents 1/2` holds six and `Agents 2/2` holds four. A five-second reminder shows the outer session’s navigation keys.
 
@@ -187,7 +192,7 @@ then `,` for Settings and change **Agents view** or **Runs view** under
 `~/.local/state/cat-herdr/list-view.json`.
 
 The selected row says, dimmed, what `Enter` does there: `↵ jump`, `↵ tmux`,
-`↵ cards`, `↵ fold` or `↵ open`.
+`↵ cards`, `↵ fold`, `↵ open card`, `↵ activity` or `↵ inspect failure`.
 
 ### Follow chat activity
 
@@ -270,7 +275,7 @@ Press `s` on the Agents page to open Saved chats. The tree groups saves by day (
 
 For sessions without chats, use `[restore.sessions]` to mark an exact name or a prefix such as `"preview-*"` as `skipped by settings` or `rebuilt by settings`. An exact name wins, then the longest matching prefix. With no name match, `restore.skip_folders` marks a session for skipping if every pane is in or under a listed folder. A rebuild command comes only from your settings, never from a save. `cat-herdr restore --all` and the sessions you tick in the grid of `r` or `a` on Saved chats follow these rules. `R`, `cat-herdr restore` and `cat-herdr restore --layout` do not. See the [worked example](docs/ai-configuration.md#session-restore-rules).
 
-The newest day and its newest save start open with that save selected. Up and Down, or `k` and `j`, move. `H`, `M` and `L` jump to the top, middle and bottom of the screen. Right, `l` or `Enter` opens a row. Left or `h` closes it or goes to the row it sits under. `r` restores chats under the selection: on one chat it asks on the row, and `Enter` on a chat does the same; on a save, a session or `Recent transcripts` once it is open, it opens the grid described below. Space pages nowhere on Saved chats, its archive or its reviews; `PgUp` and `PgDn` do. When every chat under the row is already running the page says `1 chat is already running` or `All N chats are already running`, and when nothing else can open it says `Nothing to restore here`. `S` saves now. `?` is Help and `Esc`, `b` or `q` goes back to Agents.
+The newest day and its newest save start open with that save selected. Up and Down, or `k` and `j`, move. `H`, `M` and `L` jump to the top, middle and bottom of the screen. Right, `l` or `Enter` opens a row. Left or `h` closes it or goes to the row it sits under. `r` restores chats under the selection: on one chat it asks on the row, and `Enter` on a chat does the same; on a save, a session or `Recent transcripts` once it is open, it opens the grid described below. Space pages nowhere on Saved chats, its archive or its reviews; `PgUp` and `PgDn` do. When every chat under the row is already running the page says `1 chat is already running` or `All N chats are already running`, and when nothing else can open it says `Nothing to restore here`. `S` saves now. `?` is Help and `Esc`, `b`, `Del` or `q` goes back to Agents.
 
 To rebuild a whole session, select its heading in a save and press **`R`**. Review the windows, chat resumes and shell folders. Press `Esc` to cancel or `y` to recheck that exact save and create the detached session with its saved splits. A missing or changed save stops the restore. Its chats must be stopped. When a session of that name is in tmux, the review asks `work exists · Enter replace · n new name · Esc cancel` instead: Enter replaces the session as `cat-herdr restore --layout work --if-exists replace` does, `n` restores the saved session under a numbered new name and leaves the old one, and `y` does nothing. A busy session is never replaced, so its prompt is `work is running vim · n new name · Esc cancel`. For a configured launcher, use `r` on the individual chat. A pane that showed another tmux session gets a client attached to that session again, and the pane that ran the Cat Herdr dashboard runs it again. Other panes open shells, even if you configured programs under `[restore.programs]`. When a pane that showed a session has to open a shell instead, the review says why and the message afterwards ends with the count, such as `· 1 not attached`.
 
@@ -280,7 +285,7 @@ To restore a **whole save** from the page, select it, or any session, chat or sh
 
 `r` on a save opens a **grid** of its chats and of its sessions without chats, so that you can choose what to restore. The title is `Restore · ` with the day and the save. There is one row for each saved chat, the last used first, under the column names `Name`, `Last used`, `Created`, `Provider`, `Folder` and `State`, after a tick box: `[x]` ticked, `[ ]` clear. `Last used` is the age of the last message, such as `2h ago`, and `Created` is the local date of the first dated line of the transcript; the transcript file's own modification time is never used. Transcripts are read in the background, so a cell not read yet shows `…`, and `-` stands for a time the transcript does not give; those chats come last among the chats. When the window is too narrow for every column, `Folder` goes first, then `Created`.
 
-On a save, every chat in the `open` state starts ticked. `r` on a session under a save opens the same grid with only that session's chats ticked, and `r` on `Recent transcripts` once it is open, or on a session under it, opens the grid of the chats listed there by the same rule. `r` or `Enter` on one chat has no grid and asks `Restore 1 chat? y yes · Esc no` on its row. In the grid, Space ticks or clears the selected row and does not move; the arrows, `k`, `j` and the jump keys of the tree move. A chat that is not `open`, the second copy of a chat saved twice included, is dimmed, has no box and cannot be ticked, and the line that counts the ticked chats, as in `3 chats ticked`, says why. `a` ticks every chat that can be ticked, or clears them when all are ticked, and `s` does the same for the sessions without chats. `Enter` works the states out again and lists only the ticked rows for review under a question such as `Restore 3 chats? y yes · Esc back`; a ticked row that can no longer be restored loses its tick, and with nothing ticked the page asks you to tick a row. Nothing opens until you press `y` there. `Esc`, `b` or `q` goes back from the review to the grid with its ticks, and from the grid to the tree with `Restore cancelled`. The message afterwards counts the ticked rows alone, as in `Opened 3 chats`.
+On a save, every chat in the `open` state starts ticked. `r` on a session under a save opens the same grid with only that session's chats ticked, and `r` on `Recent transcripts` once it is open, or on a session under it, opens the grid of the chats listed there by the same rule. `r` or `Enter` on one chat has no grid and asks `Restore 1 chat? y yes · Esc no` on its row. In the grid, Space ticks or clears the selected row and does not move; the arrows, `k`, `j` and the jump keys of the tree move. A chat that is not `open`, the second copy of a chat saved twice included, is dimmed, has no box and cannot be ticked, and the line that counts the ticked chats, as in `3 chats ticked`, says why. `a` ticks every chat that can be ticked, or clears them when all are ticked, and `s` does the same for the sessions without chats. `Enter` works the states out again and lists only the ticked rows for review under a question such as `Restore 3 chats? y yes · Esc back`; a ticked row that can no longer be restored loses its tick, and with nothing ticked the page asks you to tick a row. Nothing opens until you press `y` there. `Esc`, `b`, `Del` or `q` goes back from the review to the grid with its ticks, and from the grid to the tree with `Restore cancelled`. The message afterwards counts the ticked rows alone, as in `Opened 3 chats`.
 
 After the chats the grid has a row for each saved tmux session **without chats**, in save order. Its `Provider` is `session`, its `Folder` is that of its first saved pane, and it has no times. The count line then covers both kinds, as in `2 chats · 1 session ticked`. From `r` these rows start clear; `r` on such a session's own row ticks that one alone. Their states are:
 
@@ -306,7 +311,7 @@ When the save is stale or missing, `cat-herdr restore --from-disk` rebuilds the 
 
 To find an older chat, press `A` on Saved chats. The archive lists every interactive Claude Code and Codex chat still kept in transcripts, with no limit of age or number, by the rules of `Recent transcripts`: chats already running, with a missing folder or not started from the command line are left out. It is a list of its own, newest message first, and it scrolls. Each row gives the time of the chat's last message as `YYYY-MM-DD HH:MM UTC`, the provider, the chat's title or else the first prompt typed, and its folder. A chat with no dated message shows its transcript file's modification time, marked `mtime`. Under the list are the selected chat's provider, session id, folder and first prompt.
 
-In the archive, `/` opens a filter. Type any text; `Enter` applies it and `Esc` leaves the filter as it was. The filter keeps the chats whose name or title, folder or first prompt holds the text as typed, in either case, and it looks through every chat before the screen shows any. `Esc` on a filtered list clears the filter, and `Esc`, `b` or `q` goes back to Saved chats. Browsing and filtering open nothing. Transcripts are never changed or indexed. `Recent transcripts` and `cat-herdr restore --from-disk` keep their 7 days and 30 chats.
+In the archive, `/` opens a filter. Type any text; `Enter` applies it and `Esc` leaves the filter as it was. The filter keeps the chats whose name or title, folder or first prompt holds the text as typed, in either case, and it looks through every chat before the screen shows any. `Esc` on a filtered list clears the filter, and `Esc`, `b`, `Del` or `q` goes back to Saved chats. Browsing and filtering open nothing. Transcripts are never changed or indexed. `Recent transcripts` and `cat-herdr restore --from-disk` keep their 7 days and 30 chats.
 
 To choose where **one chat** reopens, select it in a save, `Recent transcripts` or the `A` archive and press **`D`**. Type a tmux session name of 1 to 64 ASCII letters, digits, underscores or hyphens, starting with a letter or digit. Press `Enter` to check the provider, chat ID and destination. A free name creates a new session. An exact match opens a new window in that session. Press `y` to recheck and open just that chat, or `Esc` to cancel at either step.
 
@@ -322,8 +327,11 @@ For a new session, `via KEY` identifies the configured launcher marked on that s
 | `A` | On Saved chats, open the archive of every chat kept in transcripts. `/` filters it, `Esc` goes back. |
 | `B` | On Saved chats, select and open the save from before the restart. Again for the next older one. |
 | `D` | Choose a destination for one chat. `Enter` previews, `y` opens, `Esc` cancels. |
-| `?` | On Saved chats, open Help. |
-| `Esc` | On Saved chats, go back to Agents. |
+| `Enter`, `→`, `l` | Open a day, save or session. On a chat, `Enter` asks to restore it. In the archive, `Enter` and `r` remind you to use `D`. |
+| `←`, `h` | Close a row or select its parent. |
+| `Del`, `Ctrl-U` while typing | Delete one character or clear the filter or destination text. |
+| `?` | Open Saved chats Help from the tree, grid or archive. |
+| `Esc`, `b`, `Del`, `q` | Go back one level from the tree, grid, review or archive. In the archive, `Esc` clears an active filter first. These keys cancel a layout or existing-session review. |
 
 Square brackets mark optional parts. Use the exact saved session name for
 `NAME`. For `[name...]`, give any chat or session names to match, separated
@@ -388,7 +396,9 @@ nvim = ["/usr/bin/nvim", "-S"]
 | `s` | In Help, open Hook Setup for status feeds. |
 | `,` | In Help, open Settings. |
 | `Esc`, `b`, `Backspace`, `Delete` | Close the preview or detail, or go back one level. On Runs, return to the previous page. |
-| `q`, `Ctrl-C` | Quit. |
+| `q` | Quit from Agents, Runs, Alerts, Notices, a full card, seat activity, Sessions or Subscription usage. Elsewhere follow the key line. |
+| `Ctrl-C` | Quit from those pages or Saved chats. |
+| `Esc`, `b`, `Del`, `q` | Leave Help, Hook Setup or Settings. In Settings, `Space` or `Enter` toggles the selection. |
 | tmux prefix then `d` | Detach the tmux view and return to the dashboard. The agent keeps running. |
 
 ### Subscription usage
@@ -396,6 +406,7 @@ nvim = ["/usr/bin/nvim", "-S"]
 | Key | Action |
 | --- | --- |
 | `U` | On Agents and Runs, open subscription usage details when enabled in Settings. |
+| `Esc`, `b`, `Del` | Return to the list. |
 
 The optional header shows Claude and Codex session and weekly usage, with time
 left before each available window resets. Older readings show their age.
@@ -463,9 +474,11 @@ its Help leave them out.
 | `Enter` on a run | Toggle its cards beneath it. `←` or `h` folds the cards onto the run. In the tree, `→` or `l` opens the cards, and `←` on a folded run returns to its repo heading. |
 | `Enter`, `←`, `→` on a Runs repo heading | Enter toggles the repo. Left folds it. Right opens it or selects its first run if already open. |
 | `←` or `h` on a card or seat row | `← fold run` hides the run’s cards and selects its heading. The run keeps going. |
-| `Enter` on a card | Open the full card. Page with `PgUp`, `PgDn`, `Space`, `Ctrl-u`, `Ctrl-d`, `g` and `G`. |
+| `Enter` on a card or seat | Open the full card or seat activity. Scroll with `↑` `k`, `↓` `j`, `PgUp`, `PgDn` or `Space` (page down). `Ctrl-u` and `Ctrl-d` move half a page. `g` or `Home` goes to the top, `G` or `End` to the end. |
+| `←`, `h` in a full card or seat activity | Return to the previous page. |
+| `m`, `r`, `a`, `o` | From a full card or seat activity, open Sessions, Runs, Alerts or Notices. `m` also works on Runs, Alerts and Notices. |
 | `v` on a card | Open the card read-only in nvim or vim, when either is installed. |
-| `Enter`, `→` on a halt or alert | Show its detail below the list. `PgUp` and `PgDn` scroll it. `Esc` or `b` closes it and keeps the selection. Failures on Agents lists repo-wide halts from the past 72 hours. Find a card failure in its run's cards on Agents or Runs, or in Alerts. |
+| `Enter`, `→`, `l` on a halt or alert | Show its detail below the list. `PgUp` and `PgDn` scroll it. `Esc` or `b` closes it and keeps the selection. Failures on Agents lists repo-wide halts from the past 72 hours. Find a card failure in its run's cards on Agents or Runs, or in Alerts. |
 
 ![The main list with an Autometta run unfolded into its stage cards](https://raw.githubusercontent.com/aw-pr/cat-herdr/main/assets/screenshots/runs.png)
 

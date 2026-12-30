@@ -1301,16 +1301,22 @@ class DashboardTests(unittest.TestCase):
                     (dict(agents=[chat], runs=[run], alerts=[], failures=[]), [chat, run], 1, "↵ cards"),
                     (dict(agents=[], runs=[run], alerts=[], failures=[], tree=[card]), [run, card], 0, "↵ fold"),
                     (dict(agents=[], runs=[run], alerts=[], failures=[], tree=[card]), [run, card], 1, "↵ open")):
-                with self.subTest(module=pane, hint=hint):
-                    screen = Mock()
-                    screen.getmaxyx.return_value = (14, 80)
-                    hits, _, _ = pane.draw(screen, rows, selected, records, "", "", {}, pages, "agents")
-                    row_y = next(y for y, i in hits.items() if i == selected)
-                    on_row = [call.args[2] for call in screen.addstr.call_args_list if call.args[0] == row_y]
-                    self.assertIn(hint, on_row)
-                    others = [call.args[2] for call in screen.addstr.call_args_list
-                              if call.args[0] != row_y and call.args[0] != 13]
-                    self.assertFalse([text for text in others if text.startswith("↵")], others)
+                for width, viewer in ((80, None), (120, None), (140, "vim")):
+                    with self.subTest(module=pane, hint=hint, width=width), patch.object(pane, "card_viewer", return_value=viewer):
+                        screen = Mock()
+                        screen.getmaxyx.return_value = (14, width)
+                        hits, _, _ = pane.draw(screen, rows, selected, records, "", "", {}, pages, "agents")
+                        row_y = next(y for y, i in hits.items() if i == selected)
+                        on_row = [call.args[2] for call in screen.addstr.call_args_list if call.args[0] == row_y]
+                        if hint == "↵ open" and width >= 120:
+                            self.assertIn("↵ open card", on_row)
+                            self.assertIn("← fold run", on_row)
+                            self.assertEqual("v vim" in on_row, bool(viewer))
+                        else:
+                            self.assertIn(hint, on_row)
+                        others = [call.args[2] for call in screen.addstr.call_args_list
+                                  if call.args[0] != row_y and call.args[0] != 13]
+                        self.assertFalse([text for text in others if text.startswith("↵")], others)
 
     def test_chat_resize_preserves_wide_cell_names_and_restores_observations(self):
         names = ("研究-status-line-cards-cxa", "short-other", "no-model", "lapsed")

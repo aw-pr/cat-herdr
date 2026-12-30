@@ -87,7 +87,7 @@ class SavedLayoutBrowser(unittest.TestCase):
                 self.assertIn("shell  notes  editor  ~", frames[1])
                 self.assertRegex(frames[3], r"› desk +Restore layout\? y yes · Esc no")
                 self.assertIn("Window notes (80x24)", frames[3])
-                self.assertEqual(frames[3].splitlines()[-1], "Other panes open shells")
+                self.assertEqual(frames[3].splitlines()[-1], "Other panes open shells · b Del q cancel · Ctrl-C quit")
                 self.assertIn("Restore cancelled", frames[4])
                 self.assertIn("Restored 1 window in detached session desk", frames[-1])
                 self.build.assert_called_once()
@@ -114,7 +114,7 @@ class SavedLayoutBrowser(unittest.TestCase):
                 self.assertEqual([line.strip() for line in frames[2].splitlines() if home in line], [
                     f"attach work  {home}", f"dashboard  {home}", f"shell  {home} · unsafe session name",
                     f"shell  {home} · session gone missing"])
-                self.assertEqual(frames[2].splitlines()[-1], "Other panes open shells")
+                self.assertEqual(frames[2].splitlines()[-1], "Other panes open shells · b Del q cancel · Ctrl-C quit")
                 self.assertNotIn("exit", frames[2])
                 self.assertIn(message, frames[-1])
                 built = [window.panes[0] for window in self.build.call_args.args[1]]

@@ -195,18 +195,19 @@ SESSION_COLUMNS_HELP = ("Session rows", (
     ("", "The selected session's caption shows when it was last attached, when known."),
 ))
 COUNT_HELP = ("3j  3↓", "a count before a move repeats it, as in vim")
-JUMP_HELP = (("g  G", "first or last row; 5G goes to row five"),
-             ("H M L", "top, middle or bottom row on screen"),
-             ("C-u C-d", "half a screen up or down; PgUp PgDn a whole screen"))
+ENDS_HELP = ("Home End", "first or last row")
+LIST_HELP = ("More keys", (ENDS_HELP, ("?", "this help")))
+SCREEN_JUMPS = (("H M L", "top, middle or bottom row on screen"),
+                ("C-u C-d", "half a screen up or down"),
+                ("PgUp PgDn", "a whole screen up or down"))
+JUMP_HELP = (("g  G", "first or last row. 5G goes to row five"), *SCREEN_JUMPS, ENDS_HELP)
 NUMBERED_JUMP_HELP = ("Move by more than one row", (
     COUNT_HELP,
     ("g  G", "first or last row; 10G or 10gg selects the row numbered (10)"),
     ("", "The number after a name is its row in the list. Cards, seats and failures count as rows "
          "and show no number, so the numbers skip over them."),
     ("", "The grey number after it counts the rows from the selected one: type it, then j or k."),
-    JUMP_HELP[1],
-    ("C-u C-d", "half a screen up or down"),
-    ("PgUp PgDn", "a whole screen up or down"),
+    *SCREEN_JUMPS,
 ))
 FOLD_HELP = ("Fold and unfold", (
     ("-  +", "fold every repo heading and run, or unfold every heading and live run. Finished runs stay folded"),
@@ -274,18 +275,22 @@ SAVE_DETAIL_HELP = ("What a save holds", (
 ))
 SAVED_CHATS_HELP = (
     ("Keys", (
-        ("↑ k  ↓ j", "move the selection; PgUp and PgDn move a screen, g and G go to the ends"),
-        ("H  M  L", "jump to the top, middle or bottom of the screen"),
-        ("→ l  Enter", "open a day, a save or a tmux session; Enter on a chat restores it"),
+        ("↑ k  ↓ j", "move the selection"),
+        ("g  G", "first or last row"),
+        *SCREEN_JUMPS, ENDS_HELP,
+        ("→ l  Enter", "open a day, a save or a tmux session. Enter on a chat asks to restore it"),
         ("← h", "close an open row, or go to the row it sits under"),
-        ("r", "restore the selected chat, tmux session or save: a chat on y, the others in a grid"),
+        ("r", "restore the selected chat, tmux session or save. Confirm one chat with y or choose in the grid"),
         ("D", "choose a destination for one chat"),
-        ("R", "preview the selected session's layout. Press y to rebuild it or Esc to cancel"),
-        ("a", "review a restore of the whole save, all of it ticked; see Restore a whole save"),
+        ("R", "preview a saved session's layout. Press y to rebuild it or Esc to cancel"),
+        ("a", "review a restore of the whole save with everything ticked that can be restored"),
         ("S", "save the chats in tmux now, along with all windows"),
         ("B", "select the save from before the restart; again for the next older one"),
         ("A", "open the archive of every chat kept in transcripts, however old"),
-        ("Esc  b  q", "go back to Agents"),
+        ("Esc b Del q", "go back to Agents"),
+        ("?", "this help for the tree, grid and archive"),
+        ("w  n", "when a chat's session exists, open a new window or restore under a new name"),
+        ("", "While typing a filter or a destination, Del deletes a character and Ctrl-U clears the text."),
     )),
     ("The tree", (
         ("", "Saves cover 7 days, newest first, and the last from before a restart for longer. Each shows "
@@ -325,15 +330,16 @@ SAVED_CHATS_HELP = (
         ("↑ k  ↓ j", "move, with the same jumps as the tree"),
         ("a", "tick every chat that can be ticked, or clear them when all are ticked"),
         ("s", "do the same for the sessions without chats"),
-        ("Enter", "work the states out again and list the ticked rows for review. Nothing opens yet, and a "
+        ("Enter", "review the ticked rows after checking their states again. Nothing opens yet, and a "
                   "ticked row that can no longer be restored loses its tick"),
         ("y", "in the review, open the ticked chats and then rebuild the ticked sessions, starting the programs "
               "under [restore.programs] and the rebuild commands of those sessions. Every question about a session "
               "tmux already has comes first, and the line afterwards counts the ticked rows alone. When the save "
               "or the lines of a session have changed since the review, nothing opens"),
-        ("Esc  b  q", "go back from the review to the grid with its ticks, or from the grid to the tree with "
+        ("Esc b Del q", "go back from the review to the grid with its ticks, or from the grid to the tree with "
                       "nothing restored"),
         ("", "Space pages nowhere on Saved chats, its archive or its reviews. PgUp and PgDn do."),
+        ("", "In a review, b, Del and q also go back or cancel, just like Esc."),
     )),
     ("States of a session row", (
         ("", "open: can be rebuilt, from its layout or by its command under [restore.sessions]"),
@@ -411,7 +417,9 @@ SAVED_CHATS_HELP = (
         ("/", "filter by text in the name or title, the folder or the first prompt, as typed, in either case; "
               "Enter applies it and Esc leaves the filter as it was"),
         ("↑ k  ↓ j", "move, with the same jumps as the tree"),
-        ("Esc", "clear the filter, then go back to Saved chats; b and q go back at once"),
+        ("Esc", "clear the filter, then go back to Saved chats"),
+        ("b Del q", "go back to Saved chats at once"),
+        ("r Enter", "show a reminder to use D for a destination"),
         ("D", "choose where to reopen the selected chat. Browsing and filtering leave transcripts unchanged."),
     )),
     SAVE_DETAIL_HELP,
@@ -419,14 +427,19 @@ SAVED_CHATS_HELP = (
 LIVE_SEAT_HELP = ("", "A live worker, verifier, fixer or referee whose chat was found has a seat row "
                       "under its card: its role, then the chat's age and status. Its detail shows the "
                       "chat's model and latest reply.")
+READ_KEYS = (("↑ k  ↓ j", "scroll a line"), COUNT_HELP,
+             ("PgUp PgDn", "scroll a page up or down"), ("Space", "page down"),
+             ("C-u C-d", "scroll half a page up or down"))
+READ_VIEWS = ("Views", (("← h", "back to the previous page"), ("m", "Manage tmux sessions"),
+                        ("r", "open Runs"), *VIEW_HELP))
 SEAT_ACTIVITY_HELP = (
     ("Read", (
         ("", "The seat's chat, newest last: each reply, and one line per tool call with its file or "
              "command. It rereads the transcript as the seat works and never sends anything to it."),
-        ("↑ k  ↓ j", "scroll a line"), COUNT_HELP,
-        ("PgUp PgDn", "scroll a page; Space also pages down"),
-        ("g  G", "jump to the top or the end; at the end new activity stays in view"),
+        *READ_KEYS,
+        ("g G Home End", "jump to the top or the end. At the end new activity stays in view"),
     )),
+    READ_VIEWS,
     BACK_HELP,
 )
 AGENTS_HELP = (
@@ -486,7 +499,8 @@ AGENTS_HELP = (
         ("", "Right on a halt opens its detail. PgUp and PgDn scroll it."),
         ("v", "open a selected card in nvim or vim, read-only"),
         ("", "A seat row opens its chat's recent activity, read-only; Esc returns to the row."),
-        ("", "The selected row shows its own hint: ↵ jump, ↵ tmux, ↵ cards, ↵ fold, ↵ open or ↵ activity."),
+        ("", "The selected row shows its own hint, such as ↵ jump, ↵ tmux, ↵ cards, ↵ fold, ↵ open card, "
+             "↵ activity or ↵ inspect failure."),
     )),
     REPO_TREE_HELP,
     SAVE_HELP,
@@ -512,6 +526,7 @@ AGENTS_HELP = (
     ("Observed model and effort", MODEL_HELP),
     ("Scrolling", (SCROLL_HELP,)),
     FOLD_HELP,
+    LIST_HELP,
     TMUX_HELP,
 )
 RUNS_HELP = (
@@ -542,7 +557,7 @@ RUNS_HELP = (
              "opens it or selects its first run. Left on a folded run selects its repo heading."),
         ("", "Use Up and Down to reach the run's cards or its orchestrator. A click toggles a run's cards. "
              "A click on a card selects it and shows its detail below the list."),
-        ("", "Look for ↵ cards, ↵ fold, ↵ open or ↵ activity on the selected row."),
+        ("", "Look for ↵ cards, ↵ fold, ↵ open card or ↵ activity on the selected row."),
         LIVE_SEAT_HELP,
         ("", "Enter on a seat row opens its chat's recent activity, read-only; Esc returns to the row."),
     )),
@@ -561,9 +576,10 @@ RUNS_HELP = (
              "of that seat's token estimate spent so far."),
         ("", "A finished run gives its outcome, cards done, finish time, duration, percentage of "
              "estimate and tokens. A narrow row drops duration, then finish time, then cards done."),
-        ("", "The detail below shows the selected run's full figures. — means no spend receipt yet."),
+        ("", "The detail below shows the selected run's full figures. A dash means no spend receipt yet."),
         ("", "Every run and repo heading shows its row number after its name."),
     )),
+    LIST_HELP,
 )
 HELP_TITLES = {"sessions": "Manage Sessions", "saves": "Saved chats", "seat": "Seat activity"}
 PAGE_HELP = {
@@ -583,14 +599,15 @@ PAGE_HELP = {
     ),
     "notices": (
         ("Select", (("↑ k  ↓ j", "select a notice"), COUNT_HELP, *JUMP_HELP)),
-        ("Views", (("o", "back to Agents"), ("r", "Runs"), ("a", "Alerts"))),
+        ("Views", (("o", "back to Agents"), ("r", "Runs"), ("a", "Alerts"), ("m", "Manage tmux sessions"))),
         BACK_HELP,
     ),
     "sessions": (
         ("Select", (("↑ k  ↓ j", "select a session; the preview follows"), COUNT_HELP,)),
         ("Act on the selection", (
             ("Enter", "jump to or attach the session"),
-            ("x", "close the session, after y/n beside its row"),
+            ("x", "close the session after confirmation"),
+            ("y n", "at the question, y closes it and n cancels"),
             ("", "The dashboard's own session is protected."),
         )),
         SESSION_COLUMNS_HELP,
@@ -599,12 +616,11 @@ PAGE_HELP = {
     ),
     "card": (
         ("Read", (
-            ("↑ k  ↓ j", "scroll a line"), COUNT_HELP,
-            ("PgUp PgDn", "scroll a page; Space also pages down"),
-            ("^u  ^d", "scroll half a page"),
-            ("g  G", "jump to the top or the end"),
+            *READ_KEYS,
+            ("g G Home End", "jump to the top or the end"),
             ("v", "open the card in nvim or vim, read-only"),
         )),
+        READ_VIEWS,
         BACK_HELP,
     ),
     "seat": SEAT_ACTIVITY_HELP,
@@ -1460,7 +1476,11 @@ def show_settings(screen, running_settings, list_views=None):
             for y, line in enumerate(status, height - 1 - len(status)):
                 screen.addstr(y, 0, fit(line, room), curses.A_BOLD)
             if height >= 2:
-                screen.addstr(height - 1, 0, fit("Esc back · ↑↓ select · Space or Return toggle", room), curses.A_DIM)
+                keys = fullest_footer(room, "Esc b Del q back · ↑↓ select · Space or Return toggle",
+                                      "Esc b Del q back · ↑↓ · Space/Enter toggle",
+                                      "Esc b Del q back · ↑↓ · Space/Enter",
+                                      "Esc b Del q ↑↓ Space/Enter", "Esc ↑↓ Space/Enter", "Esc ↑↓", "Esc")
+                screen.addstr(height - 1, 0, fit(keys, room), curses.A_DIM)
         screen.refresh()
         pressed = screen.getch()
         if pressed in (*BACK_KEYS, ord("q")):
@@ -1480,6 +1500,15 @@ def show_settings(screen, running_settings, list_views=None):
                 notice = str(error)
             else:
                 notice = "Restart Cat Herdr to apply"
+
+
+def help_footer(room, setup, scroll):
+    suffix = (" · ↑↓ scroll" if room >= 40 else " · ↑↓") if scroll else ""
+    if not setup:
+        return "Esc back · s Hook setup · , Settings" + suffix
+    arrows = " ↑↓" if scroll else ""
+    return fullest_footer(room, "Esc b Del q back" + suffix, "Esc b Del q back" + arrows,
+                          "Esc b Del q" + arrows, "Esc back" + arrows, "Esc")
 
 
 def show_help(screen, page, settings=Settings(), *, autometta_available=False, list_views=None, idle=None):
@@ -1506,11 +1535,10 @@ def show_help(screen, page, settings=Settings(), *, autometta_available=False, l
             title = f"{heading} Help" if setup is None else "Hook Setup"
             screen.addstr(0, 0, fit(title, room), curses.A_BOLD)
             if room >= len(title) + 12:
-                screen.addstr(0, room - 9, "cat-herdr", curses.A_DIM)
+                brand_x = len(title) + 2 if width > ROW_HINT_WIDTH else room - 9
+                screen.addstr(0, brand_x, "cat-herdr", curses.A_DIM)
             if height >= 2:
-                hint = "Esc back · s Hook setup · , Settings" if setup is None else "Esc back"
-                if last:
-                    hint += " · ↑↓ scroll" if room >= 40 else " · ↑↓"
+                hint = help_footer(room, setup is not None, last)
                 screen.addstr(height - 1, 0, fit(hint, room), curses.A_DIM)
             for y, segments in enumerate(rows[offset:offset + capacity], 2):
                 for x, text, style in segments:
@@ -1773,7 +1801,10 @@ def archive_page(screen, chats, idle, help_page, place=None):
                 if y >= height - 2:
                     break
                 chosen = y - 2 + offset == index
-                screen.addstr(y, 0, fit(archive.text(row, chosen, room), room), curses.A_BOLD if chosen else 0)
+                text = fit(archive.text(row, chosen, room), room)
+                screen.addstr(y, 0, text, curses.A_BOLD if chosen else 0)
+                if chosen and typing is None:
+                    paint_row_hints(screen.addstr, y, width, text, "D destination")
             for y, line in enumerate(detail, height - 2 - len(detail)):
                 screen.addstr(y, 0, line, curses.A_DIM)
             # A filter longer than the line shows its end, where the typing is.
@@ -1861,6 +1892,18 @@ def offered_prompt(names):
     return f"{found} · Enter replace · n new name · l leave · Esc cancel"
 
 
+def review_footer(room, message, back, total, offset, capacity, choices=""):
+    scroll = f" · ↑↓ scroll {offset + 1}–{offset + capacity}/{total}" if total > capacity else ""
+    keys = f"b Del q {back} · Ctrl-C quit"
+    arrows = " ↑↓" if scroll else ""
+    action = f"{choices} · " if choices else ""
+    return fullest_footer(room, f"{message} · {keys}{scroll}",
+                          f"{action}{keys}{scroll}", f"{action}{keys}{arrows}",
+                          f"{action}b Del q {back} · ^C quit{arrows}",
+                          f"{action}b Del q ^C{arrows}", f"{choices} b Del q ^C{arrows}".strip(),
+                          choices or "b Del q", choices.split()[0] if choices else "b")
+
+
 def paint_layout_preview(screen, row, lines, offset, capacity, room, prompt=LAYOUT_PROMPT):
     title = f"Saved chats · {row['plan']['history_path'].stem}"
     screen.addstr(0, 0, fit(title, room), curses.A_BOLD)
@@ -1870,9 +1913,7 @@ def paint_layout_preview(screen, row, lines, offset, capacity, room, prompt=LAYO
         screen.addstr(1, 0, prompt, curses.A_BOLD)
     for y, line in enumerate(lines[offset:offset + capacity], 3):
         screen.addstr(y, 0, fit(line, room))
-    hint = "Other panes open shells"
-    if len(lines) > capacity:
-        hint += f" · ↑↓ scroll {offset + 1}–{offset + capacity}/{len(lines)}"
+    hint = review_footer(room, "Other panes open shells", "cancel", len(lines), offset, capacity)
     screen.addstr(capacity + 3, 0, fit(hint, room), curses.A_DIM)
 
 
@@ -1891,9 +1932,9 @@ def paint_review_page(screen, review, offset, capacity, room):
     lines = review["lines"]
     for y, line in enumerate(lines[offset:offset + capacity], 2):
         screen.addstr(y, 0, fit(line, room))
-    hint = f"Nothing changes until {review.get('keys', 'y')}"
-    if len(lines) > capacity:
-        hint += f" · ↑↓ scroll {offset + 1}–{offset + capacity}/{len(lines)}"
+    choices = review.get("keys", "y")
+    hint = review_footer(room, f"Nothing changes until {choices}", "cancel" if review.get("keys") else "back",
+                         len(lines), offset, capacity, "Enter n l" if review.get("keys") else "y yes")
     screen.addstr(capacity + 2, 0, fit(hint, room), curses.A_DIM)
 
 
@@ -2277,9 +2318,13 @@ class RestoreGrid:
                                            self.folders[key], self.states[key])
             closed = bool(self.untickable(key))
             box = "   " if closed else "[x]" if key in self.ticked else "[ ]"
-            start = f"{'›' if y - 2 + offset == index else ' '} {box} "
-            style = curses.A_DIM if closed else curses.A_BOLD if y - 2 + offset == index else 0
-            screen.addstr(y, 0, line(start, *fields), style)
+            chosen = y - 2 + offset == index
+            start = f"{'›' if chosen else ' '} {box} "
+            style = curses.A_DIM if closed else curses.A_BOLD if chosen else 0
+            text = line(start, *fields)
+            screen.addstr(y, 0, text, style)
+            if chosen:
+                paint_row_hints(screen.addstr, y, room + 1, text, "Space tick", "↵ review")
         if height > 2:
             status = printable(self.count() + (f" · {self.note}" if self.note else ""))
             screen.addstr(height - 2, 0, fit(status, room), curses.A_BOLD)
@@ -2327,6 +2372,18 @@ def everything_grid(day, save, pane):
         return None
     return RestoreGrid(f"Restore all · {day['text']} {save['text']}", plan, save["chats"], save["chats"], survey,
                        list(survey.steps), everything=True)
+
+
+def saved_row_hints(row):
+    if row["kind"] == "save":
+        return "r restore", "a all"
+    if row["kind"] == "session" and "history_path" in row["plan"]:
+        return "r restore", "R layout"
+    if row["kind"] == "chat":
+        return "r restore", "D destination"
+    if row["kind"] in ("session", "transcripts") and row.get("plan"):
+        return ("r restore",)
+    return ()
 
 
 def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, help_page, *, pane=None):
@@ -2535,6 +2592,8 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
                     beside_row = True
                 else:
                     screen.addstr(y, 0, fit(text, room), style)
+                    if chosen:
+                        paint_row_hints(screen.addstr, y, width, text, *saved_row_hints(row), prompt=prompt)
             if not beside_row and height > 2:
                 status = [prompt] if prompt else status_lines
                 for y, line in enumerate(status, height - 1 - len(status)):
@@ -2788,7 +2847,7 @@ def session_row(item, chats, now):
         record.get("last_activity"), now)
 
 
-def paint_session_rows(line, items, selected, chats, palette, width, stride, now):
+def paint_session_rows(line, items, selected, chats, palette, width, stride, now, prompt=""):
     rows, records, sources, ages = [], {}, {}, {}
     for i, (_, item) in enumerate(items):
         row, record, sources[i], ages[i] = session_row(item, chats.get(item["name"], ()), now)
@@ -2808,6 +2867,12 @@ def paint_session_rows(line, items, selected, chats, palette, width, stride, now
             range(len(rows)), rows, records, lambda i: name_x, width, {}, lambda i: end,
             lambda i, label: (status_x, age_room, name_room),
             lambda i: session_usage(records[rows[i]["key"]]), ages, uniform=True)
+        if width >= ROW_HINT_WIDTH:
+            # Keep the figures right-aligned against attachment, with one column for all rows.
+            status_end = max((x for x, _ in columns.values()), default=status_x) + label_width
+            figure_width = max((cells(text) + 1 for _, text in figures.values()), default=0)
+            attachment_x = min(attachment_x, status_end + 2 + figure_width)
+            figures = {i: (attachment_x - 1 - cells(text), text) for i, (_, text) in figures.items()}
 
     bold, dim = curses.A_BOLD, curses.A_DIM
     for i, (sid, item) in enumerate(items):
@@ -2838,6 +2903,8 @@ def paint_session_rows(line, items, selected, chats, palette, width, stride, now
         if i in figures:
             line(y, *figures[i], dim)
         line(y, attachment_x, attachment, attachment_ink(item, palette))
+        if sid == selected:
+            paint_row_hints(line, y, width, attachment, "↵ jump", "x close", x=attachment_x, prompt=prompt)
 
 
 def manage_sessions(screen, palette, cctop=True, preselect=None, *, list_views=None, settings=Settings()):
@@ -2889,7 +2956,7 @@ def manage_sessions(screen, palette, cctop=True, preselect=None, *, list_views=N
         shown_ids = [sid for sid, _ in visible]
         if pending and pending[0] in shown_ids:
             capture = RowCapture(1 + shown_ids.index(pending[0]) * stride)
-        paint_session_rows(line, visible, selected, chats, palette, width, stride, now)
+        paint_session_rows(line, visible, selected, chats, palette, width, stride, now, kill_prompt)
         prompt_placed = capture is not None and capture.paint(screen, kill_prompt, max(1, width - 1), bold)
         capture = None
         if not selected:
@@ -3010,9 +3077,13 @@ def choose_agents(screen, rows):
             if show_keys:
                 hint = agent_window_hint(prefix, len(sessions) > AGENTS_PER_WINDOW, room)
                 screen.addstr(height - 3, 0, fit(hint, room), curses.A_DIM)
-            screen.addstr(height - 1, 0, fit(f"{action}  Esc:cancel", room), curses.A_BOLD)
+            short = "Enter" if selected else "Select"
+            keys = fullest_footer(room, f"{action}  Esc b q:cancel", f"{short}  Esc b q:cancel", f"{action}  Esc b q",
+                                  "Enter Esc b q" if selected else "Esc b q", "Enter" if selected else "Esc")
+            screen.addstr(height - 1, 0, fit(keys, room), curses.A_BOLD)
         elif width > 1:
-            screen.addstr(0, 0, fit("Resize or Esc", room))
+            keys = fullest_footer(room, "Resize or Esc b q", "Resize Esc b q", "Esc b q", "Esc")
+            screen.addstr(0, 0, fit(keys, room))
         screen.refresh()
         key = screen.getch()
         if key in (27, ord("q"), ord("b")):
@@ -3321,7 +3392,45 @@ def fit(text, width):
     return text[:prefix_length(text, width - 1)] + "…"
 
 
+ROW_HINT_WIDTH = 120
 ROW_PROMPT_MIN_TEXT = 8
+
+
+def paint_trailing_fields(put, y, width, text_end, edge, figure, segments):
+    """Keep narrow rows right-aligned. On wide rows place the hints after all the data."""
+    if figure:
+        start, text = figure
+        segments = [(text, curses.A_DIM)]
+        span = cells(text)
+    else:
+        span = model_span(segments)
+        start = edge - span
+    if width >= ROW_HINT_WIDTH:
+        start = min(start, text_end + 2)
+        text_end = max(text_end, start + span)
+    else:
+        edge = start
+    for text, style in segments:
+        put(y, start, text, style)
+        start += cells(text) + 2
+    return text_end, edge
+
+
+def paint_row_hints(put, y, width, text, *hints, x=0, edge=None, prompt=""):
+    """Add whole actions after the last field. Return their end only if all fit."""
+    if width < ROW_HINT_WIDTH or prompt:
+        return
+    end = x + cells(printable(text).rstrip())
+    limit = width - 1 if edge is None else edge
+    for hint in hints:
+        if not hint:
+            continue
+        start = end + 2
+        end = start + cells(hint)
+        if end > limit:
+            return
+        put(y, start, hint, curses.A_DIM)
+    return end
 
 
 def paint_row_prompt(screen, y, text, prompt, room, style=0, prompt_style=curses.A_BOLD):
@@ -4782,7 +4891,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
     chat_providers, (agent_figures, chat_models, chat_columns) = chat_fields(
         agents, rows, records, name_start, width, marks, row_end, row_columns, usage_for, ages, selected,
         row_hint("agents", rows[selected], records.get(rows[selected]["key"], {}), pages)
-        if rows and selected_page == "agents" else "")
+        if rows and selected_page == "agents" and width < ROW_HINT_WIDTH else "")
 
     if notice:
         detail_limit = min(detail_limit, height - 2 - end - reserved)
@@ -4852,10 +4961,9 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 put(heading_y, x, label, ink if target == "alerts" and alerts else muted)
                 tabs.update(((heading_y, col), target) for col in range(x, min(width, x + len(label))))
                 x += len(label) + 2
-        # x is two past whatever was drawn last; the last column stays blank.
         build_x = width - 1 - len(build)
         if build and build_x >= x:
-            put(heading_y, build_x, build, muted)
+            put(heading_y, x if width > ROW_HINT_WIDTH else build_x, build, muted)
     if not rows:
         put(first, 0, empty, muted)
     y = first
@@ -4895,7 +5003,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             put(y, 2, caption, ink, limit=room)
             if name and 2 + cells(caption) <= room:
                 paint_hop(put, y, 2 + cells(caption), row, muted)
-            if i == selected:
+            if i == selected and width >= ROW_HINT_WIDTH:
+                toggle = "↵ expand" if row["folded"] else "↵ fold"
+                paint_row_hints(put, y, width, caption, toggle, *repo_arrows(row, runs_tree), x=2, edge=right_edge)
+            elif i == selected:
                 arrows = hint_line(*repo_arrows(row, runs_tree))
                 if cells(caption) + 2 + cells(arrows) <= room:
                     put(y, 4 + cells(caption), arrows, muted)
@@ -4904,7 +5015,10 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         if section == "failures":
             put(y, 0, "›" if i == selected else " ", ink)
             label_room = room if i in marks else width - 2
-            put(y, 2, alert_label(row, main_width=label_room), palette.get(curses.COLOR_RED, 0), limit=label_room)
+            title = alert_label(row, main_width=label_room)
+            put(y, 2, title, palette.get(curses.COLOR_RED, 0), limit=label_room)
+            if i == selected and failure_scroll is None:
+                paint_row_hints(put, y, width, title, "↵ inspect failure", x=2, edge=right_edge)
             y += 1
             continue
         if in_card_table:
@@ -4917,13 +5031,14 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 paint_orchestrator_row(put, y, card_x, row, list_age(stamp, now), room, shared_layout, style | emphasis)
             elif section == "seats":
                 paint_seat_row(put, y, card_x, row, records.get(row["key"], {}), now, room, shared_layout,
-                               palette, emphasis, "↵ activity" if i == selected else "")
+                               palette, emphasis, "↵ activity" if i == selected else "", width=width)
             elif row.get("run") is None and 0 <= y < height and room > 3:
                 card_room = room - int(y == height - 1)
                 card_columns = (edge_card_columns(shared_layout, card_room, row, row.get("live"))
                                 if card_room < card_width else shared_layout)
                 paint_card_row(screen, y, card_x, row, " ", card_room, row.get("live"),
-                               card_columns, palette, emphasis, "↵ open" if i == selected else "")
+                               card_columns, palette, emphasis, "↵ open" if i == selected else "",
+                               width=width, viewer=i == selected and card_viewer())
             y = faint_rules(i, y + 1)
             continue
         record = records.get(row["key"], {})
@@ -4984,15 +5099,15 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
                 for figure in figures:
                     figure_x = right_edge - len(figure)
                     if figure_x > figure_min:
-                        put(y, figure_x, figure, muted)
-                        fields_edge = right_edge = figure_x
+                        run_segments = [(figure, muted)]
+                        fields_edge = figure_x
                         occupied = max(occupied, figure_min - label_x + 1)
                         break
                 note = finished_note(record, fields_edge - label_x - note_offset - 2)
                 if note:
                     occupied = note_offset + len(note)
             hint = row_hint(section, row, record, pages) if chosen else ""
-            if hint and label_x + occupied + len(hint) + 3 < fields_edge:
+            if width < ROW_HINT_WIDTH and hint and label_x + occupied + len(hint) + 3 < fields_edge:
                 occupied += len(hint) + 2
             # Use spare cells only after choosing the existing status, figures and model fields.
             last_status_x = max(label_x, fields_edge - occupied - 2)
@@ -5007,7 +5122,7 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
         hide_figure = hide_label = hide_model = hide_age = overlay = False
         if label_x is not None:
             label_x, age_x = chat_columns.get(i, (label_x, label_x - age_width))
-            if hint and section == "agents":
+            if hint and section == "agents" and width < ROW_HINT_WIDTH:
                 spot = chat_hint_spot(hint, label_x, label, age_x if age_width and i in ages else None, right_edge,
                                       agent_figures[i][0] if i in agent_figures else None,
                                       chat_models[i][0] if i in chat_models else None)
@@ -5025,19 +5140,13 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             if not hide_label:
                 put(y, label_x, label, state_ink)
         text_end = label_x + len(label) if label_x is not None else 0
-        if i in agent_figures and not hide_figure:
-            figure_x, figure = agent_figures[i]
-            put(y, figure_x, figure, muted)
-            right_edge = figure_x
-        elif run_segments:
-            x = right_edge = right_edge - model_span(run_segments)
-            for text, style in run_segments:
-                put(y, x, text, style)
-                x += sum(map(cell_width, text)) + 2
-        elif note:
+        if note:
             note_x = label_x + note_offset
             put(y, note_x, note, muted)
             text_end = note_x + len(note)
+        figure = None if hide_figure else agent_figures.get(i)
+        if figure or run_segments:
+            text_end, right_edge = paint_trailing_fields(put, y, width, text_end, right_edge, figure, run_segments)
         if provider:
             source = record.get("source") or ""
             put(y, provider_x, provider, palette.get(("provider", source), muted))
@@ -5059,9 +5168,14 @@ def draw(screen, rows, selected, records, message, empty, palette, pages, page, 
             put(y, tag_x, tag.rstrip(), name_ink | (ink if chosen else 0))
             paint_hop(put, y, tag_x + len(tag), row, muted)
         # Say what Enter does in the room after the row's own text, never over a figure.
-        if hint and section == "agents" and label_x is None:
-            overlay = True
-        if overlay:
+        if width >= ROW_HINT_WIDTH and chosen and label_x is not None:
+            if a_run:
+                paint_row_hints(put, y, width, "", hint, x=text_end, edge=right_edge)
+            elif section == "agents":
+                arrows = chat_arrows(can_preview, preview_open, hint_view, repo_view)
+                paint_chat_hints(put, y, width, text_end, right_edge, row, record, pages,
+                                 arrows, chat_hint, row_prompt)
+        elif overlay or (hint and section == "agents" and label_x is None):
             # Nothing gives enough room, so the hint covers the end of the row.
             hint_x = max(row_name_x + 1, right_edge - len(hint))
             put(y, hint_x - 1, " " + hint, muted)
@@ -5362,7 +5476,7 @@ def card_row_text(card, marker, width, live=None, layout=None):
     return line.rstrip()
 
 
-def paint_card_row(screen, y, x, card, marker, room, live, layout, palette, emphasis, hint=""):
+def paint_card_row(screen, y, x, card, marker, room, live, layout, palette, emphasis, hint="", *, width=0, viewer=False):
     """One card row at (y, x), as it hangs under its run on the main list and the Runs page."""
     cells = card_cells(card, live)
     _, symbol, colour = card_status(card, live)
@@ -5389,7 +5503,10 @@ def paint_card_row(screen, y, x, card, marker, room, live, layout, palette, emph
                 screen.addstr(y, end - sum(map(cell_width, cells[column])), before, curses.A_DIM | emphasis)
             if after:
                 screen.addstr(y, end - len(after), after, curses.A_DIM | emphasis)
-    if hint:
+    if hint and width >= ROW_HINT_WIDTH:
+        paint_row_hints(screen.addstr, y, width, text, "↵ open card", "v vim" if viewer else "", "← fold run",
+                        x=x, edge=x + room)
+    elif hint:
         hint_x = sum(map(cell_width, text)) + 2
         if hint_x + len(hint) <= room:
             screen.addstr(y, x + hint_x, hint, curses.A_DIM)
@@ -5408,6 +5525,8 @@ def paint_orchestrator_row(put, y, x, row, age, room, layout, style):
     _, status_x, _ = layout[1]
     suffix_x = max(stage_x, room - len(suffix))
     role_x = min(status_x, max(stage_x, suffix_x - len(role) - 1))
+    if x + room >= ROW_HINT_WIDTH - 1:
+        suffix_x = min(suffix_x, role_x + len(role) + 2)
     name_room = min(stage_width, role_x - stage_x - 1)
 
     put(y, x + 2, symbol, style)
@@ -5454,6 +5573,18 @@ def repo_arrows(row, runs_tree):
     if row["folded"]:
         return ("→ expand",)
     return "← fold", "→ first run" if runs_tree else "→ first chat"
+
+
+def paint_chat_hints(put, y, width, text_end, edge, row, record, pages, arrows, chat_hint, prompt):
+    attached = bool(row.get("tmux"))
+    pane = ("n popup" if pages.get("split_agents") else "[n]ew") if attached else ""
+    end = paint_row_hints(put, y, width, "", enter_hint("agents", row, record, pages), pane,
+                          "[c]hat" if chat_hint else "", "z:zoom" if attached else "", arrows[0],
+                          "m manage" if attached else "", x=text_end, edge=edge, prompt=prompt)
+    if end is not None:
+        numbered_hint = numbered_pane_hint(row, end, edge)
+        if numbered_hint:
+            put(y, *numbered_hint, curses.A_DIM)
 
 
 def chat_actions(name_end, first_field, enter_end, right_edge, pages, arrows, attached, *, show_chat=False):
@@ -5738,7 +5869,7 @@ def seat_card_key(key):
     return key[1] if isinstance(key, tuple) and len(key) == 3 and key[0] == "seat" else None
 
 
-def paint_seat_row(put, y, x, row, record, now, room, layout, palette, emphasis, hint=""):
+def paint_seat_row(put, y, x, row, record, now, room, layout, palette, emphasis, hint="", *, width=0):
     """A live seat beneath its card: its role, then its chat's provider, age and status while they fit."""
     label, _, colour = STATES.get(row["role"], UNKNOWN)
     status, _, status_colour = STATES.get(row["status"], UNKNOWN)
@@ -5746,16 +5877,20 @@ def paint_seat_row(put, y, x, row, record, now, room, layout, palette, emphasis,
     segments = [("└ " + label, palette.get(colour, 0) | emphasis),
                 (PROVIDERS.get(source, source), palette.get(("provider", source), curses.A_DIM)),
                 (list_age(record.get("last_activity"), now), curses.A_DIM),
-                (status, palette.get(status_colour, 0)), (hint, curses.A_DIM)]
+                (status, palette.get(status_colour, 0))]
+    if width < ROW_HINT_WIDTH:
+        segments.append((hint, curses.A_DIM))
     seat_x = (layout[0][1] if layout else CARD_INDENT) + 2
     for text, style in segments:
         if not text:
             continue
-        width = sum(map(cell_width, text))
-        if seat_x + width > room:
-            break
+        size = cells(text)
+        if seat_x + size > room:
+            return
         put(y, x + seat_x, text, style)
-        seat_x += width + 2
+        seat_x += size + 2
+    if hint:
+        paint_row_hints(put, y, width, "", hint, "← fold run", x=x + seat_x - 2, edge=x + room)
 
 
 def seat_detail_lines(row, record, width, limit, palette):
@@ -6460,7 +6595,11 @@ def show_subscription_usage(screen, usage):
             for y, line in enumerate(lines[offset:offset + capacity], start=1):
                 screen.addstr(y, 0, line)
             if height >= 2:
-                footer = "Esc back · q quit" + (" · ↑↓ scroll" if last else "")
+                scroll = " · ↑↓ scroll" if last else ""
+                footer = fullest_footer(room, "Esc b Del back · q Ctrl-C quit" + scroll,
+                                        "Esc b Del back q ^C quit" + (" ↑↓scroll" if last else ""),
+                                        "Esc b Del q ^C quit" + (" ↑↓" if last else ""),
+                                        "Esc b Del q ^C" + (" ↑↓" if last else ""), "Esc q ^C", "Esc q", "Esc")
                 screen.addstr(height - 1, 0, fit(footer, room), curses.A_DIM)
         screen.refresh()
         screen.timeout(250 if usage.refreshing else 1000)
@@ -6535,6 +6674,8 @@ def draw_alerts(screen, alerts, selected, palette, message, *, failure_scroll=No
             if row["kind"] in FAILURE_KINDS:
                 style |= palette.get(curses.COLOR_RED, 0)
             put(1 + i - start, 0, text, style)
+            if i == selected and failure_scroll is None:
+                paint_row_hints(put, 1 + i - start, width, text, "↵ detail")
             hits[1 + i - start] = i
         y = 2 + min(capacity, len(alerts))
         if failure_scroll is not None:

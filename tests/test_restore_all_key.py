@@ -95,12 +95,14 @@ class RestoreAllKey(unittest.TestCase):
         self.assertIn("skipped", self.row(frames[1], "viewer-web"))
         self.assertNotIn("[", self.row(frames[1], "viewer-web"))
         for name in ("desk", "notes", "build"):
-            self.assertRegex(self.row(frames[1], name), r"\[x\].* open$")
+            row = self.row(frames[1], name)
+            suffix = "  Space tick  ↵ review" if row.startswith("›") else ""
+            self.assertRegex(row, rf"\[x\].* open{suffix}$")
         review = frames[2].splitlines()
         self.assertRegex(review[0], r"^Restore all · \S.* \d\d:\d\d  manual  0 chats$")
         self.assertEqual(review[1], "Restore 3 sessions? y yes · Esc back")
         self.assertEqual(review[2:2 + len(expected)], expected)
-        self.assertEqual(review[2 + len(expected):], ["Nothing changes until y"])
+        self.assertEqual(review[2 + len(expected):], ["Nothing changes until y · b Del q back · Ctrl-C quit"])
         self.assertIn("Restore cancelled", frames[-1])
         self.restore.assert_not_called()
 
@@ -137,7 +139,7 @@ class RestoreAllKey(unittest.TestCase):
         self.assertIn("Restore cancelled", frames.pop())
         self.assertIn("0 chats · 30 sessions ticked", frames.pop())
         hints = [frame.splitlines()[-1] for frame in frames[2:]]
-        self.assertEqual(hints, [f"Nothing changes until y · ↑↓ scroll {first}–{first + 8}/30"
+        self.assertEqual(hints, [f"Nothing changes until y · b Del q back · Ctrl-C quit · ↑↓ scroll {first}–{first + 8}/30"
                                  for first in (1, 2, 3, 22, 21, 1, 1, 5, 1)])
         self.assertEqual(frames[5].splitlines()[2], "Session s21 · command /bin/sh")
         self.assertEqual(frames[5].splitlines()[-2], "Session s29 · command /bin/sh")
