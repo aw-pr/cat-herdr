@@ -21,7 +21,7 @@ from cat_herdr import saved
 
 A, B, C = (f"{letter}0000000-1111-4111-8111-{letter * 12}" for letter in "abc")
 ELSEWHERE = "elsewhere:9"
-USAGE_END = " [--programs] | --all [--from N] [-n|--dry-run]"
+USAGE_END = " [--programs] [--if-exists replace|rename|leave] | --all [--from N] [-n|--dry-run]"
 
 
 class RestoreAllOptions(unittest.TestCase):
@@ -137,11 +137,25 @@ class RestoreAllTests(unittest.TestCase):
         self.assertFalse(self.unrestored())
         self.assertFalse((self.home / "tripped").exists())
 
+    def hold_a_shell_in_front(self, target):
+        """Stand in for ps, which some hosts refuse: the one pane's own shell is in front of its terminal."""
+        (found,) = self.panes(target, "pane_pid", "pane_tty")
+        pid, terminal = found.split("|")
+        row = f"{pid} {pid} {pid} {terminal.removeprefix('/dev/')} {'sh':<{len(saved.PS_COLUMNS)}} 1 sh\n"
+        real = saved.output
+
+        def output(*words, **options):
+            return row if words[:2] == ("ps", "-axo") else real(*words, **options)
+
+        self.enterContext(patch.object(saved, "output", output))
+
     def test_an_existing_session_with_a_stopped_chat_is_left_alone_and_counts_as_restored(self):
         self.tm("new-session", "-d", "-s", "desk", "-n", "theirs", "-c", str(self.home))
         before = self.panes("=desk", "session_id", "window_name", "pane_id")
+        self.hold_a_shell_in_front("=desk")
+        # With saved windows the session is one a replace or a rename could take, and its line says so.
         cases = (([self.saved_chat("first", "desk", A)], [self.saved_window("desk", "one", self.shell, self.chat_pane(A), self.shell)],
-                  "1 chat not running"),
+                  "1 chat not running \u00b7 can be replaced or restored as desk-2"),
                  ([self.saved_chat("first", "desk", A), self.saved_chat("second", "desk", B)], [], "2 chats not running"))
         for chats, windows, stopped in cases:
             with self.subTest(stopped=stopped):

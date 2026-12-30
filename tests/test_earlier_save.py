@@ -26,7 +26,7 @@ LIVE = f"{SOCKET}:{SERVER}"
 ELSEWHERE, OLDER = "elsewhere:9", "older:3"
 LAYOUT = '{"V":2,"L":{"t":"p","w":80,"h":24,"x":0,"y":0,"a":true,"i":0,"I":"%3"}}'
 USAGE = ("usage: cat-herdr restore [-n] [--from N] [name...] | --from-disk [--pick N,...]"
-         " | --layout NAME [--from N] [-n|--dry-run] [--programs]"
+         " | --layout NAME [--from N] [-n|--dry-run] [--programs] [--if-exists replace|rename|leave]"
          " | --all [--from N] [-n|--dry-run]\n")
 NOTICE = "Save from before the restart"
 

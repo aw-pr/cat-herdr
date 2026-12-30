@@ -304,7 +304,8 @@ SAVED_CHATS_HELP = (
         ("dropped", "an earlier chat of the same save has the same provider and chat id, so only that one opens; "
                     "the row ends with same chat as and its name"),
         ("", "States are worked out when the page opens and again before a restore. Nothing already "
-             "in tmux is typed into, restarted or closed."),
+             "in tmux is typed into or restarted, and a session is closed only when you answer that the "
+             "saved one is to replace it."),
     )),
     ("Choose a destination", (
         ("", "Press D on one chat in a save, Recent transcripts or the archive. Type a tmux session name "
@@ -324,7 +325,15 @@ SAVED_CHATS_HELP = (
              "a listed folder or below one. These labels do not change what r or R does; a follows them."),
         ("", "R checks the same save again before creating a detached session. Chats resume once. "
              "Other panes open shells in their saved folders. Recorded programs never run here. "
-             "The name must be free and the chats stopped. For a configured launcher, use r on the chat."),
+             "The chats must be stopped. For a configured launcher, use r on the chat."),
+        ("", "When a session of that name is in tmux, the review of R asks NAME exists. Enter replaces it: "
+             "the saved session is built beside it, every tmux client that shows the old one is moved "
+             "over, and the old one is then closed. n restores the saved session under a new name such "
+             "as NAME-2 and leaves the old one. Esc cancels, and y does nothing there."),
+        ("", "A busy session is never replaced, and the review says NAME is running and the program. "
+             "Busy means a pane has a program in front other than its own shell, a nested tmux client "
+             "or the dashboard: an editor, a script, a chat, or something that cannot be read. A program "
+             "left in the background of a waiting shell is not seen, so replacing a session ends it."),
         ("", "With R and a, a pane that showed another tmux session gets a client attached to it again, and "
              "the pane that ran the dashboard runs it again. When either ends the pane becomes a login shell. "
              "Editors and other programs still need [restore.programs]."),
@@ -340,6 +349,11 @@ SAVED_CHATS_HELP = (
               "Layouts are rebuilt with their chats, sessions follow [restore.sessions] and skip_folders, "
               "and the programs listed under [restore.programs] start in their saved folders. r and R never "
               "start them. When the review would now read differently nothing is built; press a again."),
+        ("", "A session in tmux is offered when it differs from the saved one, is not busy and no setting "
+             "or launcher governs it: its line ends can be replaced or restored as NAME-2. The prompt then "
+             "asks once about all of them, and y does nothing. Enter replaces them as R does, n restores "
+             "them under new names and l leaves them; each also restores the rest. A session that is back "
+             "already says exists, and a busy one says running and the program. Both are left alone."),
         ("", "The line after it counts the sessions restored, skipped and failed. A session fails when its "
              "folder is gone, a chat in it cannot resume, a program or rebuild command will not start, or "
              "tmux refuses it. A session made for it is removed again. Press a again to review what is left; "
@@ -1566,6 +1580,7 @@ SAVED_CHATS_DESTINATION_KEYS = "r restore · a all · S save · R layout · A ar
 SAVED_CHATS_WIDE_KEYS = SAVED_CHATS_DESTINATION_KEYS + " · ↑↓ move · →← open, close"
 LAYOUT_PROMPT = "Restore layout? y yes · Esc no"
 RESTORE_ALL_PROMPT = "Restore all? y yes · Esc no"
+ENTER_KEYS = (curses.KEY_ENTER, 10, 13)
 RESTORE_ALL_SELECT = "Select a save to restore all of it"
 RESTORE_ALL_CHANGED = "Settings changed · press a to review again"
 RESTORE_ALL_FAILURES = (saved.LayoutError, OSError, ValueError, subprocess.SubprocessError, RecursionError)
@@ -1790,13 +1805,26 @@ def archive_page(screen, chats, idle, help_page, place=None):
             archive.list.selected = None
 
 
-def paint_layout_preview(screen, row, lines, offset, capacity, room):
+def existing_prompt(name, busy=""):
+    """What a layout review asks when its session is in tmux; replace is not offered for one that is busy."""
+    if busy:
+        return f"{name} is running {busy} · n new name · Esc cancel"
+    return f"{name} exists · Enter replace · n new name · Esc cancel"
+
+
+def offered_prompt(names):
+    """The one question of a restore-all review about the sessions in tmux that could be replaced."""
+    found = f"{names[0]} exists" if len(names) == 1 else f"{len(names)} sessions exist"
+    return f"{found} · Enter replace · n new name · l leave · Esc cancel"
+
+
+def paint_layout_preview(screen, row, lines, offset, capacity, room, prompt=LAYOUT_PROMPT):
     title = f"Saved chats · {row['plan']['history_path'].stem}"
     screen.addstr(0, 0, fit(title, room), curses.A_BOLD)
     label = f"› {row['name']}"
-    if not paint_row_prompt(screen, 2, label, LAYOUT_PROMPT, room, curses.A_BOLD):
+    if not paint_row_prompt(screen, 2, label, prompt, room, curses.A_BOLD):
         screen.addstr(2, 0, fit(label, room), curses.A_BOLD)
-        screen.addstr(1, 0, LAYOUT_PROMPT, curses.A_BOLD)
+        screen.addstr(1, 0, prompt, curses.A_BOLD)
     for y, line in enumerate(lines[offset:offset + capacity], 3):
         screen.addstr(y, 0, fit(line, room))
     hint = "Other panes open shells"
@@ -1821,26 +1849,29 @@ def restore_all_review(day, save, pane):
     """
     plan = save["plan"]
     saved.check_selected_save(plan["history_path"], plan["data"])
-    return dict(title=f"Restore all · {day['text']} {save['text']}", plan=plan,
-                lines=saved.review_lines(saved.review_all(plan["data"], pane)))
+    steps = saved.review_all(plan["data"], pane)
+    offered = [step.name for step in steps if saved.offered(step)]
+    return dict(title=f"Restore all · {day['text']} {save['text']}", plan=plan, lines=saved.review_lines(steps),
+                offered=offered, prompt=offered_prompt(offered) if offered else RESTORE_ALL_PROMPT)
 
 
 def paint_restore_all(screen, review, offset, capacity, room):
     screen.addstr(0, 0, fit(review["title"], room), curses.A_BOLD)
-    screen.addstr(1, 0, fit(RESTORE_ALL_PROMPT, room), curses.A_BOLD)
+    screen.addstr(1, 0, fit(review.get("prompt", RESTORE_ALL_PROMPT), room), curses.A_BOLD)
     lines = review["lines"]
     for y, line in enumerate(lines[offset:offset + capacity], 2):
         screen.addstr(y, 0, fit(line, room))
-    hint = "Nothing changes until y"
+    hint = "Nothing changes until Enter, n or l" if review.get("offered") else "Nothing changes until y"
     if len(lines) > capacity:
         hint += f" · ↑↓ scroll {offset + 1}–{offset + capacity}/{len(lines)}"
     screen.addstr(capacity + 2, 0, fit(hint, room), curses.A_DIM)
 
 
 def restore_all_message(results):
-    """The summary of a restore of a whole save, and where to read why a session failed."""
+    """The summary of a restore of a whole save, where to read why a session failed, and an old session that stays."""
     failed = any(result.outcome == saved.FAILED for result in results)
-    return saved.all_summary(results) + (" · ? explains" if failed else "")
+    kept = next((result.problem for result in results if result.problem), "")
+    return saved.all_summary(results) + (" · ? explains" if failed else "") + (f" · {kept}" if kept else "")
 
 
 def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, help_page, *, pane=None):
@@ -1898,6 +1929,14 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
         chats = snapshot()
         return chats
 
+    def say(text):
+        """Draw a line at once: a replace may then close the session this page runs in."""
+        rows, columns = screen.getmaxyx()
+        if columns > 1 and rows > 1:
+            line = fit(text, columns - 1)
+            screen.addstr(rows - 1, 0, line + " " * (columns - 1 - cells(line)), curses.A_BOLD)
+            screen.refresh()
+
     def restore(plan, renames=None):
         try:
             results = saved.restore_chats(plan, renames, look_again)
@@ -1929,18 +1968,19 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
             review_capacity = max(1, height - 3)
             last = max(0, len(everything["lines"]) - review_capacity)
             everything_offset = min(last, max(0, everything_offset))
-            can_confirm = room >= len(RESTORE_ALL_PROMPT) and height >= 5
+            can_confirm = room >= cells(everything.get("prompt", RESTORE_ALL_PROMPT)) and height >= 5
             if can_confirm:
                 paint_restore_all(screen, everything, everything_offset, review_capacity, room)
             elif width > 1 and height > 1:
                 screen.addstr(0, 0, fit("Enlarge window · Esc cancel", room), curses.A_BOLD)
         elif layout:
-            row, lines = layout
+            row, lines, there = layout
             last = max(0, len(lines) - capacity)
             layout_offset = min(last, max(0, layout_offset))
-            can_confirm = room >= len(LAYOUT_PROMPT) and height >= 5
+            prompt = existing_prompt(row["name"], there.busy) if there else LAYOUT_PROMPT
+            can_confirm = room >= cells(prompt) and height >= 5
             if can_confirm:
-                paint_layout_preview(screen, row, lines, layout_offset, capacity, room)
+                paint_layout_preview(screen, row, lines, layout_offset, capacity, room, prompt)
             elif width > 1 and height > 1:
                 screen.addstr(0, 0, fit("Enlarge window · Esc cancel", room), curses.A_BOLD)
         elif width > 1 and height > 1:
@@ -1986,19 +2026,22 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
         if key == 3:
             return True
         if everything:
-            if key == ord("y") and can_confirm:
+            # With sessions offered the prompt is the one question: Enter, n or l answers it, and y does nothing.
+            offered = everything.get("offered")
+            choice = {**dict.fromkeys(ENTER_KEYS, "replace"), ord("n"): "rename", ord("l"): "leave"}.get(key) if offered else None
+            if can_confirm and (choice or key == ord("y") and not offered):
                 review, everything = everything, None
                 data = review["plan"]["data"]
+                answered = dict(if_exists=choice, only=set(offered),
+                                summary=lambda found: say(restore_all_message(found))) if choice else {}
                 try:
                     # Another restore changes the review as it runs, so it is named before the review is compared.
                     with saved.restore_lock():
                         saved.check_selected_save(review["plan"]["history_path"], data)
                         current = saved.review_lines(saved.review_all(data, pane))
                     if current == review["lines"]:
-                        if width > 1 and height > 1:
-                            screen.addstr(height - 1, 0, fit("Restoring…", room).ljust(room), curses.A_BOLD)
-                            screen.refresh()
-                        results = saved.restore_all(data, pane)
+                        say("Restoring…")
+                        results = saved.restore_all(data, pane, **answered)
                 except RESTORE_ALL_FAILURES as failure:
                     message = f"Cannot restore: {failure}"
                 else:
@@ -2017,16 +2060,20 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
                 everything_offset = page_offset(key, everything_offset, review_capacity, last)
             continue
         if layout:
-            if key == ord("y") and can_confirm:
+            # A session in tmux is replaced on Enter, unless it is busy, or the saved one takes a new name on n.
+            choice = None if not there else "rename" if key == ord("n") else \
+                "replace" if key in ENTER_KEYS and not there.busy else None
+            if can_confirm and (choice or key == ord("y") and not there):
                 layout = None
+                answered = dict(if_exists=choice, announce=lambda built: say(built.summary)) if choice else {}
                 try:
-                    windows = saved.session_layout(row, pane, dry_run=False)
+                    done = saved.session_layout(row, pane, dry_run=False, **answered)
                 except saved.LayoutError as failure:
                     message = str(failure)
                     earlier.read()
                 else:
-                    sessions.add(row["name"])
-                    message = saved.layout_summary(row["name"], windows)
+                    sessions.add(done.name)
+                    message = done.summary + (f" · {done.problem}" if done.problem else "")
                     load(False)
             elif key in (*BACK_KEYS, ord("q")):
                 layout, message = None, "Restore cancelled"
@@ -2107,13 +2154,14 @@ def saved_chats_page(screen, autosave, snapshot, chats, refresh_at, sessions, he
                 message = "Select a saved tmux session to restore its layout"
             else:
                 try:
-                    windows = saved.session_layout(row, pane, dry_run=True)
+                    # A session of that name in tmux is no refusal: the review then asks what to do about it.
+                    found = saved.session_layout(row, pane, dry_run=True, if_exists="rename")
                 except saved.LayoutError as failure:
                     message = str(failure)
                     if isinstance(failure, saved.AlreadyThere):
                         already_there(row)
                 else:
-                    layout = row, list(saved.layout_preview(windows))
+                    layout = row, list(saved.layout_preview(found.windows)), found.existing
                     layout_offset = 0
         elif key == ord("r") or (row and row.get("kind") == "chat" and key in (curses.KEY_ENTER, 10, 13)):
             if row and saved.restorable(row):

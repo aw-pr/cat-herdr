@@ -172,7 +172,7 @@ and numbers separated by commas, open those chats as
 .B cat-herdr restore
 does. Names are taken from folders. Exits 1 with "No recent chats found" when there are none.
 .TP
-.BR "cat-herdr restore" " \-\-layout NAME [\-\-from N] [\-n|\-\-dry\-run] [\-\-programs]"
+.BR "cat-herdr restore" " \-\-layout NAME [\-\-from N] [\-n|\-\-dry\-run] [\-\-programs] [\-\-if\-exists replace|rename|leave]"
 Rebuild one detached tmux session by its exact saved name. Use the current save
 or save N from
 .BR "cat-herdr saves" .
@@ -190,15 +190,23 @@ each in the panes saved with exactly that program name. It is valid only with
 With or without it, a pane that showed another tmux session gets a client
 attached to that session again and the pane that ran the dashboard runs it
 again; see RESTORING A TMUX LAYOUT.
+With
+.B \-\-if\-exists
+say in advance what to do when a session of that name is in tmux: replace it
+unless it is busy, restore the saved one under a numbered new name, or leave
+it. Without it a terminal is asked once, and without a terminal the session
+is left and the command exits 1.
 A restore of a whole save with
 .B \-\-all
 starts them without it.
 .TP
-.BR "cat-herdr restore" " \-\-all [\-\-from N] [\-n|\-\-dry\-run]"
+.BR "cat-herdr restore" " \-\-all [\-\-from N] [\-n|\-\-dry\-run] [\-\-if\-exists replace|rename|leave]"
 Restore a whole save: every saved tmux session that is not in tmux, from the
 current save or save N. Soon after a restart the current save is a new one,
-so the earlier save needs its number. A session that exists is left alone. A
-session that
+so the earlier save needs its number. A session that exists is left alone,
+unless it is offered for replacing and you answer the one question or give
+.BR \-\-if\-exists .
+A session that
 [restore.sessions] or restore.skip_folders skips is left out, and one with a
 rebuild command gets a detached session whose pane runs that command. Any
 other session with saved windows is rebuilt with its chats, its nested tmux
@@ -210,7 +218,9 @@ reopens them. With
 .B \-n
 or
 .B \-\-dry\-run
-print the review and change nothing. It takes no names and no other option.
+print the review and change nothing. It takes no names and, apart from
+.BR \-\-if\-exists ,
+no other option.
 The last line is "Restored N sessions", with the numbers skipped and failed
 when not zero. Exits 1 when a session failed, or when the settings are
 invalid or name a missing executable, in which case nothing is built.
@@ -580,7 +590,18 @@ to preview its layout. Press
 to cancel or
 .B y
 to recheck that exact save and rebuild the detached session with its splits.
-A missing or changed save, a name in use or a running chat stops the restore.
+A missing or changed save or a running chat stops the restore.
+When a session of that name is in tmux, the review asks "NAME exists \(pc
+Enter replace \(pc n new name \(pc Esc cancel" instead:
+.B Enter
+replaces it as
+.B cat-herdr restore \-\-layout NAME \-\-if\-exists replace
+does,
+.B n
+restores the saved session under a numbered new name, and
+.B y
+does nothing. A busy session is never replaced: its prompt is "NAME is
+running PROGRAM \(pc n new name \(pc Esc cancel".
 For a chat with a configured launcher, use
 .B r
 on the chat. A pane that showed another tmux session gets a client attached
@@ -603,7 +624,18 @@ to cancel or
 to check the save and settings again and restore every session of it that
 is not in tmux, as
 .B cat-herdr restore \-\-all
-does. Unlike
+does. When the review offers sessions that are in tmux for replacing, the
+prompt is the one question about them instead, "NAME exists \(pc Enter
+replace \(pc n new name \(pc l leave \(pc Esc cancel", or "2 sessions
+exist" for several:
+.B Enter
+replaces them,
+.B n
+restores them under new names and
+.B l
+leaves them, each also restores the rest, and
+.B y
+does nothing while it shows. Unlike
 .B r
 and
 .BR R ,
@@ -688,10 +720,75 @@ recreates the windows in order with their saved names, sizes and splits.
 Each linked chat resumes once in its chat folder. Other panes open a shell
 in the saved pane folder, apart from the two kinds below. Recorded programs
 never run by default.
-The session name must be free, the layout and settings valid, folders and
+The layout and settings must be valid, folders and
 providers available, and the chats stopped. If a configured launcher matches,
 use single-chat restore with the chat name so the launcher can build its own
-session. On failure the command exits 1 and leaves any new work in place.
+session. On failure the command exits 1 and leaves any new work in place,
+except that a replace that fails is undone as described below.
+.PP
+.B A session that already exists.
+A restore never closes a session unless you say so. When a saved session
+with windows is already in tmux,
+.B cat-herdr restore \-\-layout NAME
+asks once on a terminal: "Session desk exists. Enter replaces it \(pc n
+restores it as desk-2 \(pc l leaves it:". Enter replaces it: the whole saved
+session is built under a spare name, tmux is looked at again, the new
+session is given the name, every tmux client of the old session is moved
+into it, whichever terminal or pane the client is in, and the old session is
+then closed. The last line is "Restored N windows in session NAME, replacing
+the old one".
+.B n
+restores the saved session under the first free numbered name and leaves
+the old one alone.
+.BR l ,
+any other answer, the end of input or Ctrl-C leaves it, and the command
+exits 1.
+.B \-\-if\-exists replace|rename|leave
+gives the same answer in advance. The question is asked only when standard
+input and output are both terminals, the option is absent and it is not a
+dry run; otherwise an absent option means leave, and the refusal names the
+option. With
+.B \-n
+and the option the heading is "Session NAME \(pc replaces the one in tmux" or
+"Session NAME \(pc restored as NAME-2".
+.PP
+A busy session is never replaced. A session is busy when one of its panes
+has a program in front other than the pane's own first process when that is
+a shell, a nested tmux client on that pane, the dashboard that runs in that
+pane with a tmux, ps, lsof, git or yq it started to read something, the
+restore itself, or a process above one of these. An editor, a script run by
+a shell, a chat and an editor opened from the dashboard all make a session
+busy, and a pane that cannot be judged makes it busy with "something
+unknown". The question then offers only the new name, and
+.B \-\-if\-exists replace
+exits 1 and names the program. A program left in the background of a
+waiting shell is not seen: replacing a session ends it.
+.PP
+A replace that fails before the clients have all moved moves them back,
+gives the old session its name again and removes the new one. If part of
+that fails too, neither session is closed and the message says under which
+names both are kept. Just before closing, a client that has attached since
+is moved too, and an old session that is busy by now is kept under its spare
+name, which is reported with exit status 1. A restore that runs in a pane of
+the session it replaces closes that session last of all, after its output is
+complete.
+.PP
+With
+.B \-\-all
+a session in tmux is offered when it has saved windows, no setting skips or
+rebuilds it, none of its chats needs a launcher, its layout can be rebuilt,
+it is not busy and it is not back already. It is back when its windows have
+the saved names in the saved order, with the same number of panes, each of
+the same kind: a chat, the dashboard, a client of the same session, or none
+of these. One question, "Sessions desk, notes exist. Enter replaces them
+\(pc n restores them under new names \(pc l leaves them:", or the option,
+covers every offered session. All others are left alone whatever the answer
+and are not failures. Without the option the review line of an offered
+session ends "can be replaced or restored as NAME-2", that of a busy one
+"running" and the program, and any other says "exists" alone. Replaced and
+renamed sessions count as restored; their lines end ", replacing the old
+one" and " as NAME-2". The rule that no session shows itself is applied by
+name, as if the new session already had the saved name.
 .PP
 A rebuilt session acts on the two fields a save keeps for a pane without a
 chat, with or without
@@ -775,7 +872,8 @@ handled in save order, except that a session comes after the sessions its
 panes will show and a session that holds a dashboard pane comes last, so
 that a pane can attach to a session rebuilt in the same run. Of two
 sessions that showed each other, the one saved first is attached and the
-other pane opens a shell. A session that is already in tmux is left alone;
+other pane opens a shell. A session that is already in tmux is left alone
+unless it is offered and you answer replace or rename;
 its line says "exists", and adds "1 chat not running" when a chat saved
 in it has stopped. A skipped session is left out. A rebuild command runs
 word for word, with no shell, as the one pane of

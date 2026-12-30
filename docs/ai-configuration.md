@@ -135,6 +135,9 @@ For example, `cat-herdr restore --layout work --from 2 -n` previews the windows,
 the second save listed by `cat-herdr saves`. Omit `--from 2` for the current save. Do not add chat names,
 `--from-disk` or `--pick`.
 
+When a session of that name is already in tmux, see
+[a session that already exists](#a-session-that-already-exists).
+
 Remove `-n` to create the session detached. Cat Herdr uses the saved window order, names, dimensions and
 splits. A linked pane resumes its chat once with the built-in provider command, allowed flags and folder
 from the chat record. A pane that showed another tmux session, or ran the Cat Herdr dashboard, gets that
@@ -268,6 +271,86 @@ The rebuild command and all its arguments come only from settings, never from a 
 is one string, so `work notes.txt` stays one word. There is no shell or variable expansion.
 `cat-herdr config --check` checks that each executable exists and can run without starting it.
 
+## A session that already exists
+
+A restore never closes a session unless you say so. When a saved session with windows is already in
+tmux, `cat-herdr restore --layout NAME` asks once on a terminal:
+
+```text
+Session desk exists. Enter replaces it · n restores it as desk-2 · l leaves it:
+```
+
+- **Enter** replaces it. Cat Herdr builds the whole saved session under a spare name, looks at tmux
+  again, gives the new session the name, moves every tmux client of the old session into it with
+  `switch-client`, whichever terminal or pane the client is in, and then closes the old session. The
+  last line is `Restored N windows in session desk, replacing the old one`.
+- **n** restores the saved session under the first free numbered name and leaves the old one alone.
+  The last line names the new session.
+- **l**, any other answer, the end of input or Ctrl-C leaves it. The command exits 1 and nothing
+  has changed.
+
+`--if-exists replace`, `--if-exists rename` or `--if-exists leave` is the same answer given in
+advance. It goes with `--layout` or `--all` and with nothing else. The question is asked only when
+standard input and output are both terminals, the option is absent and it is not a dry run.
+Otherwise an absent option means `leave`, and the refusal names the option. With `-n` and the
+option, the heading is `Session desk · replaces the one in tmux` or `Session desk · restored as desk-2`.
+
+**What is never replaced.** A session is busy when one of its panes has a program in front other
+than these:
+
+- the pane's own first process, when that is a shell;
+- a nested tmux client on that pane, or a process above it;
+- the Cat Herdr dashboard that runs in that pane, a process above it, or a `tmux`, `ps`, `lsof`,
+  `git` or `yq` it started to read something;
+- the restore itself, or a process above it.
+
+So an editor, a script run by a shell, a chat and an editor opened from the dashboard all make a
+session busy. A pane that cannot be judged, or a process table that cannot be read, makes it busy
+with `something unknown`. For a busy session the question offers only the new name, as in
+`Session desk is running vim. n restores it as desk-2 · Enter leaves it:`, and
+`--if-exists replace` exits 1 and names the program. A program left in the background of a waiting
+shell is not seen: replacing a session ends it.
+
+**When a replace fails.** Until the clients have moved, a failure moves them back, gives the old
+session its name again, removes the new one and is reported as a failure. If part of that cannot be
+done either, neither session is closed and the message says under which names both are kept. Just
+before closing, Cat Herdr looks once more: a client that has attached since is moved too, and an old
+session that is busy by now is kept under its spare name, which is reported with exit status 1.
+What starts in the moment after that look is not guarded against. When the restore runs in a pane of
+the session it replaces, that session is closed last of all, after the output is complete.
+
+**With `--all` and the `a` key.** A session in tmux is offered when it has saved windows, no setting
+skips or rebuilds it, none of its chats needs a launcher, its layout can be rebuilt, it is not busy
+and it is not back already. It is back when its windows have the saved names in the saved order,
+with the same number of panes, and each pane is of the same kind: a chat, the dashboard, a client of
+the same session, or none of these. Folders, programs and split sizes are not compared, since you
+may have moved on in a session that did come back. One question, or the option, covers every
+offered session:
+
+```text
+Sessions desk, notes exist. Enter replaces them · n restores them under new names · l leaves them:
+```
+
+Every other existing session is left alone whatever the answer and is not a failure. Without the
+option the review marks them: `· exists · can be replaced or restored as NAME-2` when offered,
+`· exists · running PROGRAM` when busy, and plain `· exists` otherwise. With the option an offered
+session is reviewed under the heading `Session NAME · replaces the one in tmux` or
+`Session NAME · restored as NAME-2`, with its layout. Replaced and renamed sessions count as
+restored, and their lines end `, replacing the old one` or ` as NAME-2`. A chat is still never
+opened twice: a chat that runs anywhere refuses `--layout`, and under `--all` its pane opens a shell.
+
+**Nested sessions.** The rule that no session shows itself is applied by name, as if the new session
+already had the saved name, for a rename too. A pane elsewhere that showed the old session shows the
+new one after a replace. After a rename it keeps showing the session that was there.
+
+**On Saved chats.** `R` on a session that is in tmux opens the layout review with the prompt
+`desk exists · Enter replace · n new name · Esc cancel`, or `desk is running vim · n new name · Esc cancel`
+for a busy one. The `a` review, when sessions are offered, asks
+`desk exists · Enter replace · n new name · l leave · Esc cancel`, or `2 sessions exist` for
+several, in place of `Restore all? y yes · Esc no`. `l` restores the rest and leaves them. That
+prompt is the one question, and `y` does nothing while it shows. The check that the review has not
+changed since it was drawn covers which sessions are offered.
+
 ## Restoring a whole save
 
 `cat-herdr restore --all` brings back every session and chat of a save with one command. It is the
@@ -282,7 +365,8 @@ cat-herdr restore --all
 `-n` or `--dry-run` prints the review and changes nothing. Without it the command acts at once. It
 uses the current save, which soon after a restart is a new one. Add `--from N` for save N of
 `cat-herdr saves`; see [the save from before a restart](#the-save-from-before-a-restart). It takes no names, `--layout`, `--programs`, `--from-disk`
-or `--pick`.
+or `--pick`. It does take `--if-exists`; see
+[a session that already exists](#a-session-that-already-exists).
 
 On Saved chats, beside `r` and `R`, the `a` key does the same for the save that holds the selected
 row: the save itself or any session, chat or shell row under it. It opens a page titled
@@ -304,7 +388,7 @@ either keeps its order.
 
 | Session | Review line | What happens |
 | --- | --- | --- |
-| already in tmux | `Session NAME · exists` | Left alone. Nothing is typed into it. |
+| already in tmux | `Session NAME · exists`, with `· can be replaced or restored as NAME-2` when it is offered and `· running PROGRAM` when it is busy | Left alone unless it is offered and you answer replace or rename. Nothing is typed into it. |
 | skipped by your rules | `Session NAME · skipped by settings (RULE)` | Nothing. |
 | has a rebuild command | `Session NAME · command` and the command words | A new detached session with one window whose pane runs the command. |
 | has saved windows | `Session NAME` and the layout preview | Rebuilt as `--layout NAME --programs` rebuilds it. |
@@ -313,6 +397,8 @@ either keeps its order.
 - **Sessions that exist.** A session that exists is left alone even when chats saved in it are not
   running. Its line then ends `· 1 chat not running`. That is not a failure. Reopen them with
   `cat-herdr restore NAME`, adding `--from N` when the review used it.
+  A session that differs from the saved one may be offered for replacing; see
+  [a session that already exists](#a-session-that-already-exists).
 - **Rebuild commands.** The command runs word for word, with no shell, in the session's first saved
   pane folder, or in your home folder when that folder is no longer a directory. It should keep
   running or leave the session with a window: a session that is gone a second after it started is
