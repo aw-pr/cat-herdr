@@ -490,3 +490,7 @@ the layout after restarting its private server. Any tmux session name works.
 All screens are captured at 136 columns × 40 rows. The 17 demo frames play for 25 seconds. Use
 `--output` to write the images to a separate directory, or `--font` and
 `--bold-font` to choose a monospace font.
+
+The tour at the top of the README is a separate recording. It was driven by
+hand on the same demo desk at 170 columns × 60 rows, so this script leaves
+`tour.gif` alone.
