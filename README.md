@@ -6,9 +6,9 @@
 
 Cat Herdr is a terminal dashboard for people running several Claude Code and Codex chats in tmux. It finds the chats you already started, lets you switch between them, and keeps a save history so you can bring back your chats, window layouts and nested tmux sessions.
 
-![Demo of fourteen chats in one tmux window: the selected chat’s live terminal below the list, chats opened in numbered panes and a popup, and every chat restored after a restart](https://raw.githubusercontent.com/aw-pr/cat-herdr/main/assets/screenshots/demo.gif)
+![A tour of fourteen chats in one tmux window: moving through the list, the selected chat’s live terminal below it, the latest prompt and reply of every chat, a chat opened in a popup and two more in numbered panes, then the saved chats and the restore grid](https://raw.githubusercontent.com/aw-pr/cat-herdr/main/assets/screenshots/tour.gif)
 
-*Demo data · 136 columns × 40 rows · Beta.*
+*Demo data, driven by hand · 170 columns × 60 rows · Beta. Long pauses are shortened. The close views and the caption line were added afterwards.*
 
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
 ![MIT licence](https://img.shields.io/badge/licence-MIT-green)
